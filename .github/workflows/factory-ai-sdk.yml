@@ -49,11 +49,16 @@ jobs:
       FACTORY_DRY_RUN: ${{ inputs.dry_run == true }}
       DO_NOT_TRACK: "1"
       NO_COLOR: "1"
+      # The runner injects GITHUB_TOKEN. Keep it out of install scripts and
+      # tests; the issue, push, and pull-request steps set it again.
+      GITHUB_TOKEN: ""
+      GH_TOKEN: ""
     steps:
       - name: Checkout default branch
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -67,6 +72,9 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: pnpm install --frozen-lockfile
 
       - name: Self-test version policy
@@ -81,9 +89,10 @@ jobs:
         id: flags
         run: node scripts/factory-ai-sdk.mjs summarize --plan plan.json >> "$GITHUB_OUTPUT"
 
-      - name: Open or update the tracking issue
-        if: success() && steps.flags.outputs.has_tracking == 'true' && env.FACTORY_DRY_RUN != 'true'
+      - name: Open, update, or close the tracking issue
+        if: success() && env.FACTORY_DRY_RUN != 'true'
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/factory-ai-sdk.mjs sync-issue --plan plan.json
 
@@ -94,6 +103,9 @@ jobs:
       - name: Install bumped dependencies
         id: install
         if: success() && steps.flags.outputs.has_bumps == 'true' && env.FACTORY_DRY_RUN != 'true'
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: |
           pnpm install --lockfile-only
           pnpm install --frozen-lockfile
@@ -144,24 +156,40 @@ jobs:
         id: typecheck
         if: steps.commit.outcome == 'success'
         continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: pnpm typecheck 2>&1 | tee typecheck.log
 
       - name: Lint
         id: lint
         if: steps.commit.outcome == 'success'
         continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: pnpm check:biome 2>&1 | tee lint.log
 
       - name: Test
         id: test
         if: steps.commit.outcome == 'success'
         continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: pnpm test 2>&1 | tee test.log
 
       - name: Build
         id: build
         if: steps.commit.outcome == 'success'
         continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
         run: pnpm build 2>&1 | tee build.log
 
       - name: Record check results
@@ -188,6 +216,11 @@ jobs:
         if: steps.commit.outcome == 'success'
         env:
           FACTORY_BRANCH: ${{ steps.flags.outputs.branch }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0: "AUTHORIZATION: bearer ${{ secrets.GITHUB_TOKEN }}"
         run: |
           set -eu
           case "$FACTORY_BRANCH" in
@@ -216,6 +249,7 @@ jobs:
       - name: Open or update the pull request
         if: steps.commit.outcome == 'success'
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/factory-ai-sdk.mjs sync-pr --plan plan.json --results results.json
 

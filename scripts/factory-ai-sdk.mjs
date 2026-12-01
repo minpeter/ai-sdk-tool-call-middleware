@@ -358,9 +358,21 @@ function describeTag(input) {
     return tagResult(tag, version, "track", "newer stable major");
   }
   if (semver.gt(version, pin.version)) {
-    return tagResult(tag, version, "bump", "in-major stable release");
+    return tagResult(
+      tag,
+      version,
+      "ignore",
+      unselectedStableReason(bumpTo, input.decision)
+    );
   }
   return tagResult(tag, version, "ignore", "not newer than the pin");
+}
+
+function unselectedStableReason(bumpTo, decision) {
+  if (bumpTo) {
+    return `not the selected bump (${bumpTo})`;
+  }
+  return decision || "in-major release was not selected";
 }
 
 function describeTags(
@@ -369,7 +381,8 @@ function describeTags(
   pin,
   bumpTo,
   latestSameMajor,
-  includePrerelease
+  includePrerelease,
+  decision
 ) {
   const results = [];
   for (const [tag, version] of sortedTagEntries(distTags)) {
@@ -387,6 +400,7 @@ function describeTags(
         bumpTo,
         latestSameMajor,
         includePrerelease,
+        decision,
       })
     );
   }
@@ -574,7 +588,8 @@ function planPackage(pin, packument, includePrerelease) {
         pin,
         decision.bumpTo,
         latestSameMajor,
-        includePrerelease
+        includePrerelease,
+        decision.decision
       ),
     },
     bump,
@@ -1042,10 +1057,67 @@ function readIssue(number) {
   );
 }
 
+const CLEARED_MARKER = "<!-- factory-tracking:cleared -->";
+
+function renderClearedIssue(now) {
+  return [
+    "## AI SDK line outside the supported range",
+    "",
+    "The factory no longer sees a newer major, or a prerelease ahead of the pinned line. This tracker is closed.",
+    "",
+    CLEARED_MARKER,
+    "",
+    `Recorded at ${now}.`,
+    "",
+    "A later run opens a new issue if a line outside the pinned major is ahead again.",
+    "",
+  ].join("\n");
+}
+
+function listOpenTrackingIssues() {
+  const raw = gh([
+    "issue",
+    "list",
+    "--state",
+    "open",
+    "--limit",
+    "100",
+    "--json",
+    "number,title,state",
+  ]);
+  return JSON.parse(raw)
+    .filter((issue) => issue.title === TRACKING_TITLE)
+    .sort((left, right) => left.number - right.number);
+}
+
+function closeClearedTracking(plan) {
+  const open = listOpenTrackingIssues();
+  if (open.length === 0) {
+    console.log("No major or prerelease line to track.");
+    return;
+  }
+  const body = renderClearedIssue(plan.now);
+  for (const issue of open) {
+    withBodyFile(body, (file) => {
+      gh(["issue", "edit", String(issue.number), "--body-file", file]);
+    });
+    gh([
+      "issue",
+      "close",
+      String(issue.number),
+      "--reason",
+      "completed",
+      "--comment",
+      "Nothing outside the pinned major is ahead of this repo anymore, so this tracker is closed.",
+    ]);
+    console.log(`Closed tracking issue #${issue.number}.`);
+  }
+}
+
 function syncIssue(plan) {
   assertActions();
   if (plan.tracking.length === 0) {
-    console.log("No major or prerelease line to track.");
+    closeClearedTracking(plan);
     return;
   }
   const marker = trackingMarker(plan.tracking);
@@ -1533,6 +1605,16 @@ function selfTest() {
   check(
     blocked.packages[0].decision.includes("does not allow"),
     "decision names the peer block"
+  );
+  check(
+    blocked.packages[0].tags.find((tag) => tag.tag === "latest")?.action ===
+      "ignore",
+    "a blocked target is not labeled as a bump"
+  );
+  check(
+    today.packages[0].tags.find((tag) => tag.tag === "latest")?.action ===
+      "bump",
+    "the selected dist-tag stays a bump"
   );
 
   const companion = buildPlan(
