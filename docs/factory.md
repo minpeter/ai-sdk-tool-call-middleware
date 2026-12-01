@@ -19,11 +19,14 @@ A manual run checks out the default branch. Merge this workflow to that branch b
 
 ## Local dry run
 
-From a checkout, with network, this prints the plan and does not change files or GitHub:
+Install dependencies first. The planner imports the `semver` devDependency, so a fresh checkout needs that install before the commands below:
 
 ```bash
+pnpm install
 node scripts/factory-ai-sdk.mjs plan
 ```
+
+With network, `plan` prints the decision and does not change files or GitHub.
 
 `dry-run` is the same command. To include same-major prereleases in the plan:
 
@@ -42,7 +45,7 @@ node scripts/factory-ai-sdk.mjs self-test
 - It pushes a branch named `factory/ai-sdk-<version>` and opens or updates one pull request. When `ai` itself moves, `<version>` is the new `ai` version. A single companion package uses `factory/ai-sdk-<name>-<version>`. Several companions use `factory/ai-sdk-<pinned-ai>-deps`.
 - Each run rebuilds that branch from the default branch. Keep review comments on the pull request. Commits added directly on the factory branch are replaced on the next run.
 - The pull request body lists the version moves and the results of `pnpm install`, `pnpm typecheck`, `pnpm check:biome`, `pnpm test`, and `pnpm build`. Those commands run in this workflow because a pull request opened with the default `GITHUB_TOKEN` does not start other workflows. The benchmark harness is not part of this run.
-- It opens or updates one issue, `factory: new AI SDK major or prerelease line available`, when a newer stable major exists, or when a prerelease dist-tag is ahead of both the pin and the latest stable release in the pinned major. The issue links to that package's changelog in the upstream repo (for the AI SDK, `packages/<name>/CHANGELOG.md` on `HEAD`). Closing the issue records that set. The next run opens a new issue only when the set changes.
+- It opens or updates one issue, `factory: new AI SDK major or prerelease line available`, when a newer stable major exists, or when a prerelease dist-tag is ahead of both the pin and the latest stable release in the pinned major. The issue links to that package's changelog in the upstream repo (for the AI SDK, `packages/<name>/CHANGELOG.md` on `HEAD`). When that set disappears, the factory closes the issue. Closing it by hand records the current set; a later run opens a new issue only when the set is different.
 - Dependabot ignores `ai` and `@ai-sdk/*`, so it does not open a second bump.
 
 An install failure stops the run before it pushes. A failure of typecheck, lint, test, or build still opens the pull request and records the result. The workflow run is marked failed either way.
@@ -52,7 +55,7 @@ An install failure stops the run before it pushes. A failure of typecheck, lint,
 - The default branch. The workflow pushes only `factory/ai-sdk-*`.
 - npm. Nothing is published, and the factory does not add a changeset.
 - Merging. The pull request waits for a person.
-- Peer ranges, when they already allow the new version. Only exact dependency and devDependency pins are rewritten, and only to a greater version of the same major.
+- Peer ranges. A range that already allows the new version stays as written. A range that excludes the target leaves the exact pin where it is, and the plan says `keep ... (peer range ... does not allow ...)`. Only exact dependency and devDependency pins are rewritten, and only to a greater version of the same major.
 
 Merging a factory pull request changes `package.json` and `pnpm-lock.yaml`. That starts the existing release workflow. Changesets publishes only when a changeset is being released. A pending changeset under `.changeset/` means that release workflow can open a version pull request after the bump lands.
 
@@ -65,4 +68,4 @@ In **Settings → Actions → General**:
 1. Workflow permissions allow the token to write repository contents. The workflow's `permissions` block requests `contents: write`, `pull-requests: write`, and `issues: write`.
 2. **Allow GitHub Actions to create and approve pull requests** is enabled. Without it, the run can push the branch and then fail while opening the pull request.
 
-Scheduled workflows also pause after 60 days without a commit to the repository. A commit or a manual run starts the schedule again.
+Scheduled workflows pause after 60 days without a commit to the repository. A commit to the default branch, or enabling the workflow again from the Actions tab, turns the schedule back on. A manual run does not.
