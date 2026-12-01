@@ -49,8 +49,9 @@ jobs:
       FACTORY_DRY_RUN: ${{ inputs.dry_run == true }}
       DO_NOT_TRACK: "1"
       NO_COLOR: "1"
-      # The runner injects GITHUB_TOKEN. Keep it out of install scripts and
-      # tests; the issue, push, and pull-request steps set it again.
+      # Actions does not export the workflow token as GITHUB_TOKEN.
+      # Keep both names empty so install scripts and tests never see a
+      # write token. The issue, push, and pull-request steps set them.
       GITHUB_TOKEN: ""
       GH_TOKEN: ""
     steps:
