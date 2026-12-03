@@ -1,0 +1,261 @@
+# Watches npm for ai and @ai-sdk/* releases.
+#
+# In-major updates become one compatibility pull request. A new major, and a
+# prerelease that was not opted into, becomes one tracking issue.
+#
+# Pull requests opened with the default GITHUB_TOKEN do not start other
+# workflows, so install, typecheck, lint, test, and build run here and the
+# pull request body records the results.
+#
+# This workflow does not merge, does not publish, and does not push the
+# default branch. It uses GITHUB_TOKEN only.
+
+name: AI SDK Factory
+
+on:
+  schedule:
+    # 00:30 UTC. GitHub may start the run later than the cron time.
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+    inputs:
+      include_prerelease:
+        description: Bump prereleases inside the current major
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: Print the plan only
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: factory-ai-sdk
+  cancel-in-progress: false
+
+jobs:
+  factory:
+    name: Plan, check, and open a pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      FACTORY_INCLUDE_PRERELEASE: ${{ inputs.include_prerelease == true }}
+      FACTORY_DRY_RUN: ${{ inputs.dry_run == true }}
+      DO_NOT_TRACK: "1"
+      NO_COLOR: "1"
+      # Actions does not export the workflow token as GITHUB_TOKEN.
+      # Keep both names empty so install scripts and tests never see a
+      # write token. The issue, push, and pull-request steps set them.
+      GITHUB_TOKEN: ""
+      GH_TOKEN: ""
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.32.1
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: pnpm install --frozen-lockfile
+
+      - name: Self-test version policy
+        run: node scripts/factory-ai-sdk.mjs self-test
+
+      - name: Plan version bumps
+        run: |
+          node scripts/factory-ai-sdk.mjs plan --json > plan.json
+          node scripts/factory-ai-sdk.mjs explain --plan plan.json
+
+      - name: Summarize plan
+        id: flags
+        run: node scripts/factory-ai-sdk.mjs summarize --plan plan.json >> "$GITHUB_OUTPUT"
+
+      - name: Open, update, or close the tracking issue
+        if: success() && env.FACTORY_DRY_RUN != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/factory-ai-sdk.mjs sync-issue --plan plan.json
+
+      - name: Bump package.json
+        if: success() && steps.flags.outputs.has_bumps == 'true' && env.FACTORY_DRY_RUN != 'true'
+        run: node scripts/factory-ai-sdk.mjs apply --plan plan.json
+
+      - name: Install bumped dependencies
+        id: install
+        if: success() && steps.flags.outputs.has_bumps == 'true' && env.FACTORY_DRY_RUN != 'true'
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: |
+          pnpm install --lockfile-only
+          pnpm install --frozen-lockfile
+
+      - name: Verify package.json edits
+        if: success() && steps.install.outcome == 'success'
+        run: node scripts/factory-ai-sdk.mjs verify --plan plan.json
+
+      - name: Commit the bump
+        id: commit
+        if: success() && steps.install.outcome == 'success'
+        env:
+          FACTORY_BRANCH: ${{ steps.flags.outputs.branch }}
+          FACTORY_COMMIT_MESSAGE: ${{ steps.flags.outputs.commit_message }}
+        run: |
+          set -eu
+          case "$FACTORY_BRANCH" in
+            factory/ai-sdk-*) ;;
+            *)
+              printf 'refusing to commit on %s\n' "$FACTORY_BRANCH" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$FACTORY_BRANCH" = "$DEFAULT_BRANCH" ]; then
+            echo "refusing to commit on the default branch" >&2
+            exit 1
+          fi
+          if [ -z "$FACTORY_COMMIT_MESSAGE" ]; then
+            echo "missing commit message" >&2
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$FACTORY_BRANCH"
+          current="$(git branch --show-current)"
+          if [ "$current" != "$FACTORY_BRANCH" ]; then
+            printf 'on %s, expected %s\n' "$current" "$FACTORY_BRANCH" >&2
+            exit 1
+          fi
+          git add -- package.json pnpm-lock.yaml
+          if git diff --cached --quiet; then
+            echo "the bump produced no changes" >&2
+            exit 1
+          fi
+          git commit -m "$FACTORY_COMMIT_MESSAGE"
+
+      - name: Typecheck
+        id: typecheck
+        if: steps.commit.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: pnpm typecheck 2>&1 | tee typecheck.log
+
+      - name: Lint
+        id: lint
+        if: steps.commit.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: pnpm check:biome 2>&1 | tee lint.log
+
+      - name: Test
+        id: test
+        if: steps.commit.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: pnpm test 2>&1 | tee test.log
+
+      - name: Build
+        id: build
+        if: steps.commit.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+        run: pnpm build 2>&1 | tee build.log
+
+      - name: Record check results
+        if: steps.commit.outcome == 'success'
+        env:
+          CHECK_TYPECHECK: ${{ steps.typecheck.outcome }}
+          CHECK_LINT: ${{ steps.lint.outcome }}
+          CHECK_TEST: ${{ steps.test.outcome }}
+          CHECK_BUILD: ${{ steps.build.outcome }}
+        run: |
+          node scripts/factory-ai-sdk.mjs write-results \
+            --out results.json \
+            --install success \
+            --typecheck "$CHECK_TYPECHECK" \
+            --lint "$CHECK_LINT" \
+            --test "$CHECK_TEST" \
+            --build "$CHECK_BUILD" \
+            --log typecheck=typecheck.log \
+            --log lint=lint.log \
+            --log test=test.log \
+            --log build=build.log
+
+      - name: Push the factory branch
+        if: steps.commit.outcome == 'success'
+        env:
+          FACTORY_BRANCH: ${{ steps.flags.outputs.branch }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0: "AUTHORIZATION: bearer ${{ secrets.GITHUB_TOKEN }}"
+        run: |
+          set -eu
+          case "$FACTORY_BRANCH" in
+            factory/ai-sdk-*) ;;
+            *)
+              printf 'refusing to push %s\n' "$FACTORY_BRANCH" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$FACTORY_BRANCH" = "$DEFAULT_BRANCH" ]; then
+            echo "refusing to push the default branch" >&2
+            exit 1
+          fi
+          current="$(git branch --show-current)"
+          if [ "$current" != "$FACTORY_BRANCH" ]; then
+            printf 'on %s, expected %s\n' "$current" "$FACTORY_BRANCH" >&2
+            exit 1
+          fi
+          if git fetch --quiet origin "refs/heads/${FACTORY_BRANCH}:refs/remotes/origin/${FACTORY_BRANCH}" 2>/dev/null; then
+            expected="$(git rev-parse "refs/remotes/origin/${FACTORY_BRANCH}")"
+            git push --force-with-lease="refs/heads/${FACTORY_BRANCH}:${expected}" origin "HEAD:${FACTORY_BRANCH}"
+          else
+            git push origin "HEAD:${FACTORY_BRANCH}"
+          fi
+
+      - name: Open or update the pull request
+        if: steps.commit.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/factory-ai-sdk.mjs sync-pr --plan plan.json --results results.json
+
+      - name: Mark failed compatibility checks
+        if: steps.typecheck.outcome == 'failure' || steps.lint.outcome == 'failure' || steps.test.outcome == 'failure' || steps.build.outcome == 'failure'
+        run: |
+          echo "Compatibility checks failed. The pull request still has the results." >&2
+          exit 1

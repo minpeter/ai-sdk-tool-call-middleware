@@ -27,6 +27,9 @@ updates:
       - dependency-name: "ai-v6"
       - dependency-name: "@ai-sdk/provider-v5"
       - dependency-name: "@ai-sdk/provider-v6"
+      # The AI SDK factory owns these lines and keeps them on the pinned major.
+      - dependency-name: "ai"
+      - dependency-name: "@ai-sdk/*"
 
   # GitHub Actions
   - package-ecosystem: "github-actions"
