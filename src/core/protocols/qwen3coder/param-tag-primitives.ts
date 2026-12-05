@@ -280,12 +280,21 @@ export function findUnclosedParamBoundaryIndex(
 /**
  * Normalizes a parameter value. Values are raw text, as the model wrote
  * them: XML entities are NOT decoded (the native Qwen3-Coder format writes
- * values raw), and CDATA sections are unwrapped to their literal content. A
- * `<value>…</value>` wrapper around the whole value (seen live) is removed.
+ * values raw), and CDATA sections are unwrapped to their literal content.
+ *
+ * Whitespace follows the Qwen3-Coder convention (vLLM's qwen3_coder parser):
+ * exactly one newline right after the open tag and one right before the
+ * close tag are layout and are removed; every other character is kept, so a
+ * first-line indent and a trailing newline survive. Schema coercion trims
+ * non-string types. A `<value>…</value>` wrapper around the whole value
+ * (seen live) is removed.
  */
 export function normalizeParamValue(raw: string): string {
-  const value = raw.trim();
-  const valueWrapper = VALUE_ELEMENT_WRAPPER_RE.exec(value);
+  let value = raw.startsWith("\n") ? raw.slice(1) : raw;
+  if (value.endsWith("\n")) {
+    value = value.slice(0, -1);
+  }
+  const valueWrapper = VALUE_ELEMENT_WRAPPER_RE.exec(value.trim());
   return unwrapCdataSections(
     valueWrapper ? (valueWrapper[1] ?? "").trim() : value
   );

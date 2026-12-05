@@ -187,7 +187,8 @@ describe("cross-protocol tool-input streaming events: qwen3coder", () => {
 
     expect(toolCalls.map((c) => c.toolName)).toEqual(["alpha", "beta"]);
     expect(JSON.parse(toolCalls[0].input)).toEqual({ x: "1" });
-    expect(JSON.parse(toolCalls[1].input)).toEqual({ y: ["2", "3"] });
+    // String values keep their whitespace (no schema: no coercion).
+    expect(JSON.parse(toolCalls[1].input)).toEqual({ y: [" 2 ", "3"] });
 
     for (const toolCall of toolCalls) {
       const start = starts.find((s) => s.id === toolCall.toolCallId);
