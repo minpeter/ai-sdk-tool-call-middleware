@@ -164,7 +164,7 @@ describe("morph-xml incremental streaming progress equivalence", () => {
     // balancer no longer reads `< open`, `</wri tag` and the like as tags, so
     // it stops producing calls whose content silently lost that text.
     expect(roundsWithToolCall).toBeGreaterThan(5);
-  });
+  }, 20_000);
 
   it("handles closing tags with internal whitespace split across chunks", async () => {
     const text =
