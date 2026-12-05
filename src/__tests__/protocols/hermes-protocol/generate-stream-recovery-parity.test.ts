@@ -1,4 +1,5 @@
 import type {
+  LanguageModelV4Content,
   LanguageModelV4FunctionTool,
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
@@ -55,26 +56,21 @@ interface Output {
   text: string;
 }
 
-function collect(parts: readonly { type: string }[]): Output {
-  return {
-    calls: parts
-      .filter((part) => part.type === "tool-call")
-      .map((part) => ({
-        toolName: (part as { toolName: string }).toolName,
-        input: JSON.parse((part as { input: string }).input),
-      })),
-    text: parts
-      .map((part) => {
-        if (part.type === "text") {
-          return (part as { text: string }).text;
-        }
-        if (part.type === "text-delta") {
-          return (part as { delta: string }).delta;
-        }
-        return "";
-      })
-      .join(""),
-  };
+function collect(
+  parts: readonly (LanguageModelV4Content | LanguageModelV4StreamPart)[]
+): Output {
+  const calls: Call[] = [];
+  let text = "";
+  for (const part of parts) {
+    if (part.type === "tool-call") {
+      calls.push({ toolName: part.toolName, input: JSON.parse(part.input) });
+    } else if (part.type === "text") {
+      text += part.text;
+    } else if (part.type === "text-delta") {
+      text += part.delta;
+    }
+  }
+  return { calls, text };
 }
 
 async function generateOutput(text: string): Promise<Output> {
