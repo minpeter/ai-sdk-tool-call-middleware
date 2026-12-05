@@ -18,8 +18,11 @@ const MALFORMED_CLOSE_RE = /<\/\s+([A-Za-z0-9_:-]+)\s*>/;
 const STATUS_TO_STEP_BOUNDARY_RE = /<\/status>\s*<step>/g;
 const WHITESPACE_REGEX = /\s/;
 const NAME_CHAR_RE = /[A-Za-z0-9_:-]/;
-// NameStartChar per XML 1.0 spec: letter, underscore, or colon (digits NOT allowed as first char)
-const NAME_START_CHAR_RE = /[A-Za-z_:]/;
+// Tag names as the morph-xml formatter writes them: any property name made of
+// letters (any script), digits, `_`, `:`, `.` or `-`, such as `user.id` or
+// `café`. The rxml tokenizer reads these names too. Digits cannot start one.
+const TAG_NAME_START_RE = /[\p{L}_:]/u;
+const TAG_NAME_CHAR_RE = /[\p{L}\p{M}\p{N}_:.-]/u;
 const STEP_TAG_RE = /<step>([\s\S]*?)<\/step>/i;
 const STATUS_TAG_RE = /<status>([\s\S]*?)<\/status>/i;
 
@@ -135,7 +138,7 @@ function forwardFinder(xml: string, needle: string) {
   };
 }
 
-const CLOSE_TAG_AT_RE = /<\/[A-Za-z0-9_:][A-Za-z0-9_:.-]*\s*>/y;
+const CLOSE_TAG_AT_RE = /<\/[\p{L}\p{N}_:][\p{L}\p{M}\p{N}_:.-]*\s*>/uy;
 const DECLARATION_AT_RE = /<![A-Z]/y;
 
 function matchesAt(re: RegExp, xml: string, position: number): boolean {
@@ -158,7 +161,7 @@ function escapeInvalidLt(xml: string): string {
 
   const isOpenTagAt = (at: number): boolean => {
     let p = at + 1;
-    while (p < len && NAME_CHAR_RE.test(xml[p])) {
+    while (p < len && TAG_NAME_CHAR_RE.test(xml[p])) {
       p += 1;
     }
     const after = xml[p] ?? "";
@@ -187,7 +190,7 @@ function escapeInvalidLt(xml: string): string {
       }
       return matchesAt(DECLARATION_AT_RE, xml, at);
     }
-    if (NAME_START_CHAR_RE.test(next)) {
+    if (TAG_NAME_START_RE.test(next)) {
       return isOpenTagAt(at);
     }
     return isIndexTagAt(xml, at);
