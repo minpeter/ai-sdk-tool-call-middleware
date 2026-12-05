@@ -14,27 +14,29 @@ import {
  *   generate returns the raw text, the stream drops it unless
  *   emitRawToolCallTextOnError, and both report an `unfinished-tool-call`;
  * - every argument element closed, only the tool's closing tag missing:
- *   the call is emitted in both modes.
+ *   the call is emitted in both modes;
+ * - text around the tag (prose mentioning the tool): no call, the text is
+ *   kept as text and nothing is reported, in both modes.
  */
 
 const writeTool = stringTool("write_file", "path", "content");
 const tools = [writeTool];
 
-async function expectNoCallInBothModes(raw: string) {
-  const generated = runGenerate(raw, tools);
+async function expectNoCallInBothModes(raw: string, toolList = tools) {
+  const generated = runGenerate(raw, toolList);
   expect(generated.calls).toEqual([]);
   expect(generated.text).toBe(raw);
   expect(generated.errors.map((error) => error.metadata?.dropReason)).toEqual([
     "unfinished-tool-call",
   ]);
   for (const chunkSize of STREAM_CHUNK_SIZES) {
-    const streamed = await runStream(raw, tools, chunkSize);
+    const streamed = await runStream(raw, toolList, chunkSize);
     expect(streamed.calls).toEqual([]);
     expect(streamed.text).toBe("");
     expect(streamed.errors.map((error) => error.metadata?.dropReason)).toEqual([
       "unfinished-tool-call",
     ]);
-    const withRaw = await runStream(raw, tools, chunkSize, {
+    const withRaw = await runStream(raw, toolList, chunkSize, {
       emitRawToolCallTextOnError: true,
     });
     expect(withRaw.calls).toEqual([]);
@@ -74,16 +76,10 @@ describe("morph-xml: a call the output ends inside", () => {
       "<edit><path>p</path><edits><item><oldText>a</oldText><newText>b",
     ],
   ])("drops the call when cut %s", async (_label, raw) => {
-    if (raw.startsWith("<edit>")) {
-      const generated = runGenerate(raw, [editTool]);
-      expect(generated.calls).toEqual([]);
-      expect(generated.text).toBe(raw);
-      for (const chunkSize of STREAM_CHUNK_SIZES) {
-        expect((await runStream(raw, [editTool], chunkSize)).calls).toEqual([]);
-      }
-      return;
-    }
-    await expectNoCallInBothModes(raw);
+    await expectNoCallInBothModes(
+      raw,
+      raw.startsWith("<edit>") ? [editTool] : tools
+    );
   });
 
   it.each([
@@ -124,7 +120,11 @@ describe("morph-xml: a call the output ends inside", () => {
     const generated = runGenerate(raw, tools);
     expect(generated).toMatchObject({ calls: [], text: raw, errors: [] });
     for (const chunkSize of STREAM_CHUNK_SIZES) {
-      expect((await runStream(raw, tools, chunkSize)).calls).toEqual([]);
+      expect(await runStream(raw, tools, chunkSize)).toMatchObject({
+        calls: [],
+        text: raw,
+        errors: [],
+      });
     }
   });
 });

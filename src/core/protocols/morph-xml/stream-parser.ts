@@ -309,20 +309,36 @@ export function createMorphXmlStreamParser({
 
     const toolSchema = getMorphToolSchema(tools, currentToolCall.name);
     flushText(controller);
+    // Same rule as the generate path: keep the call only when every argument
+    // element was closed and only the tool's closing tag is missing; a value
+    // cut off at finish never becomes a call.
+    const ending = unclosedToolBodyEnding(
+      unclosedContent,
+      currentToolCall.name,
+      toolSchema
+    );
+    if (ending === "text") {
+      // Text around the tag: prose mentioning the tool, not a call. As in
+      // generate, it stays text and nothing is reported.
+      emitFailedBufferedToolInputLifecycle({
+        bufferedParts: currentToolCall.pendingToolInputParts,
+        controller,
+        id: currentToolCall.toolCallId,
+        emitRawToolCallTextOnError: true,
+        endInputOnError: currentToolCall.hasEmittedStart,
+        rawToolCallText: `<${currentToolCall.name}>${unclosedContent}`,
+        emitRawText: (rawText) => {
+          flushText(controller, rawText);
+        },
+      });
+      buffer = "";
+      currentToolCall = null;
+      return;
+    }
     try {
-      // Same rule as the generate path: keep the call only when every
-      // argument element was closed and only the tool's closing tag is
-      // missing; a value cut off at finish never becomes a call.
-      const ending = unclosedToolBodyEnding(
-        unclosedContent,
-        currentToolCall.name,
-        toolSchema
-      );
       if (ending !== "complete") {
         throw new Error(
-          ending === "text"
-            ? "Cannot reconcile unclosed XML tool call with top-level plain text."
-            : "XML tool call ended before its last argument was closed."
+          "XML tool call ended before its last argument was closed."
         );
       }
       const parsedResult = parse(
