@@ -384,6 +384,13 @@ export abstract class YamlBodyScannerBase {
     if (closeEnd >= 0) {
       return this.resolveMidLineClose(text, at, closeEnd, final);
     }
+    // A tool tag in a comment (`# see </probe> then <probe>`) is comment
+    // text, like a closing tag there: a later closing tag decides. Only a
+    // closing tag directly followed by a tool tag ends the call there (see
+    // `resolveMidLineClose`). The open tag's own line keeps its prose rule.
+    if (this.inComment && this.seenNewline) {
+      return null;
+    }
     if (this.ambiguousClose || !this.seenNewline) {
       // A tool tag after an ambiguous closing tag means that tag was the
       // end. On the open tag's own line (`Use <probe> like <probe>\n…`) the
@@ -411,22 +418,21 @@ export abstract class YamlBodyScannerBase {
     if (!this.seenNewline) {
       return closed;
     }
-    // In a comment (`v: x  # see </probe>`) the tag may be text even at the
-    // end of the line: it ends the call only if no later closing tag does.
-    if (this.inComment) {
-      this.ambiguousClose ??= { contentEnd: at, closeEnd };
-      return null;
-    }
     const p = this.skip(text, closeEnd);
     if (p >= text.length) {
-      if (final) {
+      if (!final) {
+        this.pos = at;
+        return PENDING;
+      }
+      // In a comment it is ambiguous even at the end of the text.
+      if (!this.inComment) {
         return closed;
       }
-      this.pos = at;
-      return PENDING;
     }
-    const code = text.charCodeAt(p);
-    if (code === LF) {
+    const code = p < text.length ? text.charCodeAt(p) : -1;
+    // In a comment (`v: x  # see </probe>`) the tag may be text even at the
+    // end of the line: it ends the call only if no later closing tag does.
+    if (code === LF && !this.inComment) {
       return closed;
     }
     if (code === LT) {

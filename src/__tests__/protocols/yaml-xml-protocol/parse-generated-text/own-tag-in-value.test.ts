@@ -196,6 +196,37 @@ describe("yaml-xml: the tool's own tags inside values", () => {
     );
   });
 
+  it("keeps a tool tag later on a comment line as comment text", async () => {
+    // The tool tag after the comment's closing tag does not confirm it; the
+    // later closing tag ends the call.
+    await expectBothModes(
+      "<probe>\nv: x # see </probe> then <probe>\nafter: kept\n</probe>",
+      [probe({ v: "x", after: "kept" })]
+    );
+    await expectBothModes(
+      "<probe>\nv: x # use <other> or </probe> and <probe> here\nafter: kept\n</probe>",
+      [probe({ v: "x", after: "kept" })]
+    );
+    // Also after a closing tag left ambiguous on an earlier line.
+    await expectBothModes(
+      "<probe>\nv: a </probe> b\n# see <probe>\nafter: kept\n</probe>",
+      [probe({ v: "a </probe> b", after: "kept" })]
+    );
+  });
+
+  it("ends the call at a closing tag in a comment that a tool tag directly follows", async () => {
+    await expectBothModes(
+      "<probe>\nv: x # done</probe><probe>\nv: y\n</probe>",
+      [probe({ v: "x" }), probe({ v: "y" })]
+    );
+    await expectBothModes(
+      "<probe>\nv: x # done </probe> <other>\nx: z\n</other>",
+      [probe({ v: "x" }), { toolName: "other", input: { x: "z" } }],
+      " ",
+      ""
+    );
+  });
+
   it("ends the call at a closing tag in a comment when nothing later does", async () => {
     await expectBothModes("<probe>\nv: x # done </probe>", [probe({ v: "x" })]);
     await expectBothModes(
@@ -270,6 +301,10 @@ describe("YamlBodyScanner", () => {
       "\n# old </probe>\nv: x\n</probe>",
       "\nv: x # </probe>\n",
       "\nv: x # </probe>\nprose line\n",
+      "\nv: x # see </probe> then <probe>\nafter: kept\n</probe>",
+      "\nv: x # done</probe><probe>\nv: y\n</probe>",
+      "\nv: x # done </probe>   <other>\n",
+      "\nv: x # done </probe>   ",
     ];
     for (const body of bodies) {
       const full = new YamlBodyScanner("probe", names).scan(body, true);
@@ -310,6 +345,38 @@ describe("YamlBodyScanner", () => {
       spy.mockRestore();
     }
     expect(result.kind).toBe("closed");
+    expect(reads).toBeLessThan(body.length * 12);
+  });
+
+  it("stays linear over tool tags in comments, one character at a time", () => {
+    const blanks = " ".repeat(3000);
+    const body = [
+      "",
+      `# ${"</probe> x <probe> ".repeat(400)}`,
+      `# </probe>${blanks}x`,
+      "v: 1",
+      "</probe>",
+    ].join("\n");
+    const { charCodeAt } = String.prototype;
+    let reads = 0;
+    const spy = vi
+      .spyOn(String.prototype, "charCodeAt")
+      .mockImplementation(function (this: string, index) {
+        reads += 1;
+        return charCodeAt.call(this, index);
+      });
+    let result: ReturnType<YamlBodyScanner["scan"]>;
+    try {
+      result = scanInChunks(body, 1);
+    } finally {
+      spy.mockRestore();
+    }
+    // The comment's tags are text: the call ends at the last line.
+    expect(result).toEqual({
+      kind: "closed",
+      contentEnd: body.length - "</probe>".length,
+      closeEnd: body.length,
+    });
     expect(reads).toBeLessThan(body.length * 12);
   });
 });
