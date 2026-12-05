@@ -1,0 +1,179 @@
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import { describe, expect, it } from "vitest";
+import { morphXmlProtocol } from "../../../../core/protocols/morph-xml/protocol";
+import {
+  editTool,
+  runGenerate,
+  runStream,
+  stringTool,
+} from "../parity-helpers";
+
+/**
+ * Converted-text history renders earlier calls with `formatToolCall`; the
+ * model's next reply is parsed with the same protocol, so the rendering must
+ * parse back to the original input exactly.
+ */
+
+const S = { type: "string" };
+
+const probeTool: LanguageModelV4FunctionTool = {
+  type: "function",
+  name: "probe",
+  inputSchema: {
+    type: "object",
+    properties: {
+      maybe_num: { anyOf: [{ type: "number" }, { type: "null" }] },
+      maybe_text: { anyOf: [S, { type: "null" }] },
+      list: { type: "array", items: S },
+      empty_list: { type: "array", items: S },
+      nested: {
+        type: "object",
+        properties: {
+          a: { type: "integer" },
+          b: { type: "array", items: { type: "object" } },
+        },
+        required: ["a", "b"],
+      },
+      markup: S,
+      after: S,
+      opt: S,
+      empty: S,
+      obj: { type: "object" },
+      nums: { type: "array", items: { type: "number" } },
+      flag: { type: "boolean" },
+      matrix: {
+        type: "array",
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { x: S, y: { type: "array", items: S } },
+          },
+        },
+      },
+      words: { type: "array", items: S },
+    },
+    required: ["maybe_num", "list", "empty_list", "nested", "markup", "after"],
+  },
+};
+
+const writeTool = stringTool("write", "path", "content");
+
+function format(toolName: string, input: unknown): string {
+  return morphXmlProtocol().formatToolCall({
+    type: "tool-call",
+    toolCallId: "call-1",
+    toolName,
+    input: JSON.stringify(input),
+  });
+}
+
+async function expectRoundTrip(
+  toolName: string,
+  input: unknown,
+  tools: LanguageModelV4FunctionTool[]
+) {
+  const text = format(toolName, input);
+  const generated = runGenerate(text, tools);
+  expect(generated.calls).toEqual([{ toolName, input }]);
+  expect(generated.text).toBe("");
+  // Coarse chunks: these calls are long, and 1-character chunks recompute the
+  // progress input for every character (see raw-values.test.ts for those).
+  for (const chunkSize of [5, 64, 100_000]) {
+    const streamed = await runStream(text, tools, chunkSize);
+    expect(streamed.calls).toEqual([{ toolName, input }]);
+    expect(streamed.text).toBe("");
+  }
+}
+
+describe("morph-xml formatToolCall round trip", () => {
+  it("round-trips null, empty containers, markup and the literal 'null'", async () => {
+    // From the live-workflow history repro.
+    await expectRoundTrip(
+      "probe",
+      {
+        maybe_num: null,
+        maybe_text: null,
+        list: ["null"],
+        empty_list: [],
+        nested: { a: 0, b: [] },
+        markup: "</probe>",
+        after: "kept?",
+        opt: "null",
+        empty: "",
+        obj: {},
+      },
+      [probeTool]
+    );
+  });
+
+  it("round-trips numbers, booleans, nested arrays of objects and odd string items", async () => {
+    await expectRoundTrip(
+      "probe",
+      {
+        maybe_num: 1.5,
+        list: ["a, b", "01", "1.0", "true", "[1]", " padded ", "<tag>", ""],
+        empty_list: [],
+        nested: { a: -3, b: [{}, { k: "v" }] },
+        markup: "<probe>not a call</probe>",
+        after: "x",
+        nums: [1, 2.5, -3, 0],
+        flag: false,
+        matrix: [[{ x: " a ", y: ["1", " <b> ", ""] }], [], [{ x: "", y: [] }]],
+        words: ["line\nbreak", "tab\tbed"],
+      },
+      [probeTool]
+    );
+  });
+
+  it("round-trips the pi edit and write calls from the live history repro", async () => {
+    await expectRoundTrip(
+      "edit",
+      {
+        path: "src/a.js",
+        edits: [
+          {
+            oldText: "\tif (a < b) {\n\t\treturn x && y;\n\t}",
+            newText: '\treturn "&amp;";',
+          },
+          { oldText: "</edit>", newText: "<edits>]]></edits>" },
+        ],
+      },
+      [editTool]
+    );
+    await expectRoundTrip(
+      "write",
+      { path: "src/b.js", content: 'const s = "<p>&amp;</p>";\n' },
+      [writeTool]
+    );
+  });
+
+  it.each([
+    ["leading and trailing whitespace", "  lead\n\ttrail \n"],
+    ["entities", "a &amp; b &lt;c&gt; &#39; &#x26;"],
+    ["CDATA markers", "x ]]> y <![CDATA[z]]> w"],
+    ["its own closing tag", "a </content> b"],
+    ["the tool's closing tag", "a </write> b"],
+    ["the tool's opening tag", "a <write> b"],
+    [
+      "code with comparisons",
+      "if (a <b) { return '</' + \"div>\"; } // <!-- x",
+    ],
+  ])("round-trips a string with %s", async (_label, content) => {
+    await expectRoundTrip("write", { path: "p", content }, [writeTool]);
+  });
+
+  it("writes values raw, using CDATA only when a value would break parsing", () => {
+    expect(
+      format("write", { path: "a&b <i>", content: "x </write> ]]> y" })
+    ).toBe(
+      "<write>\n  <path>a&b <i></path>\n  <content><![CDATA[x </write> ]]]]><![CDATA[> y]]></content>\n</write>"
+    );
+    expect(format("probe", { maybe_num: null, list: [], obj: {} })).toBe(
+      "<probe>\n  <maybe_num>null</maybe_num>\n  <list></list>\n  <obj></obj>\n</probe>"
+    );
+    expect(format("probe", { list: ["a", "b"] })).toBe(
+      "<probe>\n  <list>\n    <item>a</item>\n    <item>b</item>\n  </list>\n</probe>"
+    );
+  });
+});

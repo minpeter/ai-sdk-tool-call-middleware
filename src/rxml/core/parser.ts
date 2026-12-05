@@ -10,6 +10,10 @@ import {
   RXMLParseError,
 } from "../errors/types";
 import {
+  fillEmptyContainers,
+  readItemWrappedArray,
+} from "../schema/array-items";
+import {
   coerceDomBySchema,
   domToObject,
   getPropertySchema,
@@ -132,11 +136,14 @@ function resolveArrayStringProperty(options: {
 
 function unwrapObjectNodeValue(
   obj: Record<string, unknown>,
+  propSchema: unknown,
   textNodeName: string
 ): unknown {
   const keys = Object.keys(obj);
   if (keys.length === 1 && keys[0] === "item") {
-    return processItemWrapper(obj.item, textNodeName);
+    return getSchemaType(propSchema) === "array"
+      ? readItemWrappedArray(obj.item, propSchema, textNodeName)
+      : processItemWrapper(obj.item, textNodeName);
   }
   if (keys.length > 0 && keys.every((key) => DIGIT_KEY_REGEX.test(key))) {
     const indices = keys
@@ -258,7 +265,11 @@ export function parse(
       }
       val = processArrayContent(v, propSchema, textNodeName);
     } else if (v && typeof v === "object" && !Object.hasOwn(v, textNodeName)) {
-      val = unwrapObjectNodeValue(v as Record<string, unknown>, textNodeName);
+      val = unwrapObjectNodeValue(
+        v as Record<string, unknown>,
+        propSchema,
+        textNodeName
+      );
     }
 
     args[k] = typeof val === "string" ? val.trim() : val;
@@ -290,7 +301,10 @@ export function parse(
 
   try {
     // String values stay exactly as the model wrote them: no entity decoding.
-    return coerceDomBySchema(dataToCoerce, schema);
+    return fillEmptyContainers(
+      coerceDomBySchema(dataToCoerce, schema),
+      schema
+    ) as Record<string, unknown>;
   } catch (error) {
     // biome-ignore lint/style/useErrorCause: RXML errors carry the original error via their positional cause parameter.
     throw new RXMLCoercionError("Failed to coerce by schema", error);

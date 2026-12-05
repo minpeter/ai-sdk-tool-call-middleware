@@ -113,7 +113,8 @@ function addToResult(
   value: unknown
 ): void {
   assertSafeXmlObjectKey(tagName);
-  if (result[tagName]) {
+  // An earlier empty element (value "") still counts as an occurrence.
+  if (Object.hasOwn(result, tagName)) {
     if (!Array.isArray(result[tagName])) {
       result[tagName] = [result[tagName]];
     }
