@@ -8,14 +8,12 @@ import { createFlushTextHandler } from "../../utils/primitives/protocol-utils";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import type { ParserOptions } from "../protocol-interface";
 import {
-  getPotentialTagStartIndex,
   normalizeStreamToolCallInnerOpenVariants,
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_SELF_CLOSING_TAG_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE,
-  stripLeadingToolCallCloseTags,
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
 import { maskCdataSections } from "./cdata";
@@ -25,7 +23,7 @@ import { createQwenStreamCallLifecycle } from "./stream-call-lifecycle";
 import type { QwenStreamMutableState } from "./stream-finish-reconciliation";
 import { reconcileQwenStreamFinish } from "./stream-finish-reconciliation";
 import { createQwenStreamFinishReporting } from "./stream-finish-reporting";
-import { createQwenStreamTextRecovery } from "./stream-text-recovery";
+import { createQwenStreamTextBuffer } from "./stream-text-boundary";
 import type { StreamController, StreamingCallState } from "./stream-types";
 
 export function createQwen3CoderStreamParser({
@@ -36,13 +34,6 @@ export function createQwen3CoderStreamParser({
   options?: ParserOptions;
 }): TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart> {
   const toolCallStartPrefixLower = "<tool_call";
-  const implicitCallPrefixesLower = ["<function", "<call", "<tool", "<invoke"];
-  const standaloneParamPrefixesLower = [
-    "<parameter",
-    "<param",
-    "<argument",
-    "<arg",
-  ];
 
   const state: QwenStreamMutableState = {
     buffer: "",
@@ -56,19 +47,28 @@ export function createQwen3CoderStreamParser({
   // plain text (as in generate) instead of hiding the rest of the buffer.
   let finishing = false;
 
-  const flushText = createFlushTextHandler(
-    () => currentTextId,
-    (id) => {
-      currentTextId = id;
-    },
-    () => hasEmittedTextStart,
-    (value) => {
-      hasEmittedTextStart = value;
-    }
-  );
-
-  const { flushRecoveredBufferText, flushRecoveredTrailingText } =
-    createQwenStreamTextRecovery({ flushText, options });
+  const {
+    flushRecoveredBufferText,
+    flushRecoveredTrailingText,
+    flushSafeTextPrefix,
+    flushText,
+    isTextAtSegmentStart,
+    markCallEnd,
+    stripLeadingToolCallCloseTagsFromBuffer,
+  } = createQwenStreamTextBuffer({
+    state,
+    options,
+    emitText: createFlushTextHandler(
+      () => currentTextId,
+      (id) => {
+        currentTextId = id;
+      },
+      () => hasEmittedTextStart,
+      (value) => {
+        hasEmittedTextStart = value;
+      }
+    ),
+  });
 
   const { finalizeCall, maybeEmitToolInputStart, parseStreamingCallContent } =
     createQwenStreamCallLifecycle({ flushText, options, tools });
@@ -83,45 +83,6 @@ export function createQwen3CoderStreamParser({
       },
       parseStreamingCallContent,
     });
-
-  const flushSafeTextPrefix = (controller: StreamController) => {
-    const lower = state.buffer.toLowerCase();
-
-    const potentialIndices = [
-      getPotentialTagStartIndex(lower, toolCallStartPrefixLower),
-      ...implicitCallPrefixesLower.map((prefix) =>
-        getPotentialTagStartIndex(lower, prefix)
-      ),
-      ...standaloneParamPrefixesLower.map((prefix) =>
-        getPotentialTagStartIndex(lower, prefix)
-      ),
-    ].filter((value): value is number => value != null);
-
-    const potentialIndex =
-      potentialIndices.length > 0 ? Math.min(...potentialIndices) : null;
-    if (potentialIndex == null) {
-      if (state.buffer.length > 0) {
-        flushRecoveredBufferText(controller, state.buffer);
-        state.buffer = "";
-      }
-      return;
-    }
-
-    if (potentialIndex > 0) {
-      flushText(controller, state.buffer.slice(0, potentialIndex));
-      state.buffer = state.buffer.slice(potentialIndex);
-    }
-  };
-
-  const stripLeadingToolCallCloseTagsFromBuffer = () => {
-    if (!state.buffer) {
-      return;
-    }
-    const stripped = stripLeadingToolCallCloseTags(state.buffer);
-    if (stripped !== state.buffer) {
-      state.buffer = stripped;
-    }
-  };
 
   const startToolCallIfPresent = () => {
     if (state.toolCall || state.implicitCall) {
@@ -204,6 +165,7 @@ export function createQwen3CoderStreamParser({
 
     if (selfClosing) {
       finalizeCall(controller, newCall, inlineToolName, newCall.raw);
+      markCallEnd();
       return;
     }
 
@@ -231,6 +193,7 @@ export function createQwen3CoderStreamParser({
         state.buffer = remainder;
       }
 
+      markCallEnd();
       stripLeadingToolCallCloseTagsFromBuffer();
       flushSafeTextPrefix(controller);
       startToolCallIfPresent();
@@ -341,6 +304,8 @@ export function createQwen3CoderStreamParser({
         if (remainder.length > 0) {
           state.buffer = remainder + state.buffer;
         }
+        markCallEnd();
+        stripLeadingToolCallCloseTagsFromBuffer();
         flushSafeTextPrefix(controller);
         startToolCallIfPresent();
         continue;
@@ -396,6 +361,8 @@ export function createQwen3CoderStreamParser({
           if (remainder.length > 0) {
             state.buffer = remainder + state.buffer;
           }
+          markCallEnd();
+          stripLeadingToolCallCloseTagsFromBuffer();
           flushSafeTextPrefix(controller);
           startToolCallIfPresent();
           continue;
@@ -482,6 +449,8 @@ export function createQwen3CoderStreamParser({
       flushRecoveredTrailingText,
       flushSafeTextPrefix,
       flushText,
+      isTextAtSegmentStart,
+      markCallEnd,
       options,
       processToolCall,
       reportUnfinishedImplicitCallAtFinish,
@@ -529,6 +498,7 @@ export function createQwen3CoderStreamParser({
       if (remainder.length > 0) {
         state.buffer = remainder + state.buffer;
       }
+      markCallEnd();
       stripLeadingToolCallCloseTagsFromBuffer();
       flushSafeTextPrefix(controller);
       drainStarts(controller);

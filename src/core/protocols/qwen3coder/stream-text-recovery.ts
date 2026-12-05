@@ -39,13 +39,26 @@ export function createQwenStreamTextRecovery({
     flushText(controller, trailingText);
   };
 
+  /**
+   * Emits buffered prose, dropping prototype-sensitive spans. `</tool_call>`
+   * tags are stripped at the edges the generate parser strips them: the
+   * start of a text segment (output start or right after a call) and its
+   * end (output end or right before a call).
+   */
   const flushRecoveredBufferText = (
     controller: StreamController,
-    value: string
+    value: string,
+    edges: { leading: boolean; trailing: boolean } = {
+      leading: true,
+      trailing: true,
+    }
   ) => {
-    const text = stripTrailingToolCallCloseTags(
-      stripLeadingToolCallCloseTags(value)
-    );
+    const withoutLeading = edges.leading
+      ? stripLeadingToolCallCloseTags(value)
+      : value;
+    const text = edges.trailing
+      ? stripTrailingToolCallCloseTags(withoutLeading)
+      : withoutLeading;
     if (text.length === 0) {
       return;
     }

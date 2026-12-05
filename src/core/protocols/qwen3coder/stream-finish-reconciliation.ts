@@ -36,7 +36,8 @@ export interface QwenStreamFinishReconcilerDeps {
   ) => { ok: boolean; trailingText: string };
   flushRecoveredBufferText: (
     controller: StreamController,
-    text: string
+    text: string,
+    edges?: { leading: boolean; trailing: boolean }
   ) => void;
   flushRecoveredTrailingText: (
     controller: StreamController,
@@ -45,6 +46,8 @@ export interface QwenStreamFinishReconcilerDeps {
   ) => void;
   flushSafeTextPrefix: (controller: StreamController) => void;
   flushText: (controller: StreamController, text?: string) => void;
+  isTextAtSegmentStart: () => boolean;
+  markCallEnd: () => void;
   options?: ParserOptions;
   processToolCall: (controller: StreamController) => void;
   reportUnfinishedImplicitCallAtFinish: (
@@ -174,6 +177,7 @@ function reconcileOpenToolCallAtFinish(
   }
 
   state.toolCall = null;
+  deps.markCallEnd();
 }
 
 function reconcileRemainingImplicitCallAtFinish(
@@ -193,6 +197,7 @@ function reconcileRemainingImplicitCallAtFinish(
   state.implicitCallOpenTag = null;
 
   const result = deps.finalizeCallAtFinish(controller, callState, null);
+  deps.markCallEnd();
   const shouldFlushTrailingText =
     result.ok || !shouldEmitRawToolCallTextOnError(deps.options);
   if (shouldFlushTrailingText && result.trailingText.length > 0) {
@@ -226,6 +231,7 @@ export function reconcileQwenStreamFinish(
       if (remainder.length > 0) {
         state.buffer = remainder + state.buffer;
       }
+      deps.markCallEnd();
       deps.stripLeadingToolCallCloseTagsFromBuffer();
       deps.flushSafeTextPrefix(controller);
       deps.drainStarts(controller);
@@ -239,7 +245,10 @@ export function reconcileQwenStreamFinish(
   reconcileRemainingImplicitCallAtFinish(controller, state, deps);
 
   if (state.buffer.length > 0) {
-    deps.flushRecoveredBufferText(controller, state.buffer);
+    deps.flushRecoveredBufferText(controller, state.buffer, {
+      leading: deps.isTextAtSegmentStart(),
+      trailing: true,
+    });
     state.buffer = "";
   }
 

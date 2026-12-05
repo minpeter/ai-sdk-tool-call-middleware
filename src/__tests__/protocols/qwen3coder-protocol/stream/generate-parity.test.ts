@@ -1,0 +1,155 @@
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import { describe, expect, it } from "vitest";
+import { kExaone2Protocol } from "../../../../core/protocols/k-exaone/k-exaone-2-protocol";
+import { qwen3CoderProtocol } from "../../../../core/protocols/qwen3coder/protocol";
+import {
+  generateOutput,
+  PARITY_CHUNK_SIZES,
+  streamOutput,
+} from "../parity.shared";
+
+const tools: LanguageModelV4FunctionTool[] = [
+  {
+    type: "function",
+    name: "complete_todo",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+  },
+  {
+    type: "function",
+    name: "register_device",
+    inputSchema: {
+      type: "object",
+      properties: {
+        serial: { type: "string" },
+        region: { type: "string", enum: ["eu", "us", "apac"] },
+      },
+      required: ["serial", "region"],
+    },
+  },
+  {
+    type: "function",
+    name: "set_quota",
+    inputSchema: {
+      type: "object",
+      properties: {
+        user_id: { type: "string" },
+        quota_gb: { type: "integer" },
+      },
+      required: ["user_id", "quota_gb"],
+    },
+  },
+  {
+    type: "function",
+    name: "read",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" } },
+      required: ["path"],
+    },
+  },
+];
+
+const protocols = [
+  ["qwen3coder", qwen3CoderProtocol()],
+  ["k-exaone-2", kExaone2Protocol()],
+] as const;
+
+const todoCall = (id: string) =>
+  `<tool_call>\n<function=complete_todo>\n<parameter=id>\n${id}\n</parameter>\n</function>\n</tool_call>`;
+
+// Live k-exaone-2 output (morph-dsv41flash-1017, multi-turn): the model
+// quotes its own earlier call, including `<parameter=id>`, in prose between
+// two complete calls.
+const LIVE_QUOTED_PARAMETER =
+  "\n\n<tool_call>\n<function=complete_todo>\n<parameter=id>\nT-8F3A\n</parameter>\n</function>\n</tool_call>\n</tool_re\n\n>The user wants me to mark 'buy milk' as complete. I found it with ID T-8F3A.\n\n>I notice the todo list only showed 'buy milk' — 'call mom' isn't in the incomplete list. Wait, the earlier turns show I added two todos. But the list_todos result only shows buy milk. That's odd. But the task is just to complete buy milk. Let me do that.\n\nI already called complete_todo in the previous turn's partial. Wait, looking at the conversation, the last assistant turn was cut off with \"assed\" — actually it seems the tool call was started but not completed. Let me look: the assistant message ends with \"<parameter=id>\\nT-8F3A\\n</parameter>\\n</function>\\n</tool_re\" — truncated. So I need to now actually complete it.\n\nI should call complete_todo with T-8F3A.\n\nAlso I should note 'call mom' wasn't in the list — but its priority is low... Actually include_completed=false only omits completed. So call mom is either completed already or missing. I might mention it. But better to just do the task and perhaps note the discrepancy briefly.\n\nActually, being careful: maybe I should verify both todos. But the main action: complete buy milk. Let me call the tool and then report, noting that 'call mom' wasn't shown in the incomplete list.\n\n<tool_call>\n<function=complete_todo>\n<parameter=id>\nT-8F3A\n</parameter>\n</function>\n</tool_call>";
+
+// Live k-exaone-2 output (deepseek-v4-flash, error-recovery): DSML-mixed
+// markup leaves stray `</parameter>` / `<parameter=region>` before a
+// well-formed bare `<function=set_quota>` call.
+const LIVE_DSML_MIXED =
+  '\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="register_device">\n<｜DSML｜ parameter=serial>\nabc123\n</parameter>\n<parameter=region>\neu\n</parameter>\n</function>\n<function=set_quota>\n<parameter=user_id>\nu-7\n</parameter>\n<parameter=quota_gb>\n250\n</parameter>\n</function>\n</tool_call>';
+
+// Live k-exaone-2 output (deepseek html): `<function name="read">` attribute
+// form after DSML markup, with no `<tool_call>` opener.
+const LIVE_ATTRIBUTE_FORM =
+  '\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="read">\n<parameter name="path">src/escape.js</parameter>\n</function>\n<function name="read">\n<parameter name="path">src/template.js</parameter>\n</function>\n<function name="read">\n<parameter name="path">src/xml.js</parameter>\n</function>\n<function name="read">\n<parameter name="path">package.json</parameter>\n</function>\n</tool_call>';
+
+// Live qwen3coder output (morph-dsv41flash-1017 longfile): bare
+// `<function=…>` calls followed by a stray `</tool_call>`.
+const LIVE_BARE_CALLS_STRAY_CLOSE =
+  "\n\n<function=read>\n<parameter=path>SPEC.md</parameter>\n</function>\n<function=read>\n<parameter=path>package.json</parameter>\n</function>\n<function=read>\n<parameter=path>test/markdown.test.js</parameter>\n</function>\n</tool_call>";
+
+const cases: [string, string, Array<{ toolName: string; input: unknown }>][] = [
+  [
+    "a stray <parameter=…> in prose between two calls",
+    `${todoCall("A")}\nthe message ends with "<parameter=id>" here\n${todoCall("B")}`,
+    [
+      { toolName: "complete_todo", input: { id: "A" } },
+      { toolName: "complete_todo", input: { id: "B" } },
+    ],
+  ],
+  [
+    "the live quoted-parameter output",
+    LIVE_QUOTED_PARAMETER,
+    [
+      { toolName: "complete_todo", input: { id: "T-8F3A" } },
+      { toolName: "complete_todo", input: { id: "T-8F3A" } },
+    ],
+  ],
+  [
+    "stray parameter tags before a bare <function=…> call",
+    LIVE_DSML_MIXED,
+    [{ toolName: "set_quota", input: { user_id: "u-7", quota_gb: 250 } }],
+  ],
+  [
+    "the <function name=…> attribute form without a <tool_call> opener",
+    LIVE_ATTRIBUTE_FORM,
+    [
+      { toolName: "read", input: { path: "src/template.js" } },
+      { toolName: "read", input: { path: "src/xml.js" } },
+      { toolName: "read", input: { path: "package.json" } },
+    ],
+  ],
+  [
+    "bare calls followed by a stray </tool_call>",
+    LIVE_BARE_CALLS_STRAY_CLOSE,
+    [
+      { toolName: "read", input: { path: "SPEC.md" } },
+      { toolName: "read", input: { path: "package.json" } },
+      { toolName: "read", input: { path: "test/markdown.test.js" } },
+    ],
+  ],
+  [
+    "bare calls followed by two stray </tool_call> tags",
+    "<function=read>\n<parameter=path>a</parameter>\n</function>\n</tool_call>\n</tool_call>",
+    [{ toolName: "read", input: { path: "a" } }],
+  ],
+];
+
+describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
+  it.each(cases)("for %s", async (_label, text, expectedCalls) => {
+    const generated = generateOutput(protocol, text, tools);
+    expect(generated.calls).toEqual(expectedCalls);
+    expect(generated.text).not.toContain("</tool_call>");
+    for (const size of PARITY_CHUNK_SIZES) {
+      const streamed = await streamOutput(protocol, text, tools, size);
+      expect(streamed.calls).toEqual(expectedCalls);
+      expect(streamed.text).toBe(generated.text);
+    }
+  });
+
+  it("keeps a stray </tool_call> in the middle of prose, like generate", async () => {
+    const text = `${todoCall("A")}\nsee </tool_call> here\n${todoCall("B")}`;
+    const generated = generateOutput(protocol, text, tools);
+    expect(generated.text).toBe("\nsee </tool_call> here\n");
+    for (const size of PARITY_CHUNK_SIZES) {
+      const streamed = await streamOutput(protocol, text, tools, size);
+      expect(streamed.calls).toEqual(generated.calls);
+      expect(streamed.text).toBe(generated.text);
+    }
+  });
+});
