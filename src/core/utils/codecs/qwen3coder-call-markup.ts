@@ -1,4 +1,7 @@
-import { escapeXmlMinimalAttr } from "../../../shared/xml-escape";
+import {
+  decodeIfFullyXmlEscaped,
+  escapeXmlMinimalAttr,
+} from "../../../shared/xml-escape";
 
 /**
  * Rendering of Qwen3-Coder-family call markup (`<tool_call>`,
@@ -9,8 +12,9 @@ import { escapeXmlMinimalAttr } from "../../../shared/xml-escape";
  *   entity escaping);
  * - one layout newline after the open tag and one before the close tag,
  *   which the parser removes;
- * - a value the parser would otherwise read as markup goes inside CDATA,
- *   which the parser unwraps.
+ * - a value the parser would otherwise read as markup, or decode as a value
+ *   the model XML-escaped (`Tom &amp; Jerry`), goes inside CDATA, which the
+ *   parser unwraps and never decodes.
  */
 
 /** A `<value>…</value>` wrapper the parser removes from a whole value. */
@@ -38,11 +42,15 @@ export function wrapInCdata(text: string): string {
 /**
  * A raw parameter value as written between the layout newlines: the text
  * itself, or the text in CDATA when the parser would otherwise read part of
- * it as markup (call tags, a CDATA opener, a whole-value `<value>` wrapper).
+ * it as markup (call tags, a CDATA opener, a whole-value `<value>` wrapper)
+ * or decode it as fully XML-escaped (entities and no bare `<` or `&`). The
+ * decoding check ignores the schema: JSON text that the parser keeps raw
+ * takes CDATA too, which reads back the same either way.
  */
 export function renderQwen3CoderParamValueText(text: string): string {
   return QWEN3CODER_STRUCTURAL_MARKUP_RE.test(text) ||
-    QWEN3CODER_VALUE_ELEMENT_WRAPPER_RE.test(text.trim())
+    QWEN3CODER_VALUE_ELEMENT_WRAPPER_RE.test(text.trim()) ||
+    decodeIfFullyXmlEscaped(text) !== text
     ? wrapInCdata(text)
     : text;
 }

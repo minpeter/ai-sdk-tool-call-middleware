@@ -113,6 +113,33 @@ describe("community middleware prompt templates", () => {
     expect(text).not.toContain("&amp;");
   });
 
+  it("uiTarsToolMiddleware shows a value the parser would decode in CDATA", async () => {
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "type_text",
+        inputSchema: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+        },
+        inputExamples: [{ input: { text: "Tom &amp; Jerry" } }],
+      } satisfies LanguageModelV4FunctionTool & {
+        inputExamples: Array<{ input: unknown }>;
+      },
+    ];
+
+    const transformParams = requireTransformParams(
+      uiTarsToolMiddleware.transformParams
+    );
+    const out = await transformParams({ params: { prompt: [], tools } });
+    const text = String(out.prompt[0]?.content ?? "");
+    // Written bare, the parser would read it as escaped `Tom & Jerry`.
+    expect(text).toContain(
+      "<parameter=text>\n<![CDATA[Tom &amp; Jerry]]>\n</parameter>"
+    );
+  });
+
   it.each([
     ["sijawaraDetailedXmlToolMiddleware", sijawaraDetailedXmlToolMiddleware],
     ["sijawaraConciseXmlToolMiddleware", sijawaraConciseXmlToolMiddleware],

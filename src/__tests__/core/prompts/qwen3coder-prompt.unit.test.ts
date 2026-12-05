@@ -146,6 +146,27 @@ describe("qwen3coderSystemPromptTemplate", () => {
       '<parameter=tags>\n<![CDATA[["</parameter>"]]]>\n</parameter>'
     );
   });
+
+  it("writes an Input Examples value the parser would decode in CDATA", () => {
+    const prompt = qwen3coderSystemPromptTemplate([
+      {
+        type: "function",
+        name: "run",
+        inputSchema: {
+          type: "object",
+          properties: { title: { type: "string" } },
+        },
+        inputExamples: [{ input: { title: "Tom &amp; Jerry" } }],
+      } satisfies LanguageModelV4FunctionTool & {
+        inputExamples: Array<{ input: unknown }>;
+      },
+    ]);
+
+    // Written bare, the parser would read it as escaped `Tom & Jerry`.
+    expect(prompt).toContain(
+      "<parameter=title>\n<![CDATA[Tom &amp; Jerry]]>\n</parameter>"
+    );
+  });
 });
 
 describe("formatToolResponseAsQwen3CoderXml", () => {
