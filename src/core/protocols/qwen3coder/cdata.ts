@@ -4,7 +4,7 @@
  * Values are raw text: no XML entity decoding. A `<![CDATA[…]]>` section in
  * a value is unwrapped to its literal content, so a value that contains call
  * markup (`</parameter>`, `</function>`, `</tool_call>`, …) can be carried
- * inside one.
+ * inside one (see renderQwen3CoderParamValueText for the writing side).
  *
  * Structural scans (call blocks, close tags, call openers, parameter
  * boundaries) run on a same-length mask of the text in which every CDATA
@@ -12,7 +12,7 @@
  * find. Generate and stream use the same mask, so both see the same
  * structure.
  */
-export const CDATA_OPEN = "<![CDATA[";
+const CDATA_OPEN = "<![CDATA[";
 const CDATA_CLOSE = "]]>";
 const CDATA_MASK_CHAR = "\u0001";
 
@@ -94,9 +94,4 @@ export function unwrapCdataSections(value: string): string {
   }
   pieces.push(value.slice(cursor));
   return pieces.join("");
-}
-
-/** Wraps `text` in CDATA, splitting any `]]>` across two sections. */
-export function wrapInCdata(text: string): string {
-  return `${CDATA_OPEN}${text.split(CDATA_CLOSE).join("]]]]><![CDATA[>")}${CDATA_CLOSE}`;
 }

@@ -115,6 +115,37 @@ describe("qwen3coderSystemPromptTemplate", () => {
     expect(prompt).toContain("<parameter=city>");
     expect(prompt).toContain("Seoul");
   });
+
+  it("renders Input Examples values raw, the way the parser reads them", () => {
+    const prompt = qwen3coderSystemPromptTemplate([
+      {
+        type: "function",
+        name: "run",
+        inputSchema: {
+          type: "object",
+          properties: { code: { type: "string" }, tags: { type: "array" } },
+        },
+        inputExamples: [
+          {
+            input: {
+              code: "if (a < b && c) { x = '&amp;'; }",
+              tags: ["</parameter>"],
+            },
+          },
+        ],
+      } satisfies LanguageModelV4FunctionTool & {
+        inputExamples: Array<{ input: unknown }>;
+      },
+    ]);
+
+    // No entity escaping: the parser keeps values raw.
+    expect(prompt).toContain(
+      "<parameter=code>\nif (a < b && c) { x = '&amp;'; }\n</parameter>"
+    );
+    expect(prompt).toContain(
+      '<parameter=tags>\n<![CDATA[["</parameter>"]]]>\n</parameter>'
+    );
+  });
 });
 
 describe("formatToolResponseAsQwen3CoderXml", () => {

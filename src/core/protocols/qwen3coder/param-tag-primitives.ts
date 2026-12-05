@@ -1,5 +1,6 @@
 import { escapeRegExp } from "../../../shared/regex";
 import { unescapeXml } from "../../../shared/xml-escape";
+import { QWEN3CODER_VALUE_ELEMENT_WRAPPER_RE as VALUE_ELEMENT_WRAPPER_RE } from "../../utils/codecs/qwen3coder-call-markup";
 import {
   CALL_SHORTHAND_VALUE_RE,
   isAsciiWhitespace,
@@ -10,7 +11,6 @@ import {
 } from "./call-syntax";
 import { unwrapCdataSections } from "./cdata";
 
-const VALUE_ELEMENT_WRAPPER_RE = /^<value\s*>([\s\S]*)<\/value\s*>$/i;
 const attrValueRegExpCache = new Map<string, RegExp>();
 
 export function findTagEndIndex(

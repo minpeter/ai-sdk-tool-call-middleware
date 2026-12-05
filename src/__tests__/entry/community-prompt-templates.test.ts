@@ -81,6 +81,35 @@ describe("community middleware prompt templates", () => {
     expect(text).toContain("Tool: computer");
     expect(text).toContain("<tool_call>");
     expect(text).toContain("<function=computer>");
+    expect(text).toContain("<parameter=coordinate>\n[100,200]\n</parameter>");
+  });
+
+  it("uiTarsToolMiddleware renders Input Examples values raw", async () => {
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "type_text",
+        inputSchema: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+        },
+        inputExamples: [{ input: { text: "<Ctrl+C> & </tool_call>" } }],
+      } satisfies LanguageModelV4FunctionTool & {
+        inputExamples: Array<{ input: unknown }>;
+      },
+    ];
+
+    const transformParams = requireTransformParams(
+      uiTarsToolMiddleware.transformParams
+    );
+    const out = await transformParams({ params: { prompt: [], tools } });
+    const text = String(out.prompt[0]?.content ?? "");
+    // No entity escaping; CDATA keeps call markup a value.
+    expect(text).toContain(
+      "<parameter=text>\n<![CDATA[<Ctrl+C> & </tool_call>]]>\n</parameter>"
+    );
+    expect(text).not.toContain("&amp;");
   });
 
   it.each([

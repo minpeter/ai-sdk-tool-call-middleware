@@ -4,6 +4,7 @@ import {
   isKExaone2HistoryNumber,
 } from "../../utils/codecs/k-exaone-2-lossless-json";
 import { stringifyKExaone2NativeJson } from "../../utils/codecs/k-exaone-2-native-json";
+import { renderQwen3CoderToolCall } from "../../utils/codecs/qwen3coder-call-markup";
 import type { TCMProtocol } from "../protocol-interface";
 import { qwen3CoderProtocol } from "../qwen3coder/protocol";
 import { parseKExaoneToolCallInput } from "./tool-call-input";
@@ -16,7 +17,9 @@ import { parseKExaoneToolCallInput } from "./tool-call-input";
  * - Template: LGAI-EXAONE/K-EXAONE-2.0-750B-A37B chat_template.jinja
  *
  * Composes `qwen3CoderProtocol()` as a black-box parser/streamer while
- * overriding only K-EXAONE-2.0-specific `formatToolCall`.
+ * overriding only K-EXAONE-2.0-specific `formatToolCall`, which writes
+ * non-string values as native JSON. Values are raw (in CDATA when they hold
+ * call markup), exactly as the shared parser reads them back.
  * Reasoning stays provider-native (for Friendli, use `parse_reasoning: true`).
  */
 function renderParameterValue(value: unknown): string {
@@ -35,15 +38,10 @@ function formatKExaone2ToolCall(toolCall: LanguageModelV4ToolCall): string {
           value,
         ])
       : [["input", input]];
-  const parameters = entries
-    .map(
-      ([name, value]) =>
-        `<parameter=${name}>\n${renderParameterValue(value)}\n</parameter>`
-    )
-    .join("\n");
-  const parameterSection = parameters.length > 0 ? `\n${parameters}` : "";
-
-  return `<tool_call>\n<function=${toolCall.toolName}>${parameterSection}\n</function>\n</tool_call>`;
+  return renderQwen3CoderToolCall(
+    toolCall.toolName,
+    entries.map(([name, value]) => [name, renderParameterValue(value)])
+  );
 }
 
 export const kExaone2Protocol = (): TCMProtocol => ({

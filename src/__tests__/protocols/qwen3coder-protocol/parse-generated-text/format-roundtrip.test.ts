@@ -14,15 +14,26 @@ describe("qwen3CoderProtocol", () => {
       input: JSON.stringify({ x: "1", y: ["2", "3"] }),
     });
 
-    expect(formatted).toContain("<tool_call>");
-    expect(formatted).toContain('<function="test_tool">');
-    expect(formatted).toContain('<parameter="x">1</parameter>');
-    expect(formatted).toContain('<parameter="y">2</parameter>');
-    expect(formatted).toContain('<parameter="y">3</parameter>');
+    // The native template's layout; arrays are written as JSON.
+    expect(formatted).toBe(
+      '<tool_call>\n<function=test_tool>\n<parameter=x>\n1\n</parameter>\n<parameter=y>\n["2","3"]\n</parameter>\n</function>\n</tool_call>'
+    );
 
     const parsed = p.parseGeneratedText({
       text: `prefix ${formatted} suffix`,
-      tools,
+      tools: [
+        {
+          type: "function",
+          name: "test_tool",
+          inputSchema: {
+            type: "object",
+            properties: {
+              x: { type: "string" },
+              y: { type: "array", items: { type: "string" } },
+            },
+          },
+        },
+      ],
     });
     const calls = parsed.filter((x) => x.type === "tool-call");
     expect(calls).toHaveLength(1);
@@ -34,7 +45,7 @@ describe("qwen3CoderProtocol", () => {
     expect(JSON.parse(call.input)).toEqual({ x: "1", y: ["2", "3"] });
   });
 
-  it("formatToolCall serializes boolean/null values using Qwen3-Coder template string semantics", () => {
+  it("formatToolCall serializes booleans like the Qwen3-Coder template and null as null", () => {
     const p = qwen3CoderProtocol();
     const formatted = p.formatToolCall({
       type: "tool-call",
@@ -43,12 +54,14 @@ describe("qwen3CoderProtocol", () => {
       input: JSON.stringify({ strict: false, enabled: true, optional: null }),
     });
 
-    expect(formatted).toContain('<parameter="strict">False</parameter>');
-    expect(formatted).toContain('<parameter="enabled">True</parameter>');
-    expect(formatted).toContain('<parameter="optional">None</parameter>');
+    expect(formatted).toContain("<parameter=strict>\nFalse\n</parameter>");
+    expect(formatted).toContain("<parameter=enabled>\nTrue\n</parameter>");
+    // A literal null, which schema coercion reads as null for nullable
+    // schemas (the template's Python `None` came back as a string).
+    expect(formatted).toContain("<parameter=optional>\nnull\n</parameter>");
   });
 
-  it("formatToolCall quotes function and parameter shorthand names for round-trip safety", () => {
+  it("formatToolCall quotes only names the bare shorthand cannot carry", () => {
     const p = qwen3CoderProtocol();
     const formatted = p.formatToolCall({
       type: "tool-call",
@@ -61,9 +74,11 @@ describe("qwen3CoderProtocol", () => {
     });
 
     expect(formatted).toContain('<function="group/search tool">');
-    expect(formatted).toContain('<parameter="icon/default">star</parameter>');
     expect(formatted).toContain(
-      '<parameter="display name">Weather</parameter>'
+      '<parameter="icon/default">\nstar\n</parameter>'
+    );
+    expect(formatted).toContain(
+      '<parameter="display name">\nWeather\n</parameter>'
     );
 
     const parsed = p.parseGeneratedText({

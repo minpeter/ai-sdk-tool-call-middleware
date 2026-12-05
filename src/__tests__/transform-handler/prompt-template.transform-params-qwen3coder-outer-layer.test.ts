@@ -95,9 +95,11 @@ describe("transformParams qwen3coder outer-layer transform", () => {
           {
             type: "text",
             text: `<tool_call>
-  <function="get_weather">
-    <parameter="city">Seoul</parameter>
-  </function>
+<function=get_weather>
+<parameter=city>
+Seoul
+</parameter>
+</function>
 </tool_call>`,
           },
         ],

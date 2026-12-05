@@ -4,6 +4,7 @@ import {
   escapeXmlMinimalAttr,
   escapeXmlMinimalText,
 } from "../../shared/xml-escape";
+import { renderQwen3CoderToolCall } from "../utils/codecs/qwen3coder-call-markup";
 import { formatToolResponseWithMedia } from "../utils/history/tool-response-with-media";
 import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-normalizer";
 import type { ToolResponsePromptTemplateResult } from "../utils/history/tool-result-user-content";
@@ -196,33 +197,30 @@ function renderQwen3CoderInputExample(
   toolName: string,
   input: unknown
 ): string {
-  const parameterBlocks = renderQwen3CoderParameters(input);
-  return `<tool_call>\n<function=${escapeXmlMinimalAttr(toolName, '"')}>${parameterBlocks}\n</function>\n</tool_call>`;
+  return renderQwen3CoderToolCall(
+    toolName,
+    toQwen3CoderExampleParameters(input)
+  );
 }
 
-function renderQwen3CoderParameters(input: unknown): string {
+/**
+ * Example values are written raw, the way the model should write them (the
+ * parser does not decode entities): strings as-is, other values as JSON.
+ */
+function toQwen3CoderExampleParameters(input: unknown): [string, string][] {
   if (isMapping(input)) {
-    const lines = Object.entries(input).map(([key, value]) => {
-      const content = renderQwen3CoderParameterValue(value);
-      return `<parameter=${escapeXmlMinimalAttr(key, '"')}>\n${content}\n</parameter>`;
-    });
-
-    if (lines.length > 0) {
-      return `\n${lines.join("\n")}`;
+    const entries = Object.entries(input).map(
+      ([key, value]): [string, string] => [key, toExampleValueText(value)]
+    );
+    if (entries.length > 0) {
+      return entries;
     }
   }
-
-  const fallback = renderQwen3CoderParameterValue(input);
-  return `\n<parameter=input>\n${fallback}\n</parameter>`;
+  return [["input", toExampleValueText(input)]];
 }
 
-function renderQwen3CoderParameterValue(value: unknown): string {
-  if (typeof value === "string") {
-    return escapeXmlMinimalText(value);
-  }
-
-  const serialized = safeStringifyInputExample(value);
-  return escapeXmlMinimalText(serialized);
+function toExampleValueText(value: unknown): string {
+  return typeof value === "string" ? value : safeStringifyInputExample(value);
 }
 
 interface Qwen3CoderToolResponseFormatterOptions {
