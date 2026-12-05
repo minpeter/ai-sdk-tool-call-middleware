@@ -391,8 +391,9 @@ when the target endpoint supports `response_format.json_schema`.
   tool's definition stable (the catalog travels as a user message), which is
   the cache-friendly choice with this middleware.
 - **Empty responses.** A tool-enabled call whose raw model output has no text,
-  tool call or file (typically only reasoning) is flagged: generate results get
-  an `other` warning, and both generate and stream results carry
+  tool call, tool result or file (typically only reasoning) is flagged:
+  generate results get an `other` warning, and both generate and stream results
+  carry
   `providerMetadata.toolCallMiddleware.emptyResponse` (`{ finishReason,
   reasoning }`). It is not sent to `onError`, which stays reserved for parser
   diagnostics, and calls the parser itself drops are not counted. This happens
