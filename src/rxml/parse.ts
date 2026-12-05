@@ -94,13 +94,14 @@ export function parse(
     return parseCore(xml, schema, options);
   }
 
+  const literalLtMarker = chooseLiteralLtMarker(xml);
   const baseOptions: ParseOptions = {
     ...options,
+    literalLtMarker,
     repair: false,
   };
 
   const ctx = createIntermediateCall("", xml, schema);
-  const literalLtMarker = chooseLiteralLtMarker(xml);
   if (literalLtMarker !== undefined) {
     ctx.meta = { ...ctx.meta, literalLtMarker };
   }

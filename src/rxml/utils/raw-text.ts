@@ -1,6 +1,13 @@
+import {
+  decodeIfFullyXmlEscaped,
+  stableFullyXmlEscapedPrefix,
+} from "../../shared/xml-escape";
+
 /**
- * String values arrive exactly as the model wrote them: XML entities stay as
- * written, and the only markup removed is CDATA section markers.
+ * String values arrive as the model wrote them. Entities are decoded only
+ * when the model evidently XML-escaped the whole value (see
+ * `decodeIfFullyXmlEscaped`); otherwise they stay as written. CDATA section
+ * markers are removed, their content kept verbatim.
  */
 
 const CDATA_OPEN = "<![CDATA[";
@@ -78,4 +85,32 @@ export function unwrapCdataSectionsPrefix(raw: string): string {
     cursor = end + CDATA_CLOSE.length;
   }
   return out;
+}
+
+/**
+ * The string value for the raw text of an element: decoded when the model
+ * XML-escaped all of it, then with CDATA sections unwrapped. The decision is
+ * made on the raw text, so a value holding CDATA (and thus `<`) is never
+ * decoded and CDATA content stays verbatim. `literalLtMarker` is what the
+ * repair wrote in place of a bare `<` (see `chooseLiteralLtMarker`); a value
+ * holding it had a bare `<` and is raw.
+ */
+export function readRawStringValue(
+  raw: string,
+  literalLtMarker?: string
+): string {
+  const hadBareLt =
+    literalLtMarker !== undefined &&
+    literalLtMarker.length > 0 &&
+    raw.includes(literalLtMarker);
+  return unwrapCdataSections(hadBareLt ? raw : decodeIfFullyXmlEscaped(raw));
+}
+
+/**
+ * Like {@link readRawStringValue} for a value that is still streaming in:
+ * always a prefix of the final value. Text from the first entity on is held
+ * back until the value is known to be raw or ends.
+ */
+export function readRawStringValuePrefix(raw: string): string {
+  return unwrapCdataSectionsPrefix(stableFullyXmlEscapedPrefix(raw));
 }

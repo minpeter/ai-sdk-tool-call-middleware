@@ -1,6 +1,6 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
-import { getArrayItemSchema } from "../../../rxml/schema/array-items";
+import { getArrayItemSchema } from "../../../rxml/schema/container-schema";
 import { getSchemaType, schemaAllowsNull } from "../../../schema-coerce";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import {

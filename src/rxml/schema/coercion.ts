@@ -10,8 +10,14 @@ import {
 } from "../../schema-coerce";
 import { nullableBranch } from "../../schema-coerce/nullable";
 import { isPrototypeSensitiveKey } from "../../shared/prototype-keys";
+import { stringElementText } from "../core/element-text";
 import type { RXMLNode } from "../core/types";
 import { RXMLCoercionError } from "../errors/types";
+import {
+  containerType,
+  itemSchemaAt,
+  objectPropertySchema,
+} from "./container-schema";
 
 function assertSafeXmlObjectKey(key: string): void {
   if (isPrototypeSensitiveKey(key)) {
@@ -53,25 +59,47 @@ export function getPropertySchema(toolSchema: unknown, key: string): unknown {
 }
 
 /**
- * Get node value from children
+ * The schema of a child element: an item of an array (by position; an
+ * element holding more elements around string items wraps them and keeps the
+ * array's schema), or a property of an object.
+ */
+function childElementSchema(
+  parentSchema: unknown,
+  child: RXMLNode,
+  index: number
+): unknown {
+  if (containerType(parentSchema) !== "array") {
+    return objectPropertySchema(parentSchema, child.tagName);
+  }
+  const itemSchema = itemSchemaAt(parentSchema, index);
+  if (
+    isStringValueSchema(itemSchema) &&
+    child.children.some((grandchild) => typeof grandchild !== "string")
+  ) {
+    return parentSchema;
+  }
+  return itemSchema;
+}
+
+/**
+ * The value of an element given its own schema. Text read as a string value
+ * is decoded when the model XML-escaped all of it (see `element-text`).
  */
 function getNodeValue(
-  children: (RXMLNode | string)[],
-  schema: unknown,
-  tagName: string,
+  node: RXMLNode,
+  nodeSchema: unknown,
   textNodeName: string
 ): unknown {
+  const { children } = node;
   if (children.length === 0) {
     return "";
   }
   if (children.length === 1 && typeof children[0] === "string") {
-    return children[0];
+    return isStringValueSchema(nodeSchema)
+      ? (stringElementText(node) ?? children[0])
+      : children[0];
   }
-  return processComplexContent(
-    children,
-    getPropertySchema(schema, tagName),
-    textNodeName
-  );
+  return processComplexContent(children, nodeSchema, textNodeName);
 }
 
 /**
@@ -139,8 +167,12 @@ export function domToObject(
       continue;
     }
 
-    const { tagName, children, attributes } = node;
-    let value = getNodeValue(children, schema, tagName, textNodeName);
+    const { tagName, attributes } = node;
+    let value = getNodeValue(
+      node,
+      getPropertySchema(schema, tagName),
+      textNodeName
+    );
     value = addAttributesToValue(value, attributes, textNodeName);
     addToResult(result, tagName, value);
   }
@@ -153,26 +185,10 @@ export function domToObject(
  */
 function processChildElement(
   child: RXMLNode,
-  schema: unknown,
+  childSchema: unknown,
   textNodeName: string
 ): unknown {
-  let childValue: unknown;
-
-  if (child.children.length === 0) {
-    childValue = "";
-  } else if (
-    child.children.length === 1 &&
-    typeof child.children[0] === "string"
-  ) {
-    [childValue] = child.children;
-  } else {
-    childValue = processComplexContent(
-      child.children,
-      getPropertySchema(schema, child.tagName),
-      textNodeName
-    );
-  }
-
+  const childValue = getNodeValue(child, childSchema, textNodeName);
   return addAttributesToValue(childValue, child.attributes, textNodeName);
 }
 
@@ -216,11 +232,17 @@ function processComplexContent(
   const textContent: string[] = [];
   const elements = Object.create(null) as Record<string, unknown>;
 
+  let elementIndex = 0;
   for (const child of children) {
     if (typeof child === "string") {
       textContent.push(child);
     } else {
-      const childValue = processChildElement(child, schema, textNodeName);
+      const childValue = processChildElement(
+        child,
+        childElementSchema(schema, child, elementIndex),
+        textNodeName
+      );
+      elementIndex += 1;
       addToResult(elements, child.tagName, childValue);
     }
   }

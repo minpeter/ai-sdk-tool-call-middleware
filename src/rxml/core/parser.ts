@@ -10,7 +10,6 @@ import {
   RXMLParseError,
 } from "../errors/types";
 import {
-  containerType,
   extractJsonContainerProperties,
   fillEmptyContainers,
   readWrappedArrayItems,
@@ -24,8 +23,9 @@ import {
   processArrayContent,
   processIndexedTuple,
 } from "../schema/coercion";
+import { containerType } from "../schema/container-schema";
 import { extractRawInner } from "../schema/extraction";
-import { unwrapCdataSections } from "../utils/raw-text";
+import { readRawStringValue } from "../utils/raw-text";
 import {
   detectDuplicateTopLevelStringTags,
   getTopLevelStringProps,
@@ -79,11 +79,14 @@ function extractPartialXmlResults(
 function resolvePlaceholderStringValue(
   v: unknown,
   textNodeName: string,
-  originalContentMap: Map<string, string>
+  originalContentMap: Map<string, string>,
+  literalLtMarker: string | undefined
 ): string | undefined {
   if (typeof v === "string" && v.startsWith("__RXML_PLACEHOLDER_")) {
     const original = originalContentMap.get(v);
-    return original === undefined ? undefined : unwrapCdataSections(original);
+    return original === undefined
+      ? undefined
+      : readRawStringValue(original, literalLtMarker);
   }
   if (
     v &&
@@ -97,7 +100,9 @@ function resolvePlaceholderStringValue(
     const original = originalContentMap.get(
       (v as Record<string, unknown>)[textNodeName] as string
     );
-    return original === undefined ? undefined : unwrapCdataSections(original);
+    return original === undefined
+      ? undefined
+      : readRawStringValue(original, literalLtMarker);
   }
   return undefined;
 }
@@ -175,6 +180,7 @@ export function parse(
 ): Record<string, unknown> {
   const textNodeName = options.textNodeName ?? "#text";
   const throwDup = options.throwOnDuplicateStringTags ?? true;
+  const { literalLtMarker } = options;
 
   const topLevelStringProps = getTopLevelStringProps(schema);
   const deepStringTypedProps = getStringTypedProperties(schema);
@@ -215,7 +221,8 @@ export function parse(
   const parsedArgs = domToObject(parsedNodes, schema, textNodeName);
   const restorePlaceholdersDeep = createPlaceholderRestorer(
     originalContentMap,
-    textNodeName
+    textNodeName,
+    literalLtMarker
   );
   const parsedArgsRestored = restorePlaceholdersDeep(parsedArgs) as Record<
     string,
@@ -236,7 +243,8 @@ export function parse(
       const restored = resolvePlaceholderStringValue(
         firstValue,
         textNodeName,
-        originalContentMap
+        originalContentMap,
+        literalLtMarker
       );
       args[k] = restored ?? firstValue;
       continue;
@@ -246,7 +254,8 @@ export function parse(
       const restored = resolvePlaceholderStringValue(
         v,
         textNodeName,
-        originalContentMap
+        originalContentMap,
+        literalLtMarker
       );
       if (restored !== undefined) {
         args[k] = restored;
@@ -254,7 +263,7 @@ export function parse(
       }
       const raw = extractRawInner(actualXmlInner, k);
       if (typeof raw === "string") {
-        args[k] = unwrapCdataSections(raw);
+        args[k] = readRawStringValue(raw, literalLtMarker);
         continue;
       }
     }
@@ -290,7 +299,7 @@ export function parse(
     if (!Object.hasOwn(args, key)) {
       const raw = extractRawInner(actualXmlInner, key);
       if (typeof raw === "string") {
-        args[key] = unwrapCdataSections(raw);
+        args[key] = readRawStringValue(raw, literalLtMarker);
       }
     }
   }
@@ -315,7 +324,7 @@ export function parse(
   }
 
   try {
-    // String values stay exactly as the model wrote them: no entity decoding.
+    // String values were read above: raw, or decoded when fully escaped.
     return fillEmptyContainers(
       coerceDomBySchema(dataToCoerce, schema),
       schema

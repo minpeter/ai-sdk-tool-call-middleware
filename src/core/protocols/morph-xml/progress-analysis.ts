@@ -1,5 +1,6 @@
 import { unwrapJsonSchema } from "../../../schema-coerce";
 import { escapeRegExp } from "../../../shared/regex";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 import { XML_NAME_SOURCE, xmlNameCharsEndAt } from "../../../shared/xml-name";
 import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 import {
@@ -325,7 +326,12 @@ export function plainTextBodyFallback(
     return null;
   }
 
-  const recovered = stripXmlTagsFromTextBody(normalized).trim();
+  // The body is the value's raw text: decoded only when the model escaped
+  // all of it (then it holds no markup to strip).
+  const decoded = decodeIfFullyXmlEscaped(normalized);
+  const recovered = (
+    decoded === normalized ? stripXmlTagsFromTextBody(normalized) : decoded
+  ).trim();
   if (!recovered) {
     return null;
   }

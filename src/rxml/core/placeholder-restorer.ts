@@ -1,12 +1,15 @@
-import { unwrapCdataSections } from "../utils/raw-text";
+import { readRawStringValue } from "../utils/raw-text";
 
 function restorePlaceholderString(
   value: string,
-  placeholderMap: Map<string, string>
+  placeholderMap: Map<string, string>,
+  literalLtMarker: string | undefined
 ): string {
   if (value.startsWith("__RXML_PLACEHOLDER_")) {
     const original = placeholderMap.get(value);
-    return original === undefined ? value : unwrapCdataSections(original);
+    return original === undefined
+      ? value
+      : readRawStringValue(original, literalLtMarker);
   }
   return value;
 }
@@ -29,14 +32,15 @@ function restorePlaceholdersInObject(
 
 export function createPlaceholderRestorer(
   placeholderMap: Map<string, string>,
-  textNodeName: string
+  textNodeName: string,
+  literalLtMarker?: string
 ): (value: unknown) => unknown {
   const restore = (value: unknown): unknown => {
     if (value == null) {
       return value;
     }
     if (typeof value === "string") {
-      return restorePlaceholderString(value, placeholderMap);
+      return restorePlaceholderString(value, placeholderMap, literalLtMarker);
     }
     if (Array.isArray(value)) {
       return value.map(restore);

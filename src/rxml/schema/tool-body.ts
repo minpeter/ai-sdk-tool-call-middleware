@@ -6,8 +6,8 @@
 
 import { unwrapJsonSchema } from "../../schema-coerce";
 import { scanTopLevelElements } from "../core/top-level-elements";
-import { containerType } from "./array-items";
 import { getStringTypedProperties } from "./coercion";
+import { containerType } from "./container-schema";
 
 export type ToolBodyEnding =
   /** Only complete argument elements (and whitespace). */
