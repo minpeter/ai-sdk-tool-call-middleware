@@ -106,9 +106,10 @@ export interface XmlStreamProgressResult {
   trailingStringTag: string | null;
   /**
    * Present when the trailing tag's value can be live-streamed: the property
-   * is exactly string-typed (raw-slice extraction is the identity transform,
-   * so a raw prefix is always a prefix of the final value) and the repaired
-   * parse produced an args object to build progress candidates from.
+   * is exactly string-typed (the value is its raw text, decoded only when
+   * fully escaped, so `readRawStringValuePrefix` of the raw text so far is
+   * always a prefix of the final value) and the repaired parse produced an
+   * args object to build progress candidates from.
    * `bodyStart` is the offset in toolContent where the raw value begins.
    */
   trailingValueStreaming: {

@@ -3,7 +3,7 @@ import type {
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
-import { unwrapCdataSectionsPrefix } from "../../../rxml/utils/raw-text";
+import { readRawStringValuePrefix } from "../../../rxml/utils/raw-text";
 import { generateToolCallId } from "../../utils/primitives/id";
 import {
   createFlushTextHandler,
@@ -199,7 +199,10 @@ export function createMorphXmlStreamParser({
         toolName: toolCall.name,
         args: {
           ...toolCall.streamingValueArgsBase,
-          [toolCall.lastProgressTrailingStringTag]: unwrapCdataSectionsPrefix(
+          // Only the part the final value is sure to start with: text from
+          // the first entity on waits until the value is known to be raw
+          // (or fully escaped) or ends.
+          [toolCall.lastProgressTrailingStringTag]: readRawStringValuePrefix(
             toolCall.streamingValue
           ),
         },
