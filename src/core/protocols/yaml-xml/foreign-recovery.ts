@@ -17,6 +17,17 @@ const FOREIGN_TOOL_CALL_BLOCK_RE =
   /<tool_call\b[^>]*>[\s\S]*?(?:<\/tool_call\s*>|$)/i;
 export const FOREIGN_TOOL_CALL_CLOSE_RE = /<\/tool_call\s*>/i;
 const FOREIGN_TOOL_CALL_OPEN_MARKER = "<tool_call";
+const ASCII_UPPERCASE_RUN_RE = /[A-Z]+/g;
+
+/**
+ * Lowercases ASCII letters only, for case-insensitive search of the ASCII
+ * markers. Indices into the result are indices into `text`; with
+ * `toLowerCase()` they would shift after a character such as `İ`, whose
+ * lowercase form is two code units.
+ */
+export function lowerAsciiForMarkers(text: string): string {
+  return text.replace(ASCII_UPPERCASE_RUN_RE, (run) => run.toLowerCase());
+}
 
 export type ForeignToolCallPart = Extract<
   LanguageModelV4Content,
@@ -90,7 +101,7 @@ function findForeignPartialToolCallSuffixStart(lower: string): number | null {
 }
 
 export function findForeignBlockHoldStart(buffer: string): number | null {
-  const lower = buffer.toLowerCase();
+  const lower = lowerAsciiForMarkers(buffer);
   let searchIndex = 0;
   while (searchIndex < lower.length) {
     const start = lower.indexOf(FOREIGN_TOOL_CALL_OPEN_MARKER, searchIndex);

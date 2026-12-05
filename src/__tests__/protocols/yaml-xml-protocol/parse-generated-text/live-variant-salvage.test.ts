@@ -250,6 +250,41 @@ content:${contentWithTrailingSpaces}
     });
   }
 
+  it("salvages a foreign block after text whose lowercase form is longer (İ)", async () => {
+    // "İ".toLowerCase() is two code units; marker offsets must still point
+    // into the original text.
+    const text = `İstanbul İ: <TOOL_CALL>{"name":"write_file","arguments":{"path":"a.txt","content":"x"}}</TOOL_CALL> done`;
+    const expected = { path: "a.txt", content: "x" };
+    const generated = yamlXmlProtocol().parseGeneratedText({
+      text,
+      tools: writeFileTools,
+    });
+    expect(
+      generated
+        .filter((part) => part.type === "tool-call")
+        .map((part) => JSON.parse((part as { input: string }).input))
+    ).toEqual([expected]);
+    for (const chunkSize of [1, 7, text.length]) {
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          yamlXmlProtocol().createStreamParser({ tools: writeFileTools })
+        )
+      );
+      expect(
+        out
+          .filter((part) => part.type === "tool-call")
+          .map((part) => JSON.parse((part as { input: string }).input))
+      ).toEqual([expected]);
+      expect(
+        out
+          .filter((part) => part.type === "text-delta")
+          .map((part) => (part as { delta: string }).delta)
+          .join("")
+      ).toBe("İstanbul İ:  done");
+    }
+  });
+
   it("keeps ordinary prose mentioning tool_call as plain text", async () => {
     const p = yamlXmlProtocol();
     const text = "The <tool_call> wrapper is not used by this format.";

@@ -9,6 +9,7 @@ import {
   FOREIGN_TOOL_CALL_CLOSE_RE,
   findForeignBlockHoldStart,
   findForeignToolCallOpenStart,
+  lowerAsciiForMarkers,
   recoverGatedForeignCalls,
 } from "./foreign-recovery";
 import { findEarliestYamlToolTag } from "./tag-finding";
@@ -84,7 +85,7 @@ export function createYamlStreamForeignBlocks({
   /** Recovers or consumes a closed foreign block before any tool tag. */
   const tryConsume = (controller: StreamController): boolean => {
     const buffer = getBuffer();
-    const lower = buffer.toLowerCase();
+    const lower = lowerAsciiForMarkers(buffer);
     const start = findForeignToolCallOpenStart(lower);
     if (start === -1) {
       return false;
@@ -129,7 +130,7 @@ export function createYamlStreamForeignBlocks({
       return null;
     }
     const closed = FOREIGN_TOOL_CALL_CLOSE_RE.test(
-      buffer.slice(hold).toLowerCase()
+      lowerAsciiForMarkers(buffer.slice(hold))
     );
     return closed ? null : hold;
   };
@@ -165,7 +166,7 @@ export function createYamlStreamForeignBlocks({
     if (!buffer) {
       return;
     }
-    const start = findForeignToolCallOpenStart(buffer.toLowerCase());
+    const start = findForeignToolCallOpenStart(lowerAsciiForMarkers(buffer));
     if (start === -1) {
       flushText(controller, buffer);
       setBuffer("");
