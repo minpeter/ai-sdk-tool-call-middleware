@@ -23,9 +23,13 @@ import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import { normalizeXmlTextValue } from "./param-tag-primitives";
 import { parseCallContent } from "./stream-call-content";
 import type { StreamController, StreamingCallState } from "./stream-types";
-import type { Qwen3CoderParamValueKindOf } from "./value-decoding";
+import type {
+  Qwen3CoderParamValueKindOf,
+  Qwen3CoderPartialProgressModeOf,
+} from "./value-decoding";
 import {
   createQwen3CoderParamValueKindOf,
+  createQwen3CoderPartialProgressModeOf,
   untypedParamValueKind,
 } from "./value-decoding";
 
@@ -71,6 +75,38 @@ export function createQwenStreamCallLifecycle({
     return cached;
   };
 
+  const partialProgressModeCache = new Map<
+    string,
+    Qwen3CoderPartialProgressModeOf
+  >();
+  const getPartialProgressModeOf = (
+    toolName: string
+  ): Qwen3CoderPartialProgressModeOf => {
+    let cached = partialProgressModeCache.get(toolName);
+    if (cached === undefined) {
+      cached = createQwen3CoderPartialProgressModeOf(toolName, tools);
+      partialProgressModeCache.set(toolName, cached);
+    }
+    return cached;
+  };
+
+  const filterPartialParamForProgress = (
+    toolName: string,
+    partial: { name: string; value: string } | null
+  ): { name: string; value: string } | null => {
+    if (!partial) {
+      return null;
+    }
+    const mode = getPartialProgressModeOf(toolName)(partial.name);
+    if (mode === "defer") {
+      return null;
+    }
+    if (mode === "nullable-string" && "null".startsWith(partial.value.trim())) {
+      return null;
+    }
+    return partial;
+  };
+
   const getProgressHoldbackTags = (callState: StreamingCallState): string[] => {
     const extra: string[] = [`</${callState.endTagName}>`];
     const schemaParamNames = getSchemaParamNames(callState.toolName);
@@ -114,9 +150,12 @@ export function createQwenStreamCallLifecycle({
     }
     const argsForProgress = mergeArgsWithPartialParam(
       callState.args,
-      sanitizePartialParamValueForProgress(
-        callState.partialParam,
-        getProgressHoldbackTags(callState)
+      filterPartialParamForProgress(
+        toolName,
+        sanitizePartialParamValueForProgress(
+          callState.partialParam,
+          getProgressHoldbackTags(callState)
+        )
       )
     );
     let fullInput: string;

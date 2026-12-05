@@ -2,6 +2,7 @@ import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 import {
   createQwen3CoderParamValueKindOf,
+  createQwen3CoderPartialProgressModeOf,
   decodeQwen3CoderParamValueText,
   stableQwen3CoderParamValuePrefix,
 } from "../../../core/protocols/qwen3coder/value-decoding";
@@ -62,6 +63,47 @@ describe("createQwen3CoderParamValueKindOf", () => {
       tool({ type: "object", additionalProperties: false })
     );
     expect(closed("p")).toBe("string");
+  });
+});
+
+describe("createQwen3CoderPartialProgressModeOf", () => {
+  it.each([
+    [{ type: "string" }, "string"],
+    [{}, "string"],
+    [{ type: ["string", "null"] }, "nullable-string"],
+    [{ type: "string", nullable: true }, "nullable-string"],
+    [{ anyOf: [{ type: "string" }, { type: "null" }] }, "nullable-string"],
+    [{ type: "boolean" }, "defer"],
+    [{ type: "number" }, "defer"],
+    [{ type: "integer" }, "defer"],
+    [{ type: "null" }, "defer"],
+    [{ type: "array", items: { type: "string" } }, "defer"],
+    [{ type: "object" }, "defer"],
+    [{ type: "string", enum: ["in progress"] }, "defer"],
+    [{ type: "string", const: "fixed" }, "defer"],
+    [{ anyOf: [{ type: "number" }, { type: "null" }] }, "defer"],
+    [{ anyOf: [{ type: "string", enum: ["a"] }, { type: "null" }] }, "defer"],
+  ])("classifies %j as %s", (propertySchema, mode) => {
+    const modeOf = createQwen3CoderPartialProgressModeOf(
+      "t",
+      tool({ type: "object", properties: { p: propertySchema } })
+    );
+    expect(modeOf("p")).toBe(mode);
+  });
+
+  it("handles untyped and boolean additionalProperties", () => {
+    expect(
+      createQwen3CoderPartialProgressModeOf(
+        "t",
+        tool({ type: "object", additionalProperties: true })
+      )("extra")
+    ).toBe("string");
+    expect(
+      createQwen3CoderPartialProgressModeOf(
+        "t",
+        tool({ type: "object" })
+      )("extra")
+    ).toBe("untyped");
   });
 });
 

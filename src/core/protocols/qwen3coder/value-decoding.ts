@@ -9,6 +9,10 @@
  */
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { getSchemaType, unwrapJsonSchema } from "../../../schema-coerce";
+import {
+  nullableBranch,
+  schemaAllowsNull,
+} from "../../../schema-coerce/nullable";
 import { getPatternSchemasForKey } from "../../../schema-coerce/safe-pattern-regex";
 import {
   decodeIfFullyXmlEscaped,
@@ -92,6 +96,131 @@ function paramValueKind(
 /** For a call whose tool (or its input schema) is unknown. */
 export const untypedParamValueKind: Qwen3CoderParamValueKindOf = () =>
   "untyped";
+
+/**
+ * Whether a streaming partial parameter value can safely be emitted as a
+ * JSON string prefix before the closing parameter tag arrives:
+ * - `string`: plain string schema; coercion keeps any string as-is.
+ * - `nullable-string`: string | null schema; safe once trimmed text cannot
+ *   become `"null"`.
+ * - `untyped`: no schema; safe once `stableQwen3CoderParamValuePrefix` ruled
+ *   out structured JSON, boolean, and numeric prefixes.
+ * - `defer`: non-string primitives (`boolean`, `number`, `integer`, `null`),
+ *   `array`/`object`, `enum`/`const`, or unions that may change JSON type or
+ *   canonicalize quotes/whitespace on completion.
+ */
+export type Qwen3CoderPartialProgressMode =
+  | "defer"
+  | "nullable-string"
+  | "string"
+  | "untyped";
+
+export type Qwen3CoderPartialProgressModeOf = (
+  paramName: string
+) => Qwen3CoderPartialProgressMode;
+
+function isPlainStringSchemaRecord(u: Record<string, unknown>): boolean {
+  if (
+    Object.hasOwn(u, "const") ||
+    Array.isArray(u.enum) ||
+    Array.isArray(u.allOf) ||
+    Array.isArray(u.anyOf) ||
+    Array.isArray(u.oneOf) ||
+    "not" in u
+  ) {
+    return false;
+  }
+  const { type } = u;
+  if (type === "string") {
+    return true;
+  }
+  if (Array.isArray(type)) {
+    return (
+      type.every((entry) => entry === "string" || entry === "null") &&
+      type.includes("string")
+    );
+  }
+  if (type === undefined) {
+    return getSchemaType(u) === undefined;
+  }
+  return false;
+}
+
+function propertyPartialProgressMode(
+  propertySchema: unknown
+): Qwen3CoderPartialProgressMode {
+  const u = unwrapJsonSchema(propertySchema);
+  if (typeof u === "boolean") {
+    return "string";
+  }
+  if (!isRecord(u)) {
+    return "untyped";
+  }
+  if (schemaAllowsNull(u)) {
+    const branch = nullableBranch(u);
+    if (branch !== undefined) {
+      const unwrappedBranch = unwrapJsonSchema(branch);
+      return isRecord(unwrappedBranch) &&
+        isPlainStringSchemaRecord(unwrappedBranch)
+        ? "nullable-string"
+        : "defer";
+    }
+    return isPlainStringSchemaRecord(u) ? "nullable-string" : "defer";
+  }
+  return isPlainStringSchemaRecord(u) ? "string" : "defer";
+}
+
+function paramPartialProgressMode(
+  schema: Record<string, unknown>,
+  paramName: string
+): Qwen3CoderPartialProgressMode {
+  const declared: unknown[] = [];
+  const { properties } = schema;
+  if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
+    declared.push(properties[paramName]);
+  }
+  declared.push(
+    ...getPatternSchemasForKey(schema.patternProperties, paramName)
+  );
+  if (declared.length === 0) {
+    const additional = schema.additionalProperties;
+    if (typeof additional === "boolean") {
+      return "string";
+    }
+    if (!isRecord(additional)) {
+      return "untyped";
+    }
+    declared.push(additional);
+  }
+  if (declared.length > 1) {
+    return "defer";
+  }
+  return propertyPartialProgressMode(declared[0]);
+}
+
+const untypedPartialProgressMode: Qwen3CoderPartialProgressModeOf = () =>
+  "untyped";
+
+/** Partial-progress streamability of each parameter of `toolName`. */
+export function createQwen3CoderPartialProgressModeOf(
+  toolName: string | null | undefined,
+  tools: LanguageModelV4FunctionTool[]
+): Qwen3CoderPartialProgressModeOf {
+  const tool = toolName ? tools.find((t) => t.name === toolName) : undefined;
+  const schema = unwrapJsonSchema(tool?.inputSchema);
+  if (!isRecord(schema)) {
+    return untypedPartialProgressMode;
+  }
+  const modes = new Map<string, Qwen3CoderPartialProgressMode>();
+  return (paramName) => {
+    let mode = modes.get(paramName);
+    if (mode === undefined) {
+      mode = paramPartialProgressMode(schema, paramName);
+      modes.set(paramName, mode);
+    }
+    return mode;
+  };
+}
 
 /** The value kind of each parameter of `toolName`, by its input schema. */
 export function createQwen3CoderParamValueKindOf(

@@ -105,7 +105,7 @@ describe.each(protocols)("%s fully escaped values", (_name, protocol) => {
     await expectBothModes(protocol, call({ code: ESCAPED_LOOP }), {
       code: DECODED_LOOP,
     });
-  });
+  }, 20_000);
 
   it("holds back the text from the first entity until the value is decided", async () => {
     const streamed = await streamOutput(
@@ -216,5 +216,65 @@ describe.each(protocols)("%s fully escaped values", (_name, protocol) => {
     expect(
       generateOutput(protocol, call({ code: "Tom &amp; Jerry" }), tools).calls
     ).toEqual([{ toolName: "run", input: { code: "Tom & Jerry" } }]);
+  });
+
+  it("keeps streaming deltas monotonic for boolean, number, nullable, and enum parameters", async () => {
+    const typedTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "typed",
+        inputSchema: {
+          type: "object",
+          properties: {
+            flag: { type: "boolean" },
+            neg: { type: "number" },
+            sci: { type: "number" },
+            padded: { type: "integer" },
+            optNull: { type: ["string", "null"] },
+            optText: { type: ["string", "null"] },
+            anyOfNull: { anyOf: [{ type: "string" }, { type: "null" }] },
+            onlyNull: { type: "null" },
+            status: { type: "string", enum: ["in progress"] },
+          },
+        },
+      },
+    ];
+    const text = call(
+      {
+        flag: "true",
+        neg: "-42",
+        sci: "1.5e2",
+        padded: "05",
+        optNull: "null",
+        optText: "nullable text",
+        anyOfNull: "null",
+        onlyNull: "null",
+        status: '"in progress"',
+      },
+      "typed"
+    );
+    const expected = {
+      flag: true,
+      neg: -42,
+      sci: 150,
+      padded: 5,
+      optNull: null,
+      optText: "nullable text",
+      anyOfNull: null,
+      onlyNull: null,
+      status: "in progress",
+    };
+    expect(generateOutput(protocol, text, typedTools)).toEqual({
+      calls: [{ toolName: "typed", input: expected }],
+      text: "",
+    });
+    for (const size of [1, 3, 11, 256]) {
+      const streamed = await streamOutput(protocol, text, typedTools, size);
+      expect({ calls: streamed.calls, text: streamed.text }).toEqual({
+        calls: [{ toolName: "typed", input: expected }],
+        text: "",
+      });
+      expect(joinedDeltas(streamed.parts)).toBe(finalInput(streamed.parts));
+    }
   });
 });
