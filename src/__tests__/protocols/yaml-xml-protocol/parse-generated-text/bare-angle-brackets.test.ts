@@ -1,5 +1,5 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { yamlXmlProtocol } from "../../../../core/protocols/yaml-xml/protocol";
 import { findToolCalls } from "../../../../core/protocols/yaml-xml/tag-finding";
 
@@ -65,14 +65,29 @@ describe("yamlXmlProtocol parseGeneratedText with bare angle brackets", () => {
   });
 
   it("keeps the closing-tag scan linear for long runs of bare `<`", () => {
-    const text = `<run_code>\njs: "${"<".repeat(400_000)}"\n</run_code>`;
-    const started = performance.now();
-    expect(findToolCalls(text, ["run_code"])).toHaveLength(1);
-    // A quadratic scan takes close to a second here; linear is a few ms.
-    expect(performance.now() - started).toBeLessThan(300);
+    const text = `<run_code>\njs: "${"<".repeat(20_000)}"\n</run_code>`;
+    // Count characters examined by indexOf instead of timing, so a loaded
+    // runner cannot make this flaky. The quadratic scan examined ~n²/2.
+    const { indexOf } = String.prototype;
+    let examined = 0;
+    const spy = vi
+      .spyOn(String.prototype, "indexOf")
+      .mockImplementation(function (this: string, search, from) {
+        const at = indexOf.call(this, search, from);
+        if (this.length === text.length) {
+          examined += (at === -1 ? this.length : at) - (from ?? 0);
+        }
+        return at;
+      });
+    try {
+      expect(findToolCalls(text, ["run_code"])).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(examined).toBeLessThan(text.length * 8);
   });
 
-  it("still tracks a nested tool tag after a bare `<`", () => {
+  it("splits sequential calls correctly after a bare `<`", () => {
     const text =
       "<run_code>\njs: x < y\n</run_code>\n<run_code>\njs: return 1;\n</run_code>";
     const out = yamlXmlProtocol().parseGeneratedText({
@@ -80,6 +95,15 @@ describe("yamlXmlProtocol parseGeneratedText with bare angle brackets", () => {
       tools,
       options: {},
     });
-    expect(out.filter((c) => c.type === "tool-call")).toHaveLength(2);
+    expect(
+      out
+        .filter((c) => c.type === "tool-call")
+        .map((c) => JSON.parse((c as { input: string }).input).js)
+    ).toEqual(["x < y", "return 1;"]);
+  });
+
+  it("does not count `< toolName ... >` in a value as a nested call", () => {
+    const text = "<run_code>\njs: x < run_code and y > 3\n</run_code>";
+    expect(parseJs(text)).toBe("x < run_code and y > 3");
   });
 });

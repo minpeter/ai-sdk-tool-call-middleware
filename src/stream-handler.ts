@@ -190,6 +190,7 @@ export async function wrapStream({
       if (
         (part.type === "text-delta" && part.delta.trim() !== "") ||
         part.type === "tool-call" ||
+        part.type === "tool-result" ||
         part.type === "file"
       ) {
         seenRawOutput = true;

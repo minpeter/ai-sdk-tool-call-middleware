@@ -188,6 +188,7 @@ describe("empty tool-enabled responses", () => {
     // glm5 fails closed on an undeclared tool: the model did answer, so this
     // is a parser drop (reported through onError), not an empty response.
     for (const mode of ["generate", "stream"] as const) {
+      const onError = vi.fn();
       const options = {
         model: wrapLanguageModel({
           model: model([
@@ -198,12 +199,17 @@ describe("empty tool-enabled responses", () => {
         }),
         prompt: "Weather in Seoul?",
         tools,
+        providerOptions: withOnError(onError),
       };
       const metadata =
         mode === "generate"
           ? (await generateText(options)).providerMetadata
           : await streamText(options).providerMetadata;
       expect(metadata?.toolCallMiddleware?.emptyResponse).toBeUndefined();
+      expect(onError).toHaveBeenCalledWith(
+        expect.stringContaining("Could not parse"),
+        expect.anything()
+      );
     }
   });
 

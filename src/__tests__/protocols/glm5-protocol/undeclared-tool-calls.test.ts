@@ -8,6 +8,7 @@ import {
 } from "./shared";
 
 const surfacing = () => glm5Protocol({ surfaceUndeclaredToolCalls: true });
+const DECLARED = new Set(glm5Tools.map((t) => t.name));
 
 async function both(text: string, protocol = surfacing()) {
   const generated = normalizeContentToolCalls(
@@ -92,8 +93,9 @@ describe("glm5Protocol surfaceUndeclaredToolCalls", () => {
     ],
   ])("keeps failing closed for %s", async (_name, text) => {
     const { generated, streamed } = await both(text);
-    expect(generated.filter((c) => c.toolName !== "ping")).toEqual([]);
-    expect(streamed.filter((c) => c.toolName !== "ping")).toEqual([]);
+    // No undeclared call may come out, nested or outer.
+    expect(generated.filter((c) => !DECLARED.has(c.toolName))).toEqual([]);
+    expect(streamed.filter((c) => !DECLARED.has(c.toolName))).toEqual([]);
   });
 
   it("does not surface the JSON call form", async () => {

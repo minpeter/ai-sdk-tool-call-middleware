@@ -29,6 +29,8 @@ interface Glm5CallBodyOptions {
 }
 
 const UNDECLARED_TOOL_NAME_RE = /^[A-Za-z_][\w.:-]{0,127}$/;
+// Same tolerance as the nested-call checks in call-validation/segment-selection.
+const NESTED_TOOL_CALL_OPEN_RE = /<\s*tool_call\s*>/i;
 
 function isRejectedGlm5Call(options: Glm5CallBodyOptions): boolean {
   return (
@@ -65,7 +67,7 @@ function resolveCallName(
     UNDECLARED_TOOL_NAME_RE.test(rawName) &&
     !isPrototypeSensitiveToolName(rawName) &&
     // Nothing to resolve against: any nested call is structurally ambiguous.
-    !options.body.includes("<tool_call>")
+    !NESTED_TOOL_CALL_OPEN_RE.test(options.body)
   ) {
     return { recoveries: ["undeclared-tool-name"], toolName: rawName };
   }

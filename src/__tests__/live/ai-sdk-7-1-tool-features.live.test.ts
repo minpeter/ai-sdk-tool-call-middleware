@@ -328,7 +328,7 @@ async function runCodeMode(
     .join("\n");
   const text = finalText(steps);
   const gapSeen =
-    JSON.stringify(codeResults.map((r) => r.output)).includes("11") ||
+    GAP_RE.test(JSON.stringify(codeResults.map((r) => r.output))) ||
     GAP_RE.test(text);
   const notes = `calls=[${seq.join(">")}] jsHasLt=${LT_RE.test(js)} jsHasGeneric=${GENERIC_RE.test(js)}${errs.length ? ` errors=${errs.join(" | ")}` : ""}`;
   let outcome: string;
@@ -384,7 +384,7 @@ async function pool<T>(jobs: (() => Promise<T>)[], size: number) {
 describe.skipIf(!(LIVE_TESTS === "1" && MORPH_API_KEY))(
   "AI SDK 7.1 tool features against live Morph models",
   () => {
-    it("sweeps models × protocols × scenarios", {
+    it("reports outcomes for models × protocols × scenarios", {
       timeout: 60 * 60_000,
     }, async () => {
       const morph = createOpenAICompatible({
@@ -444,6 +444,8 @@ describe.skipIf(!(LIVE_TESTS === "1" && MORPH_API_KEY))(
           `${r.model.padEnd(28)} ${r.protocol.padEnd(10)} ${r.scenario.padEnd(18)} ${r.outcome.padEnd(34)} ${r.error ?? r.notes}`
         );
       }
+      // Report-only: live models are nondeterministic, so individual FAIL rows
+      // are findings to read (and LIVE_RESULTS keeps them), not test failures.
       expect(rows.length).toBeGreaterThan(0);
     });
   }

@@ -57,10 +57,7 @@
         "useUnicodeRegex": "off",
         // Off: the parsers index capture groups positionally; renaming ~100
         // patterns is churn with no behavioral benefit.
-        "useNamedCaptureGroup": "off",
-        // Off: error-class modules (rxml/errors, MCP client) group related
-        // Error subclasses by design.
-        "noExcessiveClassesPerFile": "off"
+        "useNamedCaptureGroup": "off"
       }
     }
   },
@@ -78,16 +75,32 @@
             "noExplicitAny": "off"
           },
           // Off: test doubles implement protocol/Array interfaces, so their
-          // methods intentionally ignore instance state.
+          // methods intentionally ignore instance state, and a test file may
+          // declare several of them.
           "style": {
-            "useThisInClassMethods": "off"
+            "useThisInClassMethods": "off",
+            "noExcessiveClassesPerFile": "off"
+          }
+        }
+      }
+    },
+    {
+      // Modules that group related Error subclasses by design.
+      "includes": [
+        "src/rxml/errors/types.ts",
+        "benchmarks/glm-5.2-tool-calling/src/mcp-stdio-client.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveClassesPerFile": "off"
           }
         }
       }
     },
     {
       // Generated benchmark chart SVGs use a standard font fallback stack.
-      "includes": ["**/*.svg"],
+      "includes": ["benchmarks/**/charts/*.svg"],
       "linter": {
         "rules": {
           "suspicious": {

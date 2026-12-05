@@ -70,11 +70,10 @@ function findClosingTagEnd(
     } else if (next === "!" || next === "?") {
       pos = gtIdx + 1;
     } else {
-      let p = ltIdx + 1;
-      while (p < gtIdx && WHITESPACE_REGEX.test(text[p])) {
-        p += 1;
-      }
-      const nameStart = p;
+      // A start tag has its name right after `<`; `x < weather and y > 3` is
+      // a comparison, not a nested <weather>.
+      const nameStart = ltIdx + 1;
+      let p = nameStart;
       while (p < gtIdx && NAME_CHAR_RE.test(text.charAt(p))) {
         p += 1;
       }
