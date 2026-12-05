@@ -1,0 +1,111 @@
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import { describe, expect, it } from "vitest";
+import {
+  createQwen3CoderParamValueKindOf,
+  decodeQwen3CoderParamValueText,
+  stableQwen3CoderParamValuePrefix,
+} from "../../../core/protocols/qwen3coder/value-decoding";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
+
+const tool = (inputSchema: unknown): LanguageModelV4FunctionTool[] => [
+  {
+    type: "function",
+    name: "t",
+    inputSchema: inputSchema as LanguageModelV4FunctionTool["inputSchema"],
+  },
+];
+
+describe("createQwen3CoderParamValueKindOf", () => {
+  it.each([
+    [{ type: "string" }, "string"],
+    [{ type: "integer" }, "string"],
+    [{ type: "array", items: { type: "string" } }, "json"],
+    [{ type: "object" }, "json"],
+    [{ type: ["array", "null"] }, "json"],
+    [{ anyOf: [{ type: "string" }, { type: "object" }] }, "json"],
+    [{ anyOf: [{ type: "string" }, { type: "null" }] }, "string"],
+    [{}, "string"],
+  ])("reads a %j property as %s", (propertySchema, kind) => {
+    const kindOf = createQwen3CoderParamValueKindOf(
+      "t",
+      tool({ type: "object", properties: { p: propertySchema } })
+    );
+    expect(kindOf("p")).toBe(kind);
+  });
+
+  it("follows patternProperties and additionalProperties like the coercion", () => {
+    const kindOf = createQwen3CoderParamValueKindOf(
+      "t",
+      tool({
+        type: "object",
+        properties: { s: { type: "string" } },
+        patternProperties: { "^list_": { type: "array" } },
+        additionalProperties: { type: "object" },
+      })
+    );
+    expect(kindOf("s")).toBe("string");
+    expect(kindOf("list_a")).toBe("json");
+    expect(kindOf("other")).toBe("json");
+  });
+
+  it("treats a parameter no schema covers as untyped", () => {
+    const open = createQwen3CoderParamValueKindOf(
+      "t",
+      tool({ type: "object" })
+    );
+    expect(open("p")).toBe("untyped");
+    expect(createQwen3CoderParamValueKindOf("missing", tool({}))("p")).toBe(
+      "untyped"
+    );
+    const closed = createQwen3CoderParamValueKindOf(
+      "t",
+      tool({ type: "object", additionalProperties: false })
+    );
+    expect(closed("p")).toBe("string");
+  });
+});
+
+describe("decodeQwen3CoderParamValueText", () => {
+  it("decodes a fully escaped string, never JSON text", () => {
+    expect(decodeQwen3CoderParamValueText("string", "a &lt; b")).toBe("a < b");
+    expect(decodeQwen3CoderParamValueText("json", '["&quot;"]')).toBe(
+      '["&quot;"]'
+    );
+    expect(decodeQwen3CoderParamValueText("untyped", '["&quot;"]')).toBe(
+      '["&quot;"]'
+    );
+    // Not JSON, so the coercion keeps it a string: decoded.
+    expect(decodeQwen3CoderParamValueText("untyped", "{ a &lt; b }")).toBe(
+      "{ a < b }"
+    );
+  });
+});
+
+describe("stableQwen3CoderParamValuePrefix", () => {
+  it("does not count a `<` that may still start the closing markup", () => {
+    expect(stableQwen3CoderParamValuePrefix("i &lt;= 10\n</para")).toBe("i ");
+    expect(stableQwen3CoderParamValuePrefix("i &lt;= 10 <b>")).toBe(
+      "i &lt;= 10 <b>"
+    );
+    expect(stableQwen3CoderParamValuePrefix("x </para")).toBe("x </para");
+  });
+
+  it("never emits text the final value does not start with", () => {
+    const values = [
+      "for (i = 0; i &lt; n; i++) {}",
+      "i &lt;= 10 && x",
+      'replace(/&/g, "&amp;")',
+      "a &lt; b <c> d",
+      "a &lt; b < c",
+      "<![CDATA[x &amp; y]]> &lt;",
+      "&lt;![CDATA[x]]&gt;",
+    ];
+    for (const value of values) {
+      const final = decodeIfFullyXmlEscaped(value);
+      for (let end = 0; end <= value.length; end += 1) {
+        const prefix = stableQwen3CoderParamValuePrefix(value.slice(0, end));
+        expect(final.startsWith(prefix)).toBe(true);
+      }
+    }
+  });
+});
