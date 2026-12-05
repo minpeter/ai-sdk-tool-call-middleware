@@ -15,7 +15,16 @@ export function consumeWhitespace(text: string, index: number): number {
   return i;
 }
 
+const CDATA_OPEN = "<![CDATA[";
+const CDATA_CLOSE = "]]>";
+
 function skipSpecialSegment(text: string, lt: number): number | null {
+  if (text.startsWith(CDATA_OPEN, lt)) {
+    // A CDATA section is value text up to `]]>`, even when it holds `>` or
+    // tags; one that never closes runs to the end of the text.
+    const close = text.indexOf(CDATA_CLOSE, lt + CDATA_OPEN.length);
+    return close === -1 ? text.length : close + CDATA_CLOSE.length;
+  }
   const next = text[lt + 1];
   if (next === "!" || next === "?") {
     const gt = text.indexOf(">", lt + 1);

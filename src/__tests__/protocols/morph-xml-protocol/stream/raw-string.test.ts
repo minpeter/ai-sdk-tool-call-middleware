@@ -332,7 +332,7 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
     expect(args.content).toBe(html);
   });
 
-  it("decodes entity-escaped HTML inside string-typed <content> during streaming", async () => {
+  it("keeps entity-escaped HTML inside string-typed <content> as written during streaming", async () => {
     const CHUNK_SIZE = 13;
     const protocol = morphXmlProtocol();
     const tools: LanguageModelV4FunctionTool[] = [
@@ -352,7 +352,6 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
     ];
 
     const transformer = protocol.createStreamParser({ tools });
-    const htmlRaw = "<!DOCTYPE html>\n<html><body><h1>안녕</h1></body></html>";
     const htmlEscaped =
       "&lt;!DOCTYPE html&gt;\n&lt;html&gt;&lt;body&gt;&lt;h1&gt;안녕&lt;/h1&gt;&lt;/body&gt;&lt;/html&gt;";
     const rs = new ReadableStream<LanguageModelV4StreamPart>({
@@ -396,6 +395,7 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
     }
     const args = JSON.parse(tool.input) as { path: string; content: string };
     expect(args.path).toBe("index.html");
-    expect(args.content).toBe(htmlRaw);
+    // Entities are not decoded: the value is exactly what the model wrote.
+    expect(args.content).toBe(htmlEscaped);
   });
 });

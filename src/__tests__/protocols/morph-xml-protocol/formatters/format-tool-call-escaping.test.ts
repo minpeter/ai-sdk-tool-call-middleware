@@ -60,18 +60,17 @@ describe("morphXmlProtocol formatters", () => {
     expect(result).toContain('echo "hello world"');
   });
 
-  it("formatToolCall still escapes required XML characters", () => {
+  it("formatToolCall writes markup and entities raw, as a model would", () => {
     const p = morphXmlProtocol();
     const result = p.formatToolCall({
       type: "tool-call",
       toolCallId: "id",
       toolName: "shell_execute",
-      input: JSON.stringify({ command: "echo <script>&test</script>" }),
+      input: JSON.stringify({ command: "echo <script>&test</script> &amp;" }),
     } as any);
 
-    // Should escape < and & (minimalEscaping only escapes < and &, not >)
-    expect(result).toContain("&lt;script>");
-    expect(result).toContain("&amp;test");
-    expect(result).toContain("&lt;/script>");
+    expect(result).toBe(
+      "<shell_execute>\n  <command>echo <script>&test</script> &amp;</command>\n</shell_execute>"
+    );
   });
 });

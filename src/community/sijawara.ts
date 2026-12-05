@@ -1,4 +1,4 @@
-import type { JSONValue, LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { morphFormatToolResponseAsXml } from "../core/prompts/morph-xml-prompt";
 import {
   renderInputExamplesSection,
@@ -9,7 +9,7 @@ import {
   toSafeXmlTagName,
 } from "../core/prompts/shared/xml-tag-name";
 import { createToolMiddleware, morphXmlProtocol } from "../index";
-import { stringify } from "../rxml";
+import { formatMorphXmlToolCall } from "../rxml/builders/format-tool-call";
 import { escapeXmlMinimalText } from "../shared/xml-escape";
 
 function hasInvalidXmlKeys(value: unknown): boolean {
@@ -154,11 +154,8 @@ function renderSijawaraInputExample(toolName: string, input: unknown): string {
   }
 
   try {
-    return stringify(safeToolName, input as JSONValue, {
-      suppressEmptyNode: false,
-      format: true,
-      minimalEscaping: true,
-    });
+    // Same rendering as history: values raw, the way the parser reads them.
+    return formatMorphXmlToolCall(safeToolName, input);
   } catch (error) {
     const fallbackContent = safeStringifyInputExample(input, error);
     const escapedFallback = escapeXmlMinimalText(fallbackContent);

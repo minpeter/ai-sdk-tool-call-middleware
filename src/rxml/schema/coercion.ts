@@ -8,6 +8,7 @@ import {
   getSchemaType,
   unwrapJsonSchema,
 } from "../../schema-coerce";
+import { nullableBranch } from "../../schema-coerce/nullable";
 import { isPrototypeSensitiveKey } from "../../shared/prototype-keys";
 import type { RXMLNode } from "../core/types";
 import { RXMLCoercionError } from "../errors/types";
@@ -18,6 +19,22 @@ function assertSafeXmlObjectKey(key: string): void {
       `RXML: Prototype-sensitive XML key "${key}" is not allowed.`
     );
   }
+}
+
+/**
+ * Whether values of `schema` are strings read raw: `type: "string"`, or a
+ * nullable string (`["string", "null"]`, zod `.nullable()`).
+ */
+export function isStringValueSchema(schema: unknown): boolean {
+  if (getSchemaType(schema) === "string") {
+    return true;
+  }
+  const unwrapped = unwrapJsonSchema(schema);
+  if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
+    return false;
+  }
+  const branch = nullableBranch(unwrapped as Record<string, unknown>);
+  return branch !== undefined && getSchemaType(branch) === "string";
 }
 
 /**
@@ -235,7 +252,7 @@ function visitObjectProperties(
 ): void {
   for (const [key, propSchema] of Object.entries(props)) {
     const t = getSchemaType(propSchema);
-    if (t === "string") {
+    if (isStringValueSchema(propSchema)) {
       collected.add(key);
     } else if (t === "object" || t === "array") {
       visit(propSchema);

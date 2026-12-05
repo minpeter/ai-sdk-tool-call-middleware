@@ -1,10 +1,12 @@
+import { unwrapCdataSections } from "../utils/raw-text";
+
 function restorePlaceholderString(
   value: string,
   placeholderMap: Map<string, string>
 ): string {
   if (value.startsWith("__RXML_PLACEHOLDER_")) {
     const original = placeholderMap.get(value);
-    return original === undefined ? value : original;
+    return original === undefined ? value : unwrapCdataSections(original);
   }
   return value;
 }

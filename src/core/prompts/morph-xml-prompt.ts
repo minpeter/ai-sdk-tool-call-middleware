@@ -5,7 +5,7 @@ import type {
 } from "@ai-sdk/provider";
 import type { ToolResultPart } from "@ai-sdk/provider-utils";
 import dedent from "dedent";
-import { stringify } from "../../rxml";
+import { formatMorphXmlToolCall } from "../../rxml/builders/format-tool-call";
 import { escapeXmlMinimalText } from "../../shared/xml-escape";
 import { formatToolResponseWithMedia } from "../utils/history/tool-response-with-media";
 import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-normalizer";
@@ -87,11 +87,8 @@ function renderToolForXmlPrompt(tool: LanguageModelV4FunctionTool): string {
 
 function renderMorphXmlInputExample(toolName: string, input: unknown): string {
   try {
-    return stringify(toolName, input as JSONValue, {
-      suppressEmptyNode: false,
-      format: true,
-      minimalEscaping: true,
-    });
+    // Same rendering as history: values raw, the way the parser reads them.
+    return formatMorphXmlToolCall(toolName, input);
   } catch (error) {
     const fallbackContent = safeStringifyInputExample(input, error);
     const escapedFallback = escapeXmlMinimalText(fallbackContent);

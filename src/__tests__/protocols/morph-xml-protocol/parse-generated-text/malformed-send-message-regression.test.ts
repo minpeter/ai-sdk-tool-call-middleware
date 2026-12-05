@@ -153,13 +153,13 @@ Here is the result.<debug/>More details are available.<LINE-BREAK />Thanks for c
     expect(input).not.toEqual({ message: "" });
   });
 
-  it("decodes XML entities in recovered fallback text", () => {
+  it("keeps XML entities in recovered fallback text as written", () => {
     const { input } = parseSendMessage(
       "<send_message>Synthetic R&amp;D says 3 &lt; 5 and the plan is ready.</send_message>"
     );
 
     expect(input).toEqual({
-      message: "Synthetic R&D says 3 < 5 and the plan is ready.",
+      message: "Synthetic R&amp;D says 3 &lt; 5 and the plan is ready.",
     });
   });
 

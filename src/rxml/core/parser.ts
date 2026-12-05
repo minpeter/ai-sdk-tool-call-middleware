@@ -14,12 +14,13 @@ import {
   domToObject,
   getPropertySchema,
   getStringTypedProperties,
+  isStringValueSchema,
   processArrayContent,
   processIndexedTuple,
 } from "../schema/coercion";
 import { extractRawInner } from "../schema/extraction";
+import { unwrapCdataSections } from "../utils/raw-text";
 import {
-  deepDecodeStringsBySchema,
   detectDuplicateTopLevelStringTags,
   getTopLevelStringProps,
   processItemWrapper,
@@ -75,7 +76,8 @@ function resolvePlaceholderStringValue(
   originalContentMap: Map<string, string>
 ): string | undefined {
   if (typeof v === "string" && v.startsWith("__RXML_PLACEHOLDER_")) {
-    return originalContentMap.get(v);
+    const original = originalContentMap.get(v);
+    return original === undefined ? undefined : unwrapCdataSections(original);
   }
   if (
     v &&
@@ -86,9 +88,10 @@ function resolvePlaceholderStringValue(
       "__RXML_PLACEHOLDER_"
     )
   ) {
-    return originalContentMap.get(
+    const original = originalContentMap.get(
       (v as Record<string, unknown>)[textNodeName] as string
     );
+    return original === undefined ? undefined : unwrapCdataSections(original);
   }
   return undefined;
 }
@@ -206,7 +209,9 @@ export function parse(
     const v = parsedArgsRestored[k];
     let val: unknown = v;
     const propSchema = getPropertySchema(schema, k);
-    const propType = getSchemaType(propSchema);
+    const propType = isStringValueSchema(propSchema)
+      ? "string"
+      : getSchemaType(propSchema);
 
     if (propType === "string" && duplicateKeys.has(k) && Array.isArray(v)) {
       const [firstValue] = v;
@@ -231,7 +236,7 @@ export function parse(
       }
       const raw = extractRawInner(actualXmlInner, k);
       if (typeof raw === "string") {
-        args[k] = raw;
+        args[k] = unwrapCdataSections(raw);
         continue;
       }
     }
@@ -263,7 +268,7 @@ export function parse(
     if (!Object.hasOwn(args, key)) {
       const raw = extractRawInner(actualXmlInner, key);
       if (typeof raw === "string") {
-        args[key] = raw;
+        args[key] = unwrapCdataSections(raw);
       }
     }
   }
@@ -284,11 +289,8 @@ export function parse(
   }
 
   try {
-    const coerced = coerceDomBySchema(dataToCoerce, schema);
-    return deepDecodeStringsBySchema(coerced, schema) as Record<
-      string,
-      unknown
-    >;
+    // String values stay exactly as the model wrote them: no entity decoding.
+    return coerceDomBySchema(dataToCoerce, schema);
   } catch (error) {
     // biome-ignore lint/style/useErrorCause: RXML errors carry the original error via their positional cause parameter.
     throw new RXMLCoercionError("Failed to coerce by schema", error);

@@ -1,6 +1,5 @@
 import { unwrapJsonSchema } from "../../../schema-coerce";
 import { escapeRegExp } from "../../../shared/regex";
-import { unescapeXml } from "../../../shared/xml-escape";
 import { XML_NAME_SOURCE, xmlNameCharsEndAt } from "../../../shared/xml-name";
 import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 import {
@@ -404,7 +403,7 @@ export function plainTextBodyFallback(
     return null;
   }
 
-  const recovered = unescapeXml(stripXmlTagsFromTextBody(normalized)).trim();
+  const recovered = stripXmlTagsFromTextBody(normalized).trim();
   if (!recovered) {
     return null;
   }

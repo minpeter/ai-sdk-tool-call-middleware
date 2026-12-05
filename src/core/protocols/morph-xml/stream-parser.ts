@@ -3,6 +3,7 @@ import type {
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
+import { unwrapCdataSectionsPrefix } from "../../../rxml/utils/raw-text";
 import { generateToolCallId } from "../../utils/primitives/id";
 import {
   createFlushTextHandler,
@@ -91,6 +92,7 @@ export function createMorphXmlStreamParser({
       lastProgressTrailingStringTag: null,
       pendingToolInputParts: [],
       scanCarry: "",
+      scanInCdata: false,
       streamingValue: "",
       streamingValueArgsBase: null,
       streamingValueBodyStart: null,
@@ -193,7 +195,9 @@ export function createMorphXmlStreamParser({
         toolName: toolCall.name,
         args: {
           ...toolCall.streamingValueArgsBase,
-          [toolCall.lastProgressTrailingStringTag]: toolCall.streamingValue,
+          [toolCall.lastProgressTrailingStringTag]: unwrapCdataSectionsPrefix(
+            toolCall.streamingValue
+          ),
         },
         tools,
       });

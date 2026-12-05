@@ -41,12 +41,22 @@ export const normalizeCloseTagsHeuristic: ToolCallHeuristic = {
   },
 };
 
+/**
+ * What a literal `<` becomes while repairs reparse the text: the marker the
+ * caller put in `ctx.meta.literalLtMarker` (restored to `<` after parsing, so
+ * values stay as written), or `&lt;` without one.
+ */
+function literalLtMarkerOf(ctx: IntermediateCall): string {
+  const marker = ctx.meta?.literalLtMarker;
+  return typeof marker === "string" && marker.length > 0 ? marker : "&lt;";
+}
+
 export const escapeInvalidLtHeuristic: ToolCallHeuristic = {
   id: "escape-invalid-lt",
   phase: "pre-parse",
   applies: () => true,
   run: (ctx: IntermediateCall): HeuristicResult => {
-    const escaped = escapeInvalidLt(ctx.rawSegment);
+    const escaped = escapeInvalidLt(ctx.rawSegment, literalLtMarkerOf(ctx));
     if (escaped !== ctx.rawSegment) {
       return { rawSegment: escaped };
     }
@@ -75,7 +85,7 @@ export const balanceTagsHeuristic: ToolCallHeuristic = {
   run: (ctx: IntermediateCall): HeuristicResult => {
     const original = (ctx.meta?.originalContent as string) || ctx.rawSegment;
     const balanced = balanceTags(original);
-    const escaped = escapeInvalidLt(balanced);
+    const escaped = escapeInvalidLt(balanced, literalLtMarkerOf(ctx));
     return { rawSegment: escaped, reparse: true };
   },
 };
@@ -160,9 +170,10 @@ function matchEndAt(re: RegExp, xml: string, position: number): number {
 /**
  * Escapes every `<` that does not start real markup, so code and prose in
  * string values (`a <b`, `"</"`, `<?php` without `?>`, `<!b`) parse as text
- * instead of becoming unclosed elements that later repairs corrupt.
+ * instead of becoming unclosed elements that later repairs corrupt. Each such
+ * `<` becomes `marker` (`&lt;` by default).
  */
-function escapeInvalidLt(xml: string): string {
+function escapeInvalidLt(xml: string, marker = "&lt;"): string {
   const len = xml.length;
   const nextGt = forwardFinder(xml, ">");
   const nextLt = forwardFinder(xml, "<");
@@ -229,7 +240,7 @@ function escapeInvalidLt(xml: string): string {
       continue;
     }
     if (!isMarkupAt(i)) {
-      out += "&lt;";
+      out += marker;
       i += 1;
       continue;
     }
