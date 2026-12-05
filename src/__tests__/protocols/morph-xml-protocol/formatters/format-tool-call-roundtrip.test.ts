@@ -227,11 +227,46 @@ describe("morph-xml formatToolCall round trip", () => {
     await expectRoundTrip("write", { path: "p", content }, [writeTool]);
   });
 
+  it("round-trips literal entities the parser would otherwise decode", async () => {
+    // `Tom &amp; Jerry` has an entity and no bare `<` or `&`: written raw,
+    // it would read as a value the model escaped and decode to `Tom & Jerry`.
+    await expectRoundTrip("write", { path: "p", content: "Tom &amp; Jerry" }, [
+      writeTool,
+    ]);
+    await expectRoundTrip(
+      "edit",
+      {
+        path: "&lt;a&gt;.js",
+        edits: [{ oldText: "Tom &amp; Jerry", newText: "Tom & Jerry" }],
+      },
+      [editTool]
+    );
+    await expectRoundTrip(
+      "probe",
+      {
+        maybe_num: null,
+        maybe_text: "&#39;x&#39;",
+        list: ["Tom &amp; Jerry", "Tom & Jerry", "i &lt;= n"],
+        empty_list: [],
+        nested: { a: 1, b: [] },
+        markup: "&lt;b&gt;",
+        after: "a &amp;&amp; b",
+      },
+      [probeTool]
+    );
+  });
+
   it("writes values raw, using CDATA only when a value would break parsing", () => {
     expect(
       format("write", { path: "a&b <i>", content: "x </write> ]]> y" })
     ).toBe(
       "<write>\n  <path>a&b <i></path>\n  <content><![CDATA[x </write> ]]]]><![CDATA[> y]]></content>\n</write>"
+    );
+    // Escaped-looking text is kept by CDATA; text with a bare `&` is raw.
+    expect(
+      format("write", { path: "Tom & Jerry", content: "Tom &amp; Jerry" })
+    ).toBe(
+      "<write>\n  <path>Tom & Jerry</path>\n  <content><![CDATA[Tom &amp; Jerry]]></content>\n</write>"
     );
     expect(format("probe", { maybe_num: null, list: [], obj: {} })).toBe(
       "<probe>\n  <maybe_num>null</maybe_num>\n  <list></list>\n  <obj></obj>\n</probe>"

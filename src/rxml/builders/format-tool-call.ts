@@ -1,4 +1,5 @@
 import { escapeRegExp } from "../../shared/regex";
+import { decodeIfFullyXmlEscaped } from "../../shared/xml-escape";
 
 /**
  * Writes a tool call the way the morph-xml parser reads it back, so a call
@@ -6,8 +7,9 @@ import { escapeRegExp } from "../../shared/regex";
  *
  * - Strings are written raw, as a model would write them: no entity escaping.
  *   A string that would end its element early or open a same-named one (its
- *   own tag, an enclosing tag or the tool tag), or that holds CDATA markers,
- *   is wrapped in one CDATA section instead, with `]]>` split across two
+ *   own tag, an enclosing tag or the tool tag), that holds CDATA markers, or
+ *   that the parser would decode as fully XML-escaped (`Tom &amp; Jerry`), is
+ *   wrapped in one CDATA section instead, with `]]>` split across two
  *   sections.
  * - `null` is a literal `null`; numbers and booleans are written as text.
  * - Arrays wrap each item in `<item>`; an empty array or object is an empty
@@ -35,6 +37,11 @@ function needsCdata(
   isArrayItem: boolean
 ): boolean {
   if (value.includes(CDATA_OPEN) || value.includes(CDATA_CLOSE)) {
+    return true;
+  }
+  // The parser decodes a value that holds entities and no bare `<` or `&`;
+  // CDATA keeps such a literal value as written.
+  if (decodeIfFullyXmlEscaped(value) !== value) {
     return true;
   }
   if (isArrayItem) {
