@@ -15,9 +15,19 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** The `items` schema of an array schema (`prefixItems` are left to coercion). */
+/**
+ * The `items` schema of an array schema, or of a nullable array's array
+ * branch (`prefixItems` are left to coercion).
+ */
 export function getArrayItemSchema(arraySchema: unknown): unknown {
-  return asRecord(unwrapJsonSchema(arraySchema))?.items;
+  const record = asRecord(unwrapJsonSchema(arraySchema));
+  if (!record || record.items !== undefined) {
+    return record?.items;
+  }
+  const branch = nullableBranch(record);
+  return branch === undefined
+    ? undefined
+    : asRecord(unwrapJsonSchema(branch))?.items;
 }
 
 function readItem(

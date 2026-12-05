@@ -10,6 +10,7 @@ import {
   RXMLParseError,
 } from "../errors/types";
 import {
+  containerType,
   extractJsonContainerProperties,
   fillEmptyContainers,
   readWrappedArrayItems,
@@ -140,7 +141,7 @@ function unwrapObjectNodeValue(
   propSchema: unknown,
   textNodeName: string
 ): unknown {
-  if (getSchemaType(propSchema) === "array") {
+  if (containerType(propSchema) === "array") {
     const items = readWrappedArrayItems(obj, propSchema, textNodeName);
     if (items !== undefined) {
       return items;

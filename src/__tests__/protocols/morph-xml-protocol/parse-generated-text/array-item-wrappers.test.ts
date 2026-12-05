@@ -112,6 +112,46 @@ describe("morph-xml: array items in any single wrapper element", () => {
     );
   });
 
+  it.each(["item", "edit"])(
+    "reads <%s> item wrappers of a nullable array",
+    async (wrapper) => {
+      const nullableEditTool: LanguageModelV4FunctionTool = {
+        type: "function",
+        name: "edit",
+        inputSchema: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            edits: {
+              anyOf: [
+                (editTool.inputSchema as { properties: { edits: unknown } })
+                  .properties.edits,
+                { type: "null" },
+              ],
+            },
+          },
+        },
+      };
+      const items = [
+        { oldText: "a", newText: "b" },
+        { oldText: "c", newText: "d" },
+      ];
+      for (const list of [items, items.slice(0, 1)]) {
+        const body = list
+          .map(
+            (item) =>
+              `<${wrapper}><oldText>${item.oldText}</oldText><newText>${item.newText}</newText></${wrapper}>`
+          )
+          .join("");
+        await expectBothModes(
+          `<edit><path>p</path><edits>${body}</edits></edit>`,
+          [nullableEditTool],
+          { path: "p", edits: list }
+        );
+      }
+    }
+  );
+
   it("reads string items in any wrapper", async () => {
     await expectBothModes(
       "<tag><tags><tag>a, b</tag><tag>01</tag></tags></tag>",
