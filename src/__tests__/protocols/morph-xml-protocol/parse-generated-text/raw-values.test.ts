@@ -91,6 +91,32 @@ describe("morph-xml raw values: entities stay as written", () => {
     );
   });
 
+  it("keeps strings inside nullable containers raw", async () => {
+    const value = "  if (a &lt; b) <b>x</b>  ";
+    const nested = (container: unknown): LanguageModelV4FunctionTool => ({
+      type: "function",
+      name: "cfg",
+      inputSchema: {
+        type: "object",
+        properties: { config: { anyOf: [container, { type: "null" }] } },
+      },
+    });
+    const objectSchema = {
+      type: "object",
+      properties: { code: { type: "string" } },
+    };
+    await expectSameInBothModes(
+      `<cfg><config><code>${value}</code></config></cfg>`,
+      [nested(objectSchema)],
+      { config: { code: value } }
+    );
+    await expectSameInBothModes(
+      `<cfg><config><item><code>${value}</code></item></config></cfg>`,
+      [nested({ type: "array", items: objectSchema })],
+      { config: [{ code: value }] }
+    );
+  });
+
   it("keeps nullable string values raw", async () => {
     await expectSameInBothModes(
       "<note>\n  <text>a &amp; <b>bold</b></text>\n</note>",

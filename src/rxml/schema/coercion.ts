@@ -252,10 +252,10 @@ function visitObjectProperties(
   visit: (s: unknown) => void
 ): void {
   for (const [key, propSchema] of Object.entries(props)) {
-    const t = getSchemaType(propSchema);
     if (isStringValueSchema(propSchema)) {
       collected.add(key);
-    } else if (t === "object" || t === "array") {
+    } else {
+      // Containers (also nullable ones) hold more string properties.
       visit(propSchema);
     }
   }
@@ -294,7 +294,13 @@ export function getStringTypedProperties(schema: unknown): Set<string> {
     const u = unwrapped as Record<string, unknown>;
     const type = getSchemaType(unwrapped);
 
-    if (type === "object") {
+    if (type === undefined) {
+      // A nullable container: its non-null branch.
+      const branch = nullableBranch(u);
+      if (branch !== undefined) {
+        visit(branch);
+      }
+    } else if (type === "object") {
       const props = u.properties as Record<string, unknown> | undefined;
       if (props && typeof props === "object") {
         visitObjectProperties(props, collected, visit);
