@@ -2,18 +2,16 @@ import type {
   LanguageModelV4CallOptions,
   LanguageModelV4Middleware,
 } from "@ai-sdk/provider";
-import {
-  isProtocolFactory,
-  type TCMProtocol,
-} from "./core/protocols/protocol-interface";
+import type { TCMProtocol } from "./core/protocols/protocol-interface";
+import { isProtocolFactory } from "./core/protocols/protocol-interface";
 import { stripToolCallMiddlewareProviderOptions } from "./core/utils/transport/provider-options";
 import { wrapGenerate as wrapGenerateHandler } from "./generate-handler";
 import { wrapStream as wrapStreamHandler } from "./stream-handler";
-import {
-  type ToolHistoryStrategy,
-  type ToolPromptStrategy,
-  transformParams,
+import type {
+  ToolHistoryStrategy,
+  ToolPromptStrategy,
 } from "./transform-handler";
+import { transformParams } from "./transform-handler";
 
 export function createToolMiddleware({
   protocol,

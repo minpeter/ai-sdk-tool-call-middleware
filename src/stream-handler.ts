@@ -19,6 +19,10 @@ import {
   recordParsedDebugSummary,
   resetDebugSummary,
 } from "./core/utils/diagnostics/debug-summary";
+import {
+  finishReasonName,
+  withEmptyResponseMetadata,
+} from "./core/utils/diagnostics/empty-response";
 import { extractOnErrorOption } from "./core/utils/diagnostics/on-error";
 import { generateToolCallId } from "./core/utils/primitives/id";
 import { safeToolCallMetadataText } from "./core/utils/primitives/protocol-utils";
@@ -32,6 +36,10 @@ import {
   createCitationCaptureTransform,
   createCitationRestoreTransform,
 } from "./core/utils/response/text-citations";
+import type {
+  ToolCallMiddlewareDebugSummary,
+  ToolCallMiddlewareProviderOptions,
+} from "./core/utils/transport/provider-options";
 import {
   createDroppedProviderToolWarnings,
   decodeOriginalToolsForMiddleware,
@@ -39,8 +47,6 @@ import {
   getToolChoiceExpectedToolName,
   isToolChoiceActive,
   isToolChoiceNone,
-  type ToolCallMiddlewareDebugSummary,
-  type ToolCallMiddlewareProviderOptions,
 } from "./core/utils/transport/provider-options";
 import {
   findToolChoiceResultText,
@@ -172,9 +178,33 @@ export async function wrapStream({
         )
       : stream;
 
+  // Raw model output, before the protocol parser can drop anything: only a
+  // response with none of it counts as empty (see empty-response.ts).
+  let seenRawOutput = false;
+  let seenReasoning = false;
+  const rawOutputTap = new TransformStream<
+    LanguageModelV4StreamPart,
+    LanguageModelV4StreamPart
+  >({
+    transform(part, controller) {
+      if (
+        (part.type === "text-delta" && part.delta.trim() !== "") ||
+        part.type === "tool-call" ||
+        part.type === "tool-result" ||
+        part.type === "file"
+      ) {
+        seenRawOutput = true;
+      } else if (part.type === "reasoning-delta" && part.delta.trim() !== "") {
+        seenReasoning = true;
+      }
+      controller.enqueue(part);
+    },
+  });
+
   // Citations ride on the provider's `text-end`, which the protocol parser
   // drops, so they are captured before parsing and restored after it.
   const coreStream = tappedStream
+    .pipeThrough(rawOutputTap)
     .pipeThrough(createCitationCaptureTransform())
     .pipeThrough(protocol.createStreamParser({ tools, options }))
     .pipeThrough(
@@ -207,6 +237,24 @@ export async function wrapStream({
     });
   };
 
+  // Stream warnings can only ride on stream-start, so an empty response is
+  // reported through the finish part's providerMetadata.
+  const flagEmptyStreamFinish = (
+    part: Extract<LanguageModelV4StreamPart, { type: "finish" }>
+  ) => {
+    if (tools.length === 0 || seenToolCall || seenRawOutput) {
+      return part;
+    }
+    const empty = {
+      finishReason: finishReasonName(part.finishReason),
+      reasoning: seenReasoning,
+    };
+    return {
+      ...part,
+      providerMetadata: withEmptyResponseMetadata(part.providerMetadata, empty),
+    };
+  };
+
   const normalizePart = (
     part: LanguageModelV4StreamPart
   ): LanguageModelV4StreamPart => {
@@ -230,16 +278,17 @@ export async function wrapStream({
     }
 
     finalizeSummary();
+    const finish = flagEmptyStreamFinish(part);
     if (
       seenToolCall &&
-      shouldRewriteFinishReasonToToolCalls(part.finishReason)
+      shouldRewriteFinishReasonToToolCalls(finish.finishReason)
     ) {
       return {
-        ...part,
-        finishReason: normalizeToolCallsFinishReason(part.finishReason),
+        ...finish,
+        finishReason: normalizeToolCallsFinishReason(finish.finishReason),
       };
     }
-    return part;
+    return finish;
   };
 
   const outputStream = coreStream.pipeThrough(

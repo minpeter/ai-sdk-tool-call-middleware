@@ -5,12 +5,11 @@ import type {
   LanguageModelV4GenerateResult,
 } from "@ai-sdk/provider";
 import { afterEach, describe, expect, it } from "vitest";
+import type { RunningTau2Bridge, Tau2BridgeRequest } from "./tau2-bridge";
 import {
   createTau2BridgeGenerate,
   parseTau2BridgeRequest,
-  type RunningTau2Bridge,
   startTau2Bridge,
-  type Tau2BridgeRequest,
 } from "./tau2-bridge";
 
 const ZERO_USAGE = {

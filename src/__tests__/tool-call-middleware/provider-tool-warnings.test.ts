@@ -77,7 +77,7 @@ describe("provider tools are dropped with a spec warning", () => {
     ]);
   });
 
-  it("wrapGenerate appends an unsupported warning even when content is empty", async () => {
+  it("wrapGenerate appends an unsupported warning (plus the empty-response warning) when content is empty", async () => {
     const doGenerate = vi.fn().mockResolvedValue({
       content: [],
       warnings: [],
@@ -103,6 +103,11 @@ describe("provider tools are dropped with a spec warning", () => {
       expect.objectContaining({
         type: "unsupported",
         feature: "provider tool web_search",
+      }),
+      // A tool-enabled call with no text and no tool call is flagged too.
+      expect.objectContaining({
+        type: "other",
+        message: expect.stringContaining("no text and no tool call"),
       }),
     ]);
   });

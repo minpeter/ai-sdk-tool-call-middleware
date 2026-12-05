@@ -331,6 +331,16 @@ delimiter is kept as non-executable text. The delimiter tracker is
 chunk-invariant and deliberately does not let an unrelated, unbalanced prose
 backtick swallow a later canonical call.
 
+A call naming a tool that is not in the request also fails closed by default.
+With `toolSearch()` and `deferLoading`, though, a follow-up turn can call a
+tool that was discovered in an earlier generation and is no longer offered.
+`glm5Protocol({ surfaceUndeclaredToolCalls: true })` emits such a closed,
+well-formed call (tagged `<arg_key>`/`<arg_value>` form) with schema-less
+arguments instead, so the AI SDK reports it as `NoSuchToolError` and the model
+can search again. Malformed, nested, unterminated and prototype-sensitive
+calls (including names such as `__proto__` or `constructor`) keep failing
+closed.
+
 ## Build custom middleware
 
 ```ts
@@ -360,6 +370,44 @@ export const myToolMiddleware = createToolMiddleware({
 Forced selection requires a provider that honors schema-bearing JSON response
 formats. With `createOpenAICompatible`, enable `supportsStructuredOutputs` only
 when the target endpoint supports `response_format.json_schema`.
+
+## AI SDK 7.1 tool features
+
+- **`toolSearch()` and `deferLoading`.** The AI SDK changes the offered tools
+  between steps; the middleware re-renders the tool prompt on every call, so
+  discovered tools are picked up on the next step. Because the tool catalog
+  lives in the system prompt, every change also changes the prompt prefix,
+  which defeats provider prompt caching.
+- **Follow-up turns.** Discovery resets with each generation. When the model
+  calls a previously discovered tool directly, `hermes` and `qwen3coder` pass
+  the call on and the AI SDK rejects it with `NoSuchToolError` (as with native
+  tool calling); `morph-xml` and `yaml-xml` keep the markup as text, because
+  XML tags only match offered tools; `glm5` drops it unless
+  `surfaceUndeclaredToolCalls` is set.
+- **Code mode (`@ai-sdk/code-mode`).** The program arrives as a string
+  argument and is preserved exactly in every protocol, including generics,
+  template literals and markup-looking code such as `a <b`, `"</"`, `<?php` or
+  `<!--` written raw by the model. `toolDiscovery: "conversation"` keeps the code
+  tool's definition stable (the catalog travels as a user message), which is
+  the cache-friendly choice with this middleware.
+- **Empty responses.** A tool-enabled call whose raw model output has no text,
+  tool call, tool result or file (typically only reasoning) is flagged:
+  generate results get an `other` warning, and both generate and stream results
+  carry
+  `providerMetadata.toolCallMiddleware.emptyResponse` (`{ finishReason,
+  reasoning }`). It is not sent to `onError`, which stays reserved for parser
+  diagnostics, and calls the parser itself drops are not counted. This happens
+  when a reasoning model writes its tool call in native special tokens and an
+  OpenAI-compatible server strips them because the request has no `tools`;
+  retrying the step usually helps.
+
+In live runs against DeepSeek V4 Flash and Kimi K3 behind an OpenAI-compatible
+endpoint, `morph-xml` and `yaml-xml` were the most reliable (no empty
+responses). `glm5ToolMiddleware` sends provider-native tool history, which
+pushes non-GLM models back to their native tool-call format; use it with GLM
+models. The sweep lives in
+`src/__tests__/live/ai-sdk-7-1-tool-features.live.test.ts` and runs only with
+`LIVE_TESTS=1` and `MORPH_API_KEY` set.
 
 ## Streaming semantics
 

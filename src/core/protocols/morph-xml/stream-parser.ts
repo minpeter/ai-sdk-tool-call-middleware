@@ -34,12 +34,14 @@ import {
   STREAMING_VALUE_EMIT_INTERVAL,
   scanAppendedRegionForStructuralChars,
 } from "./stream-progress-buffering";
+import type {
+  LazyToolContent,
+  StreamingToolCallState,
+} from "./stream-state-machine";
 import {
   appendToolCallContent,
   createProcessBufferHandler,
   getToolCallContent,
-  type LazyToolContent,
-  type StreamingToolCallState,
 } from "./stream-state-machine";
 import { findPotentialToolTagStart } from "./tool-call-finder";
 

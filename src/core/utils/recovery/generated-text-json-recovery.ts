@@ -10,11 +10,11 @@ import {
   toolCallInputHasPrototypeSensitiveKey,
   toolCallTextHasPrototypeSensitiveKey,
 } from "../security/prototype-sensitive-keys";
+import type { JsonCandidate } from "./generated-text-json-candidates";
 import {
   containsPrototypeSensitiveKey,
   extractJsonLikeCandidates,
   isRecord,
-  type JsonCandidate,
   parseJsonCandidate,
 } from "./generated-text-json-candidates";
 import {
@@ -24,17 +24,19 @@ import {
 } from "./generated-text-qwen-markup";
 import { extractSensitiveIncompleteToolCallDropSpans } from "./generated-text-sensitive-candidates";
 import { extractYamlToolCallSpans } from "./generated-text-yaml-markup";
+import type {
+  RecoveredCallSpan,
+  RecoverySpan,
+  ToolCallCandidate,
+} from "./recovery-types";
 import {
   hasArgumentsEnvelope,
   hasNameEnvelope,
   isLikelyArgumentsShapeForTool,
-  type RecoveredCallSpan,
-  type RecoverySpan,
   readToolArgsField,
   readToolNameField,
   TOOL_ARGS_KEYS,
   TOOL_NAME_KEYS,
-  type ToolCallCandidate,
   toToolCallCandidate,
 } from "./recovery-types";
 

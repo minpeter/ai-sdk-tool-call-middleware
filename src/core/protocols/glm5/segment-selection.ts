@@ -5,11 +5,13 @@ import {
   markdownCodeContextSuppressesToolCall,
 } from "../../utils/streaming/markdown-code-context";
 import { parseGlm5AnchoredBareToolCall } from "./bare-tool-call";
+import type {
+  Glm5CallSnapshot,
+  ResolvedGlm5ProtocolOptions,
+} from "./call-parsing";
 import {
-  type Glm5CallSnapshot,
   hasExplicitlyClosedGlm5TaggedBody,
   parseGlm5CallBody,
-  type ResolvedGlm5ProtocolOptions,
 } from "./call-parsing";
 import { scanGlm5StructuralTags } from "./tag-scanning";
 
@@ -203,7 +205,17 @@ export function extractGlm5ToolCallSegments(options: {
       }
       break;
     }
-    if (selected.parsed) {
+    if (
+      selected.parsed ||
+      (options.protocolOptions.surfaceUndeclaredToolCalls &&
+        parseGlm5CallBody({
+          allowUndeclaredTool: true,
+          body: options.text.slice(open.end, selected.close.start),
+          complete: true,
+          protocolOptions: options.protocolOptions,
+          tools: options.tools,
+        }))
+    ) {
       segments.push(options.text.slice(open.start, selected.close.end));
     }
     cursor = selected.close.end;

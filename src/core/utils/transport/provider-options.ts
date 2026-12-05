@@ -4,11 +4,14 @@ import type {
   SharedV4Warning,
 } from "@ai-sdk/provider";
 import type { ToolCallMiddlewareDebugSummary } from "../diagnostics/debug-summary";
-import { extractOnErrorOption, type OnErrorFn } from "../diagnostics/on-error";
+import type { OnErrorFn } from "../diagnostics/on-error";
+import { extractOnErrorOption } from "../diagnostics/on-error";
+import type {
+  DecodeOriginalToolsOptions,
+  EncodedOriginalTool,
+} from "./original-tools-cache";
 import {
-  type DecodeOriginalToolsOptions,
   decodeOriginalTools as decodeOriginalToolsImpl,
-  type EncodedOriginalTool,
   encodeOriginalTools as encodeOriginalToolsImpl,
   lookupCachedDecodedOriginalTools,
 } from "./original-tools-cache";

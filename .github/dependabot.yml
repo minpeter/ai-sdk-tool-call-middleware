@@ -1,7 +1,6 @@
 version: 2
 updates:
-  # Root package dependencies (pnpm workspace)
-  # This covers all workspace packages in apps/*, packages/*, and internals/*
+  # Root package dependencies (single package, pnpm)
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
@@ -10,6 +9,10 @@ updates:
       timezone: "Asia/Seoul"
     open-pull-requests-limit: 5
     versioning-strategy: increase
+    # pnpm 11+ refuses versions published less than a day ago (minimumReleaseAge),
+    # so a fresher bump would fail `pnpm install --frozen-lockfile` in CI.
+    cooldown:
+      default-days: 1
     groups:
       npm-all-updates:
         patterns:
@@ -21,12 +24,6 @@ updates:
     commit-message:
       prefix: "dependabot:"
       include: "scope"
-    ignore:
-      # Aliased packages for AI SDK v5 compatibility - manually managed
-      - dependency-name: "ai-v5"
-      - dependency-name: "ai-v6"
-      - dependency-name: "@ai-sdk/provider-v5"
-      - dependency-name: "@ai-sdk/provider-v6"
 
   # GitHub Actions
   - package-ecosystem: "github-actions"

@@ -5,10 +5,10 @@ import {
   isPrototypeSensitiveRawArgumentKey,
   resolveArgumentName,
 } from "./name-resolution";
+import type { Glm5StructuralTag } from "./tag-scanning";
 import {
   findGlm5StructuralValueClose,
   findGlm5Tag,
-  type Glm5StructuralTag,
   glm5PartialTagOverlap,
 } from "./tag-scanning";
 import {

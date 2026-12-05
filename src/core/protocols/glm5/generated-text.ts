@@ -17,11 +17,8 @@ import {
 import { shouldEmitRawToolCallTextOnError } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
 import { parseGlm5AnchoredBareToolCall } from "./bare-tool-call";
-import {
-  parseGlm5CallBody,
-  type ResolvedGlm5ProtocolOptions,
-  stringifyGlm5CallInput,
-} from "./call-parsing";
+import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
+import { parseGlm5CallBody, stringifyGlm5CallInput } from "./call-parsing";
 import { isDefinitelyPlainGlm5Text } from "./plain-text-fast-path";
 import {
   findGlm5ToolCallOpen,
@@ -142,15 +139,25 @@ export function parseGlm5GeneratedText(options: {
     const bodyEnd = close?.start ?? options.text.length;
     const rawEnd = close?.end ?? options.text.length;
     const raw = options.text.slice(open.start, rawEnd);
+    const body = options.text.slice(open.end, bodyEnd);
     const parsed =
-      selected === null
+      (selected === null
         ? parseGlm5CallBody({
-            body: options.text.slice(open.end, bodyEnd),
+            body,
             complete: true,
             protocolOptions: options.protocolOptions,
             tools: options.tools,
           })
-        : selected.parsed;
+        : selected.parsed) ??
+      (complete && options.protocolOptions.surfaceUndeclaredToolCalls
+        ? parseGlm5CallBody({
+            allowUndeclaredTool: true,
+            body,
+            complete: true,
+            protocolOptions: options.protocolOptions,
+            tools: options.tools,
+          })
+        : null);
     if (parsed) {
       try {
         const input = stringifyGlm5CallInput(parsed, options.tools);

@@ -8,16 +8,11 @@ import {
   enqueueToolInputEndAndCall,
 } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
-import {
-  parseGlm5CallBody,
-  type ResolvedGlm5ProtocolOptions,
-  stringifyGlm5CallInput,
-} from "./call-parsing";
+import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
+import { parseGlm5CallBody, stringifyGlm5CallInput } from "./call-parsing";
 import { materializeGlm5StreamBody } from "./stream-body";
-import {
-  type ActiveGlm5Call,
-  materializeRawGlm5Call,
-} from "./stream-close-scanner";
+import type { ActiveGlm5Call } from "./stream-close-scanner";
+import { materializeRawGlm5Call } from "./stream-close-scanner";
 
 type StreamController =
   TransformStreamDefaultController<LanguageModelV4StreamPart>;
@@ -61,6 +56,33 @@ export function createGlm5CallFinalizer({
   protocolOptions,
   tools,
 }: Glm5StreamFinalizationOptions): FinalizeGlm5Call {
+  const parseFinalSnapshot = (call: ActiveGlm5Call, incomplete: boolean) => {
+    const body = materializeGlm5StreamBody(call.body);
+    const declared = parseGlm5CallBody({
+      body,
+      complete: true,
+      protocolOptions,
+      tools,
+    });
+    // An undeclared name never started a tool input, so it can only be
+    // surfaced here, once the call is explicitly closed.
+    if (
+      declared ||
+      call.id ||
+      incomplete ||
+      !protocolOptions.surfaceUndeclaredToolCalls
+    ) {
+      return declared;
+    }
+    return parseGlm5CallBody({
+      allowUndeclaredTool: true,
+      body,
+      complete: true,
+      protocolOptions,
+      tools,
+    });
+  };
+
   const finalizeExecutableCall = (
     controller: StreamController,
     call: ActiveGlm5Call,
@@ -74,12 +96,7 @@ export function createGlm5CallFinalizer({
 
     let snapshot: ReturnType<typeof parseGlm5CallBody>;
     try {
-      snapshot = parseGlm5CallBody({
-        body: materializeGlm5StreamBody(call.body),
-        complete: true,
-        protocolOptions,
-        tools,
-      });
+      snapshot = parseFinalSnapshot(call, incomplete);
     } catch (error) {
       markCallFailed(controller, call, raw, error);
       emitRawFallback(controller, raw);

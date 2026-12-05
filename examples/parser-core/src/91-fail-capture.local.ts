@@ -1,6 +1,7 @@
 /** Local-only: re-run failing matrix combos capturing full raw payloads. */
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { generateText, streamText, type ToolSet, wrapLanguageModel } from "ai";
+import type { ToolSet } from "ai";
+import { generateText, streamText, wrapLanguageModel } from "ai";
 import { z } from "zod";
 import {
   hermesToolMiddleware,

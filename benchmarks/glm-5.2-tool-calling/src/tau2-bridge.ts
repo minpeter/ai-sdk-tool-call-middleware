@@ -1,19 +1,11 @@
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pathToFileURL } from "node:url";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import {
-  generateText,
-  jsonSchema,
-  type ModelMessage,
-  type ToolSet,
-  wrapLanguageModel,
-} from "ai";
+import type { ModelMessage, ToolSet } from "ai";
+import { generateText, jsonSchema, wrapLanguageModel } from "ai";
 import { glm5ToolMiddleware } from "../../../src/preconfigured-middleware";
 
 export type Tau2BridgeArm = "glm5" | "native";

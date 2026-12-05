@@ -2,10 +2,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { ProviderCaptureRecord } from "./provider-capture";
-import {
-  type ReplayParserChoice,
-  replayProviderCaptureResponse,
-} from "./replay-provider-capture-core";
+import type { ReplayParserChoice } from "./replay-provider-capture-core";
+import { replayProviderCaptureResponse } from "./replay-provider-capture-core";
 
 interface CliOptions {
   arms: ReadonlySet<string>;

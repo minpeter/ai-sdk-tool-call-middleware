@@ -17,6 +17,13 @@ import {
   recordParsedDebugSummary,
   resetDebugSummary,
 } from "./core/utils/diagnostics/debug-summary";
+import type { EmptyResponse } from "./core/utils/diagnostics/empty-response";
+import {
+  emptyResponseWarning,
+  findEmptyResponse,
+  finishReasonName,
+  withEmptyResponseMetadata,
+} from "./core/utils/diagnostics/empty-response";
 import { extractOnErrorOption } from "./core/utils/diagnostics/on-error";
 import { generateToolCallId } from "./core/utils/primitives/id";
 import { safeToolCallMetadataText } from "./core/utils/primitives/protocol-utils";
@@ -27,6 +34,7 @@ import {
   shouldRewriteFinishReasonToToolCalls,
 } from "./core/utils/response/finish-reason";
 import { carryTextPartAnnotations } from "./core/utils/response/text-citations";
+import type { ToolCallMiddlewareProviderOptions } from "./core/utils/transport/provider-options";
 import {
   createDroppedProviderToolWarnings,
   decodeOriginalToolsForMiddleware,
@@ -34,7 +42,6 @@ import {
   getToolChoiceExpectedToolName,
   isToolChoiceActive,
   isToolChoiceNone,
-  type ToolCallMiddlewareProviderOptions,
 } from "./core/utils/transport/provider-options";
 import {
   findToolChoiceResultText,
@@ -50,6 +57,23 @@ function appendDroppedProviderToolWarnings(
     return warnings ?? [];
   }
   return [...(warnings ?? []), ...droppedWarnings];
+}
+
+/** Flags a tool-enabled response that carries neither text nor a tool call. */
+function flagEmptyResponse<
+  R extends {
+    providerMetadata?: Parameters<typeof withEmptyResponseMetadata>[0];
+    warnings: SharedV4Warning[];
+  },
+>(result: R, empty: EmptyResponse | undefined): R {
+  if (!empty) {
+    return result;
+  }
+  return {
+    ...result,
+    warnings: [...result.warnings, emptyResponseWarning(empty)],
+    providerMetadata: withEmptyResponseMetadata(result.providerMetadata, empty),
+  };
 }
 
 async function handleToolChoice(
@@ -232,13 +256,18 @@ export async function wrapGenerate({
       toolCalls: [],
       tools,
     });
-    return {
-      ...result,
-      warnings: appendDroppedProviderToolWarnings(
-        result.warnings,
-        params.providerOptions
-      ),
-    };
+    return flagEmptyResponse(
+      {
+        ...result,
+        warnings: appendDroppedProviderToolWarnings(
+          result.warnings,
+          params.providerOptions
+        ),
+      },
+      tools.length > 0
+        ? findEmptyResponse([], finishReasonName(result.finishReason))
+        : undefined
+    );
   }
 
   const newContent = parseContent(
@@ -274,17 +303,22 @@ export async function wrapGenerate({
     (part) => part.type === "tool-call" && !part.providerExecuted
   );
 
-  return {
-    ...result,
-    content: newContent,
-    warnings: appendDroppedProviderToolWarnings(
-      result.warnings,
-      params.providerOptions
-    ),
-    finishReason:
-      hasParsedToolCall &&
-      shouldRewriteFinishReasonToToolCalls(result.finishReason)
-        ? normalizeToolCallsFinishReason(result.finishReason)
-        : result.finishReason,
-  };
+  return flagEmptyResponse(
+    {
+      ...result,
+      content: newContent,
+      warnings: appendDroppedProviderToolWarnings(
+        result.warnings,
+        params.providerOptions
+      ),
+      finishReason:
+        hasParsedToolCall &&
+        shouldRewriteFinishReasonToToolCalls(result.finishReason)
+          ? normalizeToolCallsFinishReason(result.finishReason)
+          : result.finishReason,
+    },
+    tools.length > 0
+      ? findEmptyResponse(result.content, finishReasonName(result.finishReason))
+      : undefined
+  );
 }

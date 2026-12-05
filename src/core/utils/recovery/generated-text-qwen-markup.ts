@@ -4,11 +4,8 @@ import {
   isPrototypeSensitiveArgumentKey,
   toolCallTextHasPrototypeSensitiveKey,
 } from "../security/prototype-sensitive-keys";
-import {
-  type DroppedSensitiveSpan,
-  type RecoveredCallSpan,
-  toToolCallCandidate,
-} from "./recovery-types";
+import type { DroppedSensitiveSpan, RecoveredCallSpan } from "./recovery-types";
+import { toToolCallCandidate } from "./recovery-types";
 
 export const RECOVERABLE_QWEN_CALL_TAGS = [
   "call",

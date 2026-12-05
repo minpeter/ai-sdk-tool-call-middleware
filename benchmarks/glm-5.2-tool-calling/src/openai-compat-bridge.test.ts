@@ -5,12 +5,12 @@ import type {
   LanguageModelV4GenerateResult,
 } from "@ai-sdk/provider";
 import { afterEach, describe, expect, it } from "vitest";
+import type { RunningOpenAICompatBridge } from "./openai-compat-bridge";
 import {
   bridgeArmFromModel,
   createOpenAICompatGenerate,
   isTransientUpstreamError,
   parseOpenAICompatRequest,
-  type RunningOpenAICompatBridge,
   startOpenAICompatBridge,
 } from "./openai-compat-bridge";
 

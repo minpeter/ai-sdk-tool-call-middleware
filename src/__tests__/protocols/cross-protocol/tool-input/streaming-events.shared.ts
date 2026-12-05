@@ -376,9 +376,10 @@ export function assertEventSequence(
 ) {
   let prevIndex = -1;
   for (const check of checks) {
+    const afterIndex = prevIndex;
     const index = parts.findIndex(
       (part, candidateIndex) =>
-        candidateIndex > prevIndex && check.matches(part)
+        candidateIndex > afterIndex && check.matches(part)
     );
     assertCondition(index >= 0, `Missing expected event: ${check.label}`);
     prevIndex = index;

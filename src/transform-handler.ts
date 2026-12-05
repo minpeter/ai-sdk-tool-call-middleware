@@ -11,22 +11,18 @@ import type {
   LanguageModelV4ToolResultPart,
 } from "@ai-sdk/provider";
 import type { ToolContent, ToolResultPart } from "@ai-sdk/provider-utils";
-import {
-  isProtocolFactory,
-  type TCMProtocol,
-} from "./core/protocols/protocol-interface";
+import type { TCMProtocol } from "./core/protocols/protocol-interface";
+import { isProtocolFactory } from "./core/protocols/protocol-interface";
 import { extractOnErrorOption } from "./core/utils/diagnostics/on-error";
 import { assistantToolCallsToTextContent } from "./core/utils/history/assistant-tool-calls-to-text";
-import {
-  type ToolResponsePromptTemplateResult,
-  toolRoleContentToUserTextMessage,
-} from "./core/utils/history/tool-role-to-user-message";
+import type { ToolResponsePromptTemplateResult } from "./core/utils/history/tool-role-to-user-message";
+import { toolRoleContentToUserTextMessage } from "./core/utils/history/tool-role-to-user-message";
 import { createDynamicIfThenElseSchema } from "./core/utils/transport/dynamic-tool-schema";
+import type { ToolCallMiddlewareProviderOptions } from "./core/utils/transport/provider-options";
 import {
   mergeMiddlewareInternalState,
   originalToolsSchema,
   setMiddlewareInternalState,
-  type ToolCallMiddlewareProviderOptions,
 } from "./core/utils/transport/provider-options";
 
 /**

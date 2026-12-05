@@ -1,10 +1,10 @@
 import type { JSONValue, LanguageModelV4TextPart } from "@ai-sdk/provider";
 import type { ToolResultOutput } from "@ai-sdk/provider-utils";
 import { toTextPart } from "./text-part";
+import type { ToolResponseMediaStrategy } from "./tool-result-media-strategy";
 import {
   getMediaMode,
   shouldPassRawByStrategy,
-  type ToolResponseMediaStrategy,
 } from "./tool-result-media-strategy";
 import {
   formatContentPartPlaceholder,

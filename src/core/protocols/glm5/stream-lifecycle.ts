@@ -14,14 +14,11 @@ import {
   shouldEmitRawToolCallTextOnError,
 } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
-import {
-  parseGlm5CallBody,
-  type ResolvedGlm5ProtocolOptions,
-  stringifyGlm5CallInput,
-} from "./call-parsing";
+import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
+import { parseGlm5CallBody, stringifyGlm5CallInput } from "./call-parsing";
 import { clearGlm5StreamBody, materializeGlm5StreamBody } from "./stream-body";
+import type { ActiveGlm5Call } from "./stream-close-scanner";
 import {
-  type ActiveGlm5Call,
   createGlm5CloseTagScanner,
   hasPotentialGlm5StructuralTagSuffix,
   materializeRawGlm5Call,

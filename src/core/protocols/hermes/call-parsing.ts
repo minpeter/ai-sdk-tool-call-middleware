@@ -19,8 +19,8 @@ import type {
   ProtocolToolCallResolver,
   ResolvedProtocolToolCall,
 } from "../protocol-interface";
+import type { ArgumentKeyPolicy } from "./argument-key-policy";
 import {
-  type ArgumentKeyPolicy,
   ArgumentKeyPolicyError,
   applyArgumentKeyPolicy,
   containsPrototypeSensitiveArgumentKey,

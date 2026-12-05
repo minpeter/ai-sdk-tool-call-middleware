@@ -32,12 +32,12 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 10.32.1
+          version: 12.26.0
 
-      - name: Use Node.js 22
+      - name: Use Node.js 26
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
 
       - name: Install dependencies
@@ -61,12 +61,12 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 10.32.1
+          version: 12.26.0
 
-      - name: Use Node.js 22
+      - name: Use Node.js 26
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
 
       - name: Install dependencies
@@ -88,12 +88,12 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 10.32.1
+          version: 12.26.0
 
-      - name: Use Node.js 22
+      - name: Use Node.js 26
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
 
       - name: Install dependencies
@@ -123,12 +123,12 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 10.32.1
+          version: 12.26.0
 
-      - name: Use Node.js 22
+      - name: Use Node.js 26
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
 
       - name: Install dependencies
@@ -136,7 +136,7 @@ jobs:
 
       - name: Run tests with coverage
         run: |
-          pnpm test --coverage
+          pnpm test --coverage --reporter=default --reporter=junit --outputFile.junit=test-report.junit.xml
 
       # https://docs.codecov.com/docs/environment-specific-requirements#github-actions
       - name: Upload coverage to Codecov
@@ -151,7 +151,37 @@ jobs:
       - name: Upload test results to Sentry Prevent
         if: ${{ !cancelled() }}
         uses: getsentry/prevent-action@v0
+        with:
+          files: test-report.junit.xml
         continue-on-error: true
+
+  # package.json declares engines.node >=22; keep running the suite on that floor.
+  test-node-floor:
+    name: Test (Node 22 floor)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    env:
+      DO_NOT_TRACK: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.26.0
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run tests
+        run: pnpm test
 
   benchmark-tests:
     name: Benchmark harness tests
@@ -165,23 +195,23 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 10.32.1
+          version: 12.26.0
 
-      - name: Use Node.js 22
+      - name: Use Node.js 26
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
 
       - name: Use Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.11.28"
+          version: "0.13.13"
           enable-cache: true
 
       - name: Install SVG renderer

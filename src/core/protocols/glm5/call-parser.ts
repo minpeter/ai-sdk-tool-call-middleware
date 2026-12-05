@@ -16,11 +16,21 @@ import { parseGlm5TaggedArguments } from "./tagged-arguments";
 import { createGlm5Args } from "./value-parsing";
 
 interface Glm5CallBodyOptions {
+  /**
+   * Keep a structurally valid call whose name matches no declared tool, with
+   * schema-less arguments, so the AI SDK can report it (NoSuchToolError) and
+   * the model can recover. Only used once a call is closed.
+   */
+  allowUndeclaredTool?: boolean;
   body: string;
   complete: boolean;
   protocolOptions: ResolvedGlm5ProtocolOptions;
   tools: LanguageModelV4FunctionTool[];
 }
+
+const UNDECLARED_TOOL_NAME_RE = /^[A-Za-z_][\w.:-]{0,127}$/;
+// Same tolerance as the nested-call checks in call-validation/segment-selection.
+const NESTED_TOOL_CALL_OPEN_RE = /<\s*tool_call\s*>/i;
 
 function isRejectedGlm5Call(options: Glm5CallBodyOptions): boolean {
   return (
@@ -29,12 +39,44 @@ function isRejectedGlm5Call(options: Glm5CallBodyOptions): boolean {
   );
 }
 
-export function parseGlm5CallBody(options: {
-  body: string;
-  complete: boolean;
-  protocolOptions: ResolvedGlm5ProtocolOptions;
-  tools: LanguageModelV4FunctionTool[];
-}): Glm5CallSnapshot | null {
+/** `__proto__`, `constructor`, `toString`, ... would resolve to inherited members
+ * in a consumer that looks tools up by plain property access. */
+function isPrototypeSensitiveToolName(name: string): boolean {
+  return name === "prototype" || name in Object.prototype;
+}
+
+/** The tool name to use and the recovery codes that choosing it implies. */
+function resolveCallName(
+  rawName: string,
+  options: Glm5CallBodyOptions
+): { recoveries: string[]; toolName: string } | null {
+  const declared = resolveGlm5ToolName(
+    rawName,
+    options.tools,
+    options.protocolOptions
+  );
+  if (declared) {
+    return {
+      recoveries: declared.recovered ? ["recovered-tool-name"] : [],
+      toolName: declared.value,
+    };
+  }
+  if (
+    options.allowUndeclaredTool === true &&
+    options.complete &&
+    UNDECLARED_TOOL_NAME_RE.test(rawName) &&
+    !isPrototypeSensitiveToolName(rawName) &&
+    // Nothing to resolve against: any nested call is structurally ambiguous.
+    !NESTED_TOOL_CALL_OPEN_RE.test(options.body)
+  ) {
+    return { recoveries: ["undeclared-tool-name"], toolName: rawName };
+  }
+  return null;
+}
+
+export function parseGlm5CallBody(
+  options: Glm5CallBodyOptions
+): Glm5CallSnapshot | null {
   if (isRejectedGlm5Call(options)) {
     return null;
   }
@@ -57,21 +99,16 @@ export function parseGlm5CallBody(options: {
   if (!extractedName) {
     return null;
   }
-  const resolvedName = resolveGlm5ToolName(
-    extractedName.rawName,
-    options.tools,
-    options.protocolOptions
-  );
-  if (!resolvedName) {
+  const resolution = resolveCallName(extractedName.rawName, options);
+  if (!resolution) {
     return null;
   }
+  const { toolName } = resolution;
 
-  const tool = options.tools.find(
-    (candidate) => candidate.name === resolvedName.value
-  );
+  const tool = options.tools.find((candidate) => candidate.name === toolName);
   const schema = tool?.inputSchema;
   const args = createGlm5Args();
-  const recoveries = resolvedName.recovered ? ["recovered-tool-name"] : [];
+  const recoveries = [...resolution.recoveries];
   const parsedArguments = parseGlm5TaggedArguments({
     args,
     argsStart: extractedName.argsStart,
@@ -133,6 +170,6 @@ export function parseGlm5CallBody(options: {
     hasPartialValue,
     rawToolName: extractedName.rawName,
     recoveries: Array.from(new Set(recoveries)),
-    toolName: resolvedName.value,
+    toolName,
   };
 }

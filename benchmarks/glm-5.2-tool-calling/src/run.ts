@@ -9,12 +9,8 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModelV4Middleware } from "@ai-sdk/provider";
-import {
-  jsonSchema,
-  type ModelMessage,
-  type ToolSet,
-  wrapLanguageModel,
-} from "ai";
+import type { ModelMessage, ToolSet } from "ai";
+import { jsonSchema, wrapLanguageModel } from "ai";
 import {
   sijawaraConciseXmlToolMiddleware,
   sijawaraDetailedXmlToolMiddleware,
@@ -33,8 +29,8 @@ import {
   hasNativeGlm5Pair,
   pairedArmBatches,
 } from "./paired-scheduling";
+import type { CapturedFunctionTool } from "./provider-capture";
 import {
-  type CapturedFunctionTool,
   captureArmsFromEnv,
   credentialFreeUrl,
   credentialSafeError,

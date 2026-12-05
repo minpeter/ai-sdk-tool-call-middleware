@@ -1,9 +1,7 @@
 import { formatToolsWithPromptTemplate } from "../../utils/primitives/protocol-utils";
 import type { TCMProtocol } from "../protocol-interface";
-import {
-  type Glm5ProtocolOptions,
-  resolveGlm5ProtocolOptions,
-} from "./call-parsing";
+import type { Glm5ProtocolOptions } from "./call-parsing";
+import { resolveGlm5ProtocolOptions } from "./call-parsing";
 import { parseGlm5GeneratedText } from "./generated-text";
 import { isDefinitelyPlainGlm5Text } from "./plain-text-fast-path";
 import {

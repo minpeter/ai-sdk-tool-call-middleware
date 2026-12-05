@@ -53,6 +53,7 @@ export function normalizeGlm5StringValue(options: {
 }
 
 export function parseGlm5CallBody(options: {
+  allowUndeclaredTool?: boolean;
   body: string;
   complete: boolean;
   protocolOptions: ResolvedGlm5ProtocolOptions;

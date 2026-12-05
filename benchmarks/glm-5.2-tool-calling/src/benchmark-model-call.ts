@@ -2,6 +2,16 @@ import { generateText, streamText } from "ai";
 
 export type BenchmarkTransport = "generate" | "stream";
 
+export type BenchmarkModelResult = Pick<
+  Awaited<ReturnType<typeof generateText>>,
+  | "finishReason"
+  | "rawFinishReason"
+  | "responseMessages"
+  | "text"
+  | "toolCalls"
+  | "usage"
+>;
+
 export function benchmarkTransport(value?: string): BenchmarkTransport {
   const transport = value ?? "generate";
   if (transport === "generate" || transport === "stream") {
@@ -13,7 +23,7 @@ export function benchmarkTransport(value?: string): BenchmarkTransport {
 export async function runBenchmarkModel(
   options: Parameters<typeof generateText>[0],
   transport: BenchmarkTransport
-) {
+): Promise<BenchmarkModelResult> {
   if (transport === "generate") {
     const result = await generateText(options);
     return {

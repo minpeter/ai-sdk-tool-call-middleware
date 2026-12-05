@@ -7,8 +7,8 @@ import {
   toolCallInputHasSchemaAwarePrototypeSensitiveValue,
 } from "../coercion/tool-call-coercion";
 import { toolCallTextHasPrototypeSensitiveKey } from "../security/prototype-sensitive-keys";
+import type { EmittedToolInputState } from "./streamed-tool-input-delta";
 import {
-  type EmittedToolInputState,
   emitChunkedPrefixDelta,
   emitChunkedPrefixDeltaWithEnqueue,
   emitFinalRemainder,

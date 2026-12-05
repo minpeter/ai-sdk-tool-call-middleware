@@ -8,10 +8,10 @@ import type {
   ParserOptions,
   ProtocolToolCallResolver,
 } from "../protocol-interface";
+import type { JsonDepthScanState } from "./json-nesting-guard";
 import {
   consumeExistingJsonString,
   consumeJsonObjectDepth,
-  type JsonDepthScanState,
 } from "./json-nesting-guard";
 import {
   isUnquotedRjsonKeyStart,

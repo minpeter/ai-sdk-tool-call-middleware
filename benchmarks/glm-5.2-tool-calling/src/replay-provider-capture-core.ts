@@ -7,10 +7,8 @@ import type {
   LanguageModelV4StreamPart,
   LanguageModelV4Usage,
 } from "@ai-sdk/provider";
-import {
-  type StreamingToolCallDelta,
-  StreamingToolCallTracker,
-} from "@ai-sdk/provider-utils";
+import type { StreamingToolCallDelta } from "@ai-sdk/provider-utils";
+import { StreamingToolCallTracker } from "@ai-sdk/provider-utils";
 import { glm5Protocol } from "../../../src/core/protocols/glm5/protocol";
 import { originalToolsSchema } from "../../../src/core/utils/transport/provider-options";
 import { wrapGenerate } from "../../../src/generate-handler";

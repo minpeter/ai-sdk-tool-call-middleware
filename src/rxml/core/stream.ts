@@ -3,7 +3,8 @@
  * Provides memory-efficient parsing for large XML documents
  */
 
-import { type Readable, Transform, type TransformCallback } from "node:stream";
+import type { Readable, TransformCallback } from "node:stream";
+import { Transform } from "node:stream";
 
 import { RXMLStreamError } from "../errors/types";
 import { XMLTokenizer } from "./tokenizer";
@@ -431,6 +432,11 @@ export async function* processXMLStream(
 
   stream.pipe(transformStream);
 
+  const waitForNext = () =>
+    new Promise<IteratorResult<RXMLNode | string>>((resolve) => {
+      resolveNext = resolve;
+    });
+
   while (true) {
     if (error) {
       throw new RXMLStreamError("Stream processing error", error);
@@ -449,11 +455,7 @@ export async function* processXMLStream(
     }
 
     // Wait for next element
-    const result = await new Promise<IteratorResult<RXMLNode | string>>(
-      (resolve) => {
-        resolveNext = resolve;
-      }
-    );
+    const result = await waitForNext();
 
     if (result.done) {
       if (error) {
