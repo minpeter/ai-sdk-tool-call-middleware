@@ -55,13 +55,16 @@ function consumeOpenTag(
   const nameStart = p;
   p = xmlNameCharsEndAt(text, p);
   const name = text.slice(nameStart, p);
-  const q = text.indexOf(">", p);
-  if (q === -1) {
+  // `i <3 ? a : b` is text: a tag cannot hold another `<` before its `>`.
+  // Scanning only up to the next `<` keeps long code values linear.
+  let q = p;
+  while (q < text.length && text[q] !== ">" && text[q] !== "<") {
+    q += 1;
+  }
+  if (q >= text.length) {
     return null;
   }
-  const nextLt = text.indexOf("<", lt + 1);
-  if (nextLt !== -1 && nextLt < q) {
-    // `i <3 ? a : b` is text: a tag cannot hold another `<` before its `>`.
+  if (text[q] === "<") {
     return "text";
   }
   let r = q - 1;

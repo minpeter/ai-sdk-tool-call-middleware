@@ -368,6 +368,24 @@ function handleClosingTagSegment(
 
 const TAG_NAME_END_CHARS = new Set([">", "/"]);
 
+/**
+ * Index of the `>` ending a tag whose name ends at `from`, or -1 when a `<`
+ * or the end of the text comes first (the `<` was text). Stopping at the
+ * next `<` keeps the balancer linear on code full of `<`.
+ */
+function tagEndBeforeNextLt(src: string, from: number): number {
+  for (let i = from; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === ">") {
+      return i;
+    }
+    if (ch === "<") {
+      return -1;
+    }
+  }
+  return -1;
+}
+
 function handleOpeningTagSegment(
   src: string,
   lt: number,
@@ -376,15 +394,13 @@ function handleOpeningTagSegment(
 ): number {
   const { name, pos } = parseTagNameAt(src, lt + 1);
   const after = src[pos] ?? "";
-  const q = src.indexOf(">", pos);
-  const nextLt = src.indexOf("<", pos);
+  const q = name ? tagEndBeforeNextLt(src, pos) : -1;
   if (
     !(
       name &&
       (TAG_NAME_END_CHARS.has(after) || WHITESPACE_REGEX.test(after))
     ) ||
-    q === -1 ||
-    (nextLt !== -1 && nextLt < q)
+    q === -1
   ) {
     // Not an element start (`a < b`, `<3`, `<|tag|>`, `Array<T` ...): text.
     out.push("<");

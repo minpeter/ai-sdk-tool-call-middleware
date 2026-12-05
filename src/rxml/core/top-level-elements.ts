@@ -63,12 +63,15 @@ function readOpenTag(xml: string, lt: number): OpenTag {
   if (!TAG_NAME_BOUNDARY_REGEX.test(xml[nameEnd])) {
     return { kind: "text" };
   }
-  const gt = xml.indexOf(">", nameEnd);
-  const nextLt = xml.indexOf("<", nameEnd);
-  if (gt === -1) {
-    return nextLt === -1 ? { kind: "partial" } : { kind: "text" };
+  // Scan only up to the next `<`: a tag cannot hold one before its `>`.
+  let gt = nameEnd;
+  while (gt < xml.length && xml[gt] !== ">" && xml[gt] !== "<") {
+    gt += 1;
   }
-  if (nextLt !== -1 && nextLt < gt) {
+  if (gt >= xml.length) {
+    return { kind: "partial" };
+  }
+  if (xml[gt] === "<") {
     return { kind: "text" };
   }
   let before = gt - 1;
