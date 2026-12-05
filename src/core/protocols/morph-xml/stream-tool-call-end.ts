@@ -14,8 +14,12 @@ export interface ToolCallEndScanState {
    * do not end the call, as in the generate path.
    */
   scanDepth: number;
-  /** Whether the scan stopped inside a CDATA section. */
-  scanInCdata: boolean;
+  /**
+   * The terminator of the construct the scan stopped inside, whose text is
+   * skipped: `]]>` for a CDATA section, `>` for a comment, declaration or
+   * processing instruction (`<!…>`, `<?…>`), as in the generate path.
+   */
+  scanSkipUntil: string | null;
 }
 
 // Module-level cache keyed by tool name, mirroring selfClosingTagCache in
@@ -51,6 +55,7 @@ const END_TAG_WS_RE = /\s/;
 const SELF_CLOSING_END_RE = /\/\s*>$/;
 const CDATA_OPEN = "<![CDATA[";
 const CDATA_CLOSE = "]]>";
+const DECLARATION_CLOSE = ">";
 
 /**
  * True when `suffix` (which starts with `<`) could still grow into
@@ -140,16 +145,42 @@ type TagScanStep =
   | { kind: "next"; pos: number }
   | { kind: "carry" };
 
-/** The tag (or tag prefix) at `lt`, outside CDATA sections. */
+/**
+ * A CDATA section, comment, declaration or processing instruction at `lt`:
+ * its text is skipped (a `</tool>` inside it is not the call's end). Like
+ * the generate scanner, `<!…` and `<?…` run to the next `>`.
+ */
+function skippedConstructAt(
+  region: string,
+  lt: number,
+  state: ToolCallEndScanState
+): TagScanStep | null {
+  if (region.startsWith(CDATA_OPEN, lt)) {
+    state.scanSkipUntil = CDATA_CLOSE;
+    return { kind: "next", pos: lt + CDATA_OPEN.length };
+  }
+  const next = region[lt + 1];
+  if (next !== "!" && next !== "?") {
+    return null;
+  }
+  const suffix = region.slice(lt);
+  if (suffix.length < CDATA_OPEN.length && CDATA_OPEN.startsWith(suffix)) {
+    return { kind: "carry" }; // may still become a CDATA section
+  }
+  state.scanSkipUntil = DECLARATION_CLOSE;
+  return { kind: "next", pos: lt + 2 };
+}
+
+/** The tag (or tag prefix) at `lt`, outside skipped constructs. */
 function scanTagAt(
   region: string,
   lt: number,
   toolName: string,
   state: ToolCallEndScanState
 ): TagScanStep {
-  if (region.startsWith(CDATA_OPEN, lt)) {
-    state.scanInCdata = true;
-    return { kind: "next", pos: lt + CDATA_OPEN.length };
+  const skipped = skippedConstructAt(region, lt, state);
+  if (skipped) {
+    return skipped;
   }
   const endTag = getEndTagPattern(toolName);
   endTag.lastIndex = lt;
@@ -173,17 +204,17 @@ function scanTagAt(
   const suffix = region.slice(lt);
   const couldGrow =
     couldBeEndTagPrefix(suffix, toolName) ||
-    couldBeOpenTagPrefix(suffix, toolName) ||
-    (suffix.length < CDATA_OPEN.length && CDATA_OPEN.startsWith(suffix));
+    couldBeOpenTagPrefix(suffix, toolName);
   return couldGrow ? { kind: "carry" } : { kind: "next", pos: lt + 1 };
 }
 
 /**
  * Finds the tool call's closing tag in `region` (the previous carry plus
  * newly appended text). As in the generate path, a closing tag inside a CDATA
- * section is part of a value, and one that closes a nested element of the
- * tool's name does not end the call. Updates the scan state and the carry:
- * the suffix that could still grow into one of those tags or a CDATA marker.
+ * section, comment or processing instruction is part of a value, and one
+ * that closes a nested element of the tool's name does not end the call.
+ * Updates the scan state and the carry: the suffix that could still grow
+ * into one of those tags or a construct's marker.
  */
 export function scanForToolCallEnd(
   region: string,
@@ -192,17 +223,18 @@ export function scanForToolCallEnd(
 ): { index: number; length: number } | null {
   let i = 0;
   while (i < region.length) {
-    if (state.scanInCdata) {
-      const close = region.indexOf(CDATA_CLOSE, i);
+    const terminator = state.scanSkipUntil;
+    if (terminator !== null) {
+      const close = region.indexOf(terminator, i);
       if (close === -1) {
         const rest = region.slice(i);
         state.scanCarry = rest.slice(
-          rest.length - partialTokenSuffixLength(rest, CDATA_CLOSE)
+          rest.length - partialTokenSuffixLength(rest, terminator)
         );
         return null;
       }
-      state.scanInCdata = false;
-      i = close + CDATA_CLOSE.length;
+      state.scanSkipUntil = null;
+      i = close + terminator.length;
       continue;
     }
     const lt = region.indexOf("<", i);

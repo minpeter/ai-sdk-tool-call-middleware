@@ -46,9 +46,10 @@ export interface StreamingToolCallState {
    * be scanned per chunk; everything before it was proven closing-tag-free.
    */
   scanCarry: string;
-  /** Whether the closing-tag scan stopped inside a CDATA section. */
+  /** Open elements named like the tool (see ToolCallEndScanState). */
   scanDepth: number;
-  scanInCdata: boolean;
+  /** Terminator of the skipped construct the scan stopped inside, if any. */
+  scanSkipUntil: string | null;
   /**
    * Live-streaming state for the trailing unclosed string property value.
    * Set when the last full progress computation identified a strictly

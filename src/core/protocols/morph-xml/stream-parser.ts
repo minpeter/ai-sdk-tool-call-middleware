@@ -96,7 +96,7 @@ export function createMorphXmlStreamParser({
       pendingToolInputParts: [],
       scanCarry: "",
       scanDepth: 0,
-      scanInCdata: false,
+      scanSkipUntil: null,
       streamingValue: "",
       streamingValueArgsBase: null,
       streamingValueBodyStart: null,

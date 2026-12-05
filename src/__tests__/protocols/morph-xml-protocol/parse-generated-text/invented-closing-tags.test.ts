@@ -29,7 +29,7 @@ function inventedClosingTags(value: string, raw: string): string[] {
   if (region === value) {
     return [];
   }
-  const available = region.match(CLOSING_TAG_REGEX) ?? [];
+  const available: string[] = region.match(CLOSING_TAG_REGEX) ?? [];
   return (value.match(CLOSING_TAG_REGEX) ?? []).filter((tag) => {
     const index = available.indexOf(tag);
     if (index === -1) {
