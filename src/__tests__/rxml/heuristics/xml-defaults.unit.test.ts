@@ -213,6 +213,7 @@ describe("default-heuristics", () => {
       expect(escapeInvalidLt("if (a <!b) run();")).toBe("if (a &lt;!b) run();");
       expect(escapeInvalidLt("<!-- never closed")).toBe("&lt;!-- never closed");
       expect(escapeInvalidLt("<x <y>")).toBe("&lt;x <y>");
+      expect(escapeInvalidLt("x <abc")).toBe("x &lt;abc"); // name runs to the end
     });
 
     it("keeps complete markup", () => {

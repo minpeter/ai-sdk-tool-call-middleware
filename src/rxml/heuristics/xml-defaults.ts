@@ -287,8 +287,8 @@ function skipWs(s: string, p: number, len: number): number {
 }
 
 function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
-  const end = matchEndAt(TAG_NAME_CHARS_AT_RE, s, p);
-  const pos = end === -1 ? p : end;
+  // The pattern can match empty, so it always matches at `p` (<= s.length).
+  const pos = matchEndAt(TAG_NAME_CHARS_AT_RE, s, p);
   return { name: s.slice(p, pos), pos };
 }
 
