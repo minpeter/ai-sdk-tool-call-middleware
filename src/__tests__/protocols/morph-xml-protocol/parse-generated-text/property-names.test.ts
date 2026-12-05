@@ -79,16 +79,13 @@ describe("morphXmlProtocol property names its formatter writes", () => {
       expect(streamed).toEqual([input]);
 
       // Raw markup a model writes inside a string value is kept as text.
-      const raw = `<book><${key}>use <b>bold</b> here</${key}></book>`;
-      expect(
-        inputsOf(
-          morphXmlProtocol().parseGeneratedText({
-            text: raw,
-            tools: toolWith(key),
-            options: {},
-          })
-        )
-      ).toEqual([{ [key]: "use <b>bold</b> here" }]);
+      const raw = await generateAndStream(
+        `<book><${key}>use <b>bold</b> here</${key}></book>`,
+        toolWith(key)
+      );
+      const expected = [{ [key]: "use <b>bold</b> here" }];
+      expect(raw.generated).toEqual(expected);
+      expect(raw.streamed).toEqual(expected);
     });
   }
 
