@@ -155,6 +155,15 @@ describe("hermes: generate and stream recover the same calls", () => {
     );
   });
 
+  it("recovers a bare JSON call with long whitespace in its head in both modes", async () => {
+    const blanks = " ".repeat(40);
+    await expectParity(
+      `Sure: {${blanks}"name": "list_orders", "arguments": {"customer_id": "C-1"}} done`,
+      [{ toolName: "list_orders", input: { customer_id: "C-1" } }],
+      { generateText: "Sure:  done", streamText: "Sure:  done" }
+    );
+  });
+
   it("recovers a complete call whose </tool_call> is replaced by markup in both modes", async () => {
     await expectParity(
       SECOND_CALL_CLOSED_BY_DSML,

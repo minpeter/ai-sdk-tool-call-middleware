@@ -472,3 +472,60 @@ describe("createStreamJsonRecoveryTransform per-block independence (review fixes
     expect(text).toBe(payload);
   });
 });
+
+describe("createStreamJsonRecoveryTransform name envelope inside prose", () => {
+  function deltas(text: string, size: number): LanguageModelV4StreamPart[] {
+    const parts: LanguageModelV4StreamPart[] = [
+      { type: "text-start", id: "t1" },
+    ];
+    for (let i = 0; i < text.length; i += size) {
+      parts.push({
+        type: "text-delta",
+        id: "t1",
+        delta: text.slice(i, i + size),
+      });
+    }
+    parts.push({ type: "text-end", id: "t1" });
+    return parts;
+  }
+
+  function summarize(out: LanguageModelV4StreamPart[]) {
+    return {
+      calls: out
+        .filter((p) => p.type === "tool-call")
+        .map((p) => JSON.parse((p as { input: string }).input)),
+      text: out
+        .filter((p) => p.type === "text-delta")
+        .map((p) => (p as { delta: string }).delta)
+        .join(""),
+    };
+  }
+
+  it('recovers a call with long whitespace in its `{"name":` head', async () => {
+    const blanks = " ".repeat(40);
+    for (const call of [
+      `{${blanks}"name": "get_weather", "arguments": {"city": "Seoul"}}`,
+      `{"name"${blanks}: "get_weather", "arguments": {"city": "Seoul"}}`,
+      `{\n${blanks}"name"\n${blanks}:"get_weather","arguments":{"city":"Seoul"}}`,
+    ]) {
+      for (const size of [1, 5, 1000]) {
+        const out = await run([
+          ...deltas(`Sure: ${call} done`, size),
+          finishPart,
+        ]);
+        expect(summarize(out)).toEqual({
+          calls: [{ city: "Seoul" }],
+          text: "Sure:  done",
+        });
+      }
+    }
+  });
+
+  it("streams prose braces followed by whitespace as text", async () => {
+    const text = `Use {${" ".repeat(40)}x} here`;
+    for (const size of [1, 1000]) {
+      const out = await run([...deltas(text, size), finishPart]);
+      expect(summarize(out)).toEqual({ calls: [], text });
+    }
+  });
+});

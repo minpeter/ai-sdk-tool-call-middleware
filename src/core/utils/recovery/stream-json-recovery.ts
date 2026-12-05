@@ -46,12 +46,17 @@ interface WatchedTextBlock {
 }
 
 const NAME_ENVELOPE_KEYS = ["name", "tool", "function"];
-const NAME_ENVELOPE_HEAD_REGEX = /^\{\s*"([A-Za-z]*)("?)\s*(:?)/;
+/**
+ * `{`, then optionally a quoted key and a colon, with any JSON whitespace
+ * between them. Sticky: matched in place at each `{`.
+ */
+const NAME_ENVELOPE_HEAD_REGEX = /\{\s*(?:"([A-Za-z]*)("?)\s*(:?))?/y;
 
 /**
  * Where a bare `{"name": …` call candidate starts in `text`, and whether its
  * head is complete (`{"name":`) or could still become one at the end of the
- * text. Mirrors the name envelope the generate-side recovery accepts.
+ * text. Mirrors the name envelope the generate-side recovery accepts,
+ * including any amount of whitespace up to its candidate size cap.
  */
 function findNameEnvelopeStart(
   text: string
@@ -62,23 +67,27 @@ function findNameEnvelopeStart(
     if (index === -1) {
       return null;
     }
-    const head = NAME_ENVELOPE_HEAD_REGEX.exec(text.slice(index, index + 32));
-    if (head) {
-      const [whole, key = "", quote, colon] = head;
+    NAME_ENVELOPE_HEAD_REGEX.lastIndex = index;
+    const head = NAME_ENVELOPE_HEAD_REGEX.exec(text);
+    const whole = head?.[0] ?? "{";
+    if (whole.length <= MAX_HELD_BLOCK_LENGTH) {
+      const [, key, quote, colon] = head ?? [];
       const atEnd = index + whole.length >= text.length;
-      if (colon && NAME_ENVELOPE_KEYS.includes(key)) {
+      if (key === undefined) {
+        // Only whitespace after the `{` so far.
+        if (atEnd) {
+          return { confirmed: false, index };
+        }
+      } else if (colon && NAME_ENVELOPE_KEYS.includes(key)) {
         return { confirmed: true, index };
-      }
-      const couldGrow =
+      } else if (
         atEnd &&
         (quote
           ? NAME_ENVELOPE_KEYS.includes(key)
-          : NAME_ENVELOPE_KEYS.some((name) => name.startsWith(key)));
-      if (couldGrow) {
+          : NAME_ENVELOPE_KEYS.some((name) => name.startsWith(key)))
+      ) {
         return { confirmed: false, index };
       }
-    } else if (text.slice(index).trim() === "{") {
-      return { confirmed: false, index };
     }
     from = index + 1;
   }
