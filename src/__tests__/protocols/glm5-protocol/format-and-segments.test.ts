@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { glm5Protocol } from "../../../core/protocols/glm5/protocol";
-import { glm5Tools } from "./shared";
+import { runProtocolTextDeltaStream } from "../cross-protocol/tool-input/streaming-events.shared";
+import {
+  glm5Tools,
+  normalizeContentToolCalls,
+  normalizeStreamToolCalls,
+} from "./shared";
 
 const echoCall =
   "<tool_call>echo<arg_key>message</arg_key><arg_value>hello</arg_value></tool_call>";
@@ -50,6 +55,62 @@ describe("GLM-5 protocol formatting", () => {
       ).toBe("<tool_call>echo</tool_call>");
     }
   );
+
+  it.each([
+    "hello",
+    "Tom & Jerry",
+    'text.replace(/&/g, "&amp;")',
+    "<li>One &amp; two</li>",
+    "AT&T &amp; co",
+    "&lt",
+    // Strings the parser would take for XML-escaped text and decode.
+    "Tom &amp; Jerry",
+    "i &lt;= 10",
+    "&#60;tag&#x3E; &amp;amp;",
+  ])("writes the string %j so that it parses back exactly", async (message) => {
+    const protocol = glm5Protocol();
+    const text = protocol.formatToolCall({
+      type: "tool-call",
+      toolCallId: "call-1",
+      toolName: "echo",
+      input: JSON.stringify({ message }),
+    });
+    const expected = [{ toolName: "echo", input: { message } }];
+
+    expect(
+      normalizeContentToolCalls(
+        protocol.parseGeneratedText({ text, tools: glm5Tools })
+      )
+    ).toEqual(expected);
+    expect(
+      normalizeStreamToolCalls(
+        await runProtocolTextDeltaStream({
+          protocol,
+          tools: glm5Tools,
+          chunks: text.split(""),
+        })
+      )
+    ).toEqual(expected);
+  });
+
+  it("writes a string the parser would decode with each `&` as `&amp;`, and others as is", () => {
+    expect(
+      glm5Protocol().formatToolCall({
+        type: "tool-call",
+        toolCallId: "call-1",
+        toolName: "echo",
+        input: JSON.stringify({
+          escaped: "Tom &amp; Jerry",
+          raw: "a < b && c",
+        }),
+      })
+    ).toBe(
+      "<tool_call>echo" +
+        "<arg_key>escaped</arg_key><arg_value>Tom &amp;amp; Jerry</arg_value>" +
+        "<arg_key>raw</arg_key><arg_value>a < b && c</arg_value>" +
+        "</tool_call>"
+    );
+  });
 });
 
 describe("GLM-5 protocol segment extraction", () => {
