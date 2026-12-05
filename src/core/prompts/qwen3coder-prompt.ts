@@ -204,8 +204,10 @@ function renderQwen3CoderInputExample(
 }
 
 /**
- * Example values are written raw, the way the model should write them (the
- * parser does not decode entities): strings as-is, other values as JSON.
+ * Example values are written raw, the way the model should write them:
+ * strings as-is, other values as JSON. The parser decodes a value only when
+ * it looks XML-escaped as a whole, so such a value is shown in CDATA (see
+ * renderQwen3CoderParamValueText).
  */
 function toQwen3CoderExampleParameters(input: unknown): [string, string][] {
   if (isMapping(input)) {

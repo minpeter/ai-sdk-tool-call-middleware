@@ -66,7 +66,7 @@ const LIVE_EDIT_CALL = `<tool_call>\n<function=edit>\n<parameter=path>\nsrc/esca
 const saveCall = (value: string) =>
   `<tool_call>\n<function=save>\n<parameter=html>\n${value}\n</parameter>\n</function>\n</tool_call>`;
 
-describe.each(protocols)("%s parameter values are raw", (_name, protocol) => {
+describe.each(protocols)("%s raw and escaped values", (_name, protocol) => {
   it("parses JSON whose strings contain entity text without decoding it", async () => {
     const expected = [
       {
@@ -91,8 +91,9 @@ describe.each(protocols)("%s parameter values are raw", (_name, protocol) => {
 
   it.each([
     ["<li>One &amp; two</li>", "<li>One &amp; two</li>"],
-    ["Fix &lt;T&gt; &amp; more", "Fix &lt;T&gt; &amp; more"],
-    ["&amp;lt;Esc&amp;gt; &#39;q&#x27;", "&amp;lt;Esc&amp;gt; &#39;q&#x27;"],
+    // Fully escaped values are decoded, once (see escaped-values.test.ts).
+    ["Fix &lt;T&gt; &amp; more", "Fix <T> & more"],
+    ["&amp;lt;Esc&amp;gt; &#39;q&#x27;", "&lt;Esc&gt; 'q'"],
     // CDATA sections are unwrapped wherever they appear in the value.
     ["<![CDATA[a </parameter> b]]>", "a </parameter> b"],
     [
@@ -103,7 +104,7 @@ describe.each(protocols)("%s parameter values are raw", (_name, protocol) => {
     ["<![CDATA[&amp; stays]]>", "&amp; stays"],
     // `İ` lowercases to two UTF-16 units; values and deltas keep it as is.
     ["İİ <b>İ</b>", "İİ <b>İ</b>"],
-  ])("keeps %j as %j in both modes", async (written, expected) => {
+  ])("reads %j as %j in both modes", async (written, expected) => {
     const text = saveCall(written);
     const want = [{ toolName: "save", input: { html: expected } }];
     expect(generateOutput(protocol, text, saveTools)).toEqual({

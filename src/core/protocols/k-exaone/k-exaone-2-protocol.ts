@@ -133,8 +133,9 @@ const MAX_PER_PIECE_PROBES = 8;
  * Writes a call in the native template's bytes (`<function=name>`,
  * `<parameter=name>`, raw values, native JSON for non-strings). Only a piece
  * whose native form the parser would not read back (a value holding
- * `</parameter>` or a call opener, a name with whitespace or `/`, …) takes
- * the round-trip-safe form, so parse(formatToolCall(call)) returns the call.
+ * `</parameter>` or a call opener, a value it would decode as XML-escaped
+ * such as `Tom &amp; Jerry`, a name with whitespace or `/`, …) takes the
+ * round-trip-safe form, so parse(formatToolCall(call)) returns the call.
  * The parser decides: names and values it reads back raw stay native even
  * when they contain markup-like text.
  */

@@ -23,6 +23,11 @@ import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import { normalizeXmlTextValue } from "./param-tag-primitives";
 import { parseCallContent } from "./stream-call-content";
 import type { StreamController, StreamingCallState } from "./stream-types";
+import type { Qwen3CoderParamValueKindOf } from "./value-decoding";
+import {
+  createQwen3CoderParamValueKindOf,
+  untypedParamValueKind,
+} from "./value-decoding";
 
 type FlushText = (controller: StreamController, text?: string) => void;
 
@@ -47,6 +52,21 @@ export function createQwenStreamCallLifecycle({
     if (cached === undefined) {
       cached = buildSchemaParamNameMap(toolName, tools);
       schemaParamNameCache.set(toolName, cached);
+    }
+    return cached;
+  };
+
+  const valueKindOfCache = new Map<string, Qwen3CoderParamValueKindOf>();
+  const getValueKindOf = (
+    toolName: string | null
+  ): Qwen3CoderParamValueKindOf => {
+    if (!toolName) {
+      return untypedParamValueKind;
+    }
+    let cached = valueKindOfCache.get(toolName);
+    if (cached === undefined) {
+      cached = createQwen3CoderParamValueKindOf(toolName, tools);
+      valueKindOfCache.set(toolName, cached);
     }
     return cached;
   };
@@ -339,6 +359,7 @@ export function createQwenStreamCallLifecycle({
         parseQwen3CoderToolParserParamTagAt(text, lowerText, startIndex, {
           ...parseOptions,
           schemaParamNames: getSchemaParamNames(callState.toolName),
+          valueKindOf: getValueKindOf(callState.toolName),
         }),
       mergeParamValue,
       maybeEmitToolInputStart: () => {

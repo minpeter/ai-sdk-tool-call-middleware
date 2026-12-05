@@ -13,6 +13,7 @@ import {
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
 import { cdataMaskedLower, matchAllOutsideCdata } from "./cdata";
+import type { Qwen3CoderParamTagOptions } from "./param-tag-parsing";
 import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import {
   findClosingTagEnd,
@@ -23,6 +24,7 @@ import {
   normalizeXmlTextValue,
   toSupportedCallEndTagName,
 } from "./param-tag-primitives";
+import { createQwen3CoderParamValueKindOf } from "./value-decoding";
 
 /**
  * Qwen3Coder call payload parsing and tool-name salvage.
@@ -173,10 +175,7 @@ export function mergeArgsWithPartialParam(
 
 function extractParameters(
   xml: string,
-  options?: {
-    callEndTagNameLower?: string | null;
-    schemaParamNames?: Map<string, string> | null;
-  }
+  options: Qwen3CoderParamTagOptions
 ): { args: Record<string, unknown>; truncated: boolean } {
   const args = Object.create(null) as Record<string, unknown>;
   let truncated = false;
@@ -189,9 +188,8 @@ function extractParameters(
       break;
     }
     const parsed = parseQwen3CoderToolParserParamTagAt(xml, lower, lt, {
+      ...options,
       allowEndOfString: true,
-      callEndTagNameLower: options?.callEndTagNameLower,
-      schemaParamNames: options?.schemaParamNames,
     });
     if (!parsed) {
       index = lt + 1;
@@ -251,6 +249,7 @@ export function parseSingleFunctionCallXml(
   const { args, truncated } = extractParameters(xml, {
     callEndTagNameLower,
     schemaParamNames: buildSchemaParamNameMap(toolName, tools),
+    valueKindOf: createQwen3CoderParamValueKindOf(toolName, tools),
   });
   return options?.atEnd === true && truncated
     ? { toolName, args, truncated: true, raw: xml }

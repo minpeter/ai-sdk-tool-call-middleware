@@ -10,6 +10,11 @@ import {
   skipAsciiWhitespace,
 } from "./call-syntax";
 import { unwrapCdataSections } from "./cdata";
+import type { Qwen3CoderParamValueKind } from "./value-decoding";
+import {
+  decodeQwen3CoderParamValueText,
+  stableQwen3CoderParamValuePrefix,
+} from "./value-decoding";
 
 const attrValueRegExpCache = new Map<string, RegExp>();
 
@@ -316,8 +321,12 @@ export function findUnclosedParamBoundaryIndex(
 
 /**
  * Normalizes a parameter value. Values are raw text, as the model wrote
- * them: XML entities are NOT decoded (the native Qwen3-Coder format writes
- * values raw), and CDATA sections are unwrapped to their literal content.
+ * them (the native Qwen3-Coder format writes values raw), with one
+ * exception: a string value the model XML-escaped as a whole (`i &lt;= 10`)
+ * is decoded (see decodeQwen3CoderParamValueText; text parsed as JSON stays
+ * raw). Otherwise CDATA sections are unwrapped to their literal content. A
+ * value holding a CDATA section holds a `<`, so it is never decoded, and
+ * decoded text is not unwrapped again.
  *
  * Whitespace follows the Qwen3-Coder convention (vLLM's qwen3_coder parser):
  * exactly one newline right after the open tag and one right before the
@@ -325,16 +334,32 @@ export function findUnclosedParamBoundaryIndex(
  * first-line indent and a trailing newline survive. Schema coercion trims
  * non-string types. A `<value>…</value>` wrapper around the whole value
  * (seen live) is removed.
+ *
+ * With `partial` (a value still streaming in, for progress), the result is
+ * only the part the final value is sure to start with.
  */
-export function normalizeParamValue(raw: string): string {
+export function normalizeParamValue(
+  raw: string,
+  kind: Qwen3CoderParamValueKind,
+  partial = false
+): string {
   let value = raw.startsWith("\n") ? raw.slice(1) : raw;
   if (value.endsWith("\n")) {
     value = value.slice(0, -1);
   }
   const valueWrapper = VALUE_ELEMENT_WRAPPER_RE.exec(value.trim());
-  return unwrapCdataSections(
-    valueWrapper ? (valueWrapper[1] ?? "").trim() : value
-  );
+  const text = valueWrapper ? (valueWrapper[1] ?? "").trim() : value;
+  if (kind !== "json") {
+    // Either form holds no `<` when it differs from `text`, so there is no
+    // CDATA section in it to unwrap.
+    const decoded = partial
+      ? stableQwen3CoderParamValuePrefix(text)
+      : decodeQwen3CoderParamValueText(kind, text);
+    if (decoded !== text) {
+      return decoded;
+    }
+  }
+  return unwrapCdataSections(text);
 }
 
 /**

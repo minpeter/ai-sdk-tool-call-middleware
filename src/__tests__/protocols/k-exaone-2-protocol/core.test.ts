@@ -324,6 +324,15 @@ describe("kExaone2Protocol", () => {
       expectParsesBack(formatted, "a/b", args);
     });
 
+    it("wraps only a value the parser would decode as XML-escaped", () => {
+      const args = { text: "Tom &amp; Jerry", code: "x &amp;&amp; y && z" };
+      const formatted = format("echo", args);
+      expect(formatted).toBe(
+        "<tool_call>\n<function=echo>\n<parameter=text>\n<![CDATA[Tom &amp; Jerry]]>\n</parameter>\n<parameter=code>\nx &amp;&amp; y && z\n</parameter>\n</function>\n</tool_call>"
+      );
+      expectParsesBack(formatted, "echo", args);
+    });
+
     it("wraps a CDATA opener that a later value would close", () => {
       const args = { text: "a <![CDATA[ b", after: "c ]]> d" };
       const formatted = format("echo", args);

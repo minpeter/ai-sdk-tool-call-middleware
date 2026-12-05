@@ -14,6 +14,8 @@ import {
   normalizeXmlTextValue,
   parseShorthandValue,
 } from "./param-tag-primitives";
+import type { Qwen3CoderParamValueKindOf } from "./value-decoding";
+import { untypedParamValueKind } from "./value-decoding";
 
 /**
  * Parse result for one parameter tag. With `allowEndOfString`, `truncated`
@@ -102,6 +104,7 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
   allowEndOfString: boolean;
   callEndTagNameLower?: string | null;
   schemaParamNames?: Map<string, string> | null;
+  valueKindOf: Qwen3CoderParamValueKindOf;
 }): Qwen3CoderToolParserParamTagParseResult {
   const valueStart = options.openEnd + 1;
   const boundaryIndex = findUnclosedParamBoundaryIndex(
@@ -119,7 +122,13 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
         start: options.startIndex,
         openEnd: options.openEnd,
         name: options.paramName,
-        value: rawProgressValue ? normalizeParamValue(rawProgressValue) : "",
+        value: rawProgressValue
+          ? normalizeParamValue(
+              rawProgressValue,
+              options.valueKindOf(options.paramName),
+              true
+            )
+          : "",
       };
     }
 
@@ -129,7 +138,9 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
       start: options.startIndex,
       end: options.text.length,
       name: options.paramName,
-      value: rawValue ? normalizeParamValue(rawValue) : "",
+      value: rawValue
+        ? normalizeParamValue(rawValue, options.valueKindOf(options.paramName))
+        : "",
       truncated: true,
     };
   }
@@ -140,7 +151,9 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
     start: options.startIndex,
     end: boundaryIndex,
     name: options.paramName,
-    value: rawValue ? normalizeParamValue(rawValue) : "",
+    value: rawValue
+      ? normalizeParamValue(rawValue, options.valueKindOf(options.paramName))
+      : "",
   };
 }
 
@@ -155,6 +168,7 @@ function parseQwen3CoderToolParserSchemaParamTag(options: {
   allowEndOfString: boolean;
   callEndTagNameLower?: string | null;
   schemaParamNames?: Map<string, string> | null;
+  valueKindOf: Qwen3CoderParamValueKindOf;
 }): Qwen3CoderToolParserParamTagParseResult {
   const { text, lowerText, startIndex, openEnd, tagNameLower, paramName } =
     options;
@@ -178,7 +192,9 @@ function parseQwen3CoderToolParserSchemaParamTag(options: {
       start: startIndex,
       end: close.end,
       name: paramName,
-      value: rawValue ? normalizeParamValue(rawValue) : "",
+      value: rawValue
+        ? normalizeParamValue(rawValue, options.valueKindOf(paramName))
+        : "",
     };
   }
 
@@ -191,6 +207,7 @@ function parseQwen3CoderToolParserSchemaParamTag(options: {
     allowEndOfString: options.allowEndOfString,
     callEndTagNameLower: options.callEndTagNameLower,
     schemaParamNames: options.schemaParamNames,
+    valueKindOf: options.valueKindOf,
   });
 }
 
@@ -271,6 +288,7 @@ function parseQwen3CoderNamelessParamTag(options: {
   allowEndOfString: boolean;
   callEndTagNameLower?: string | null;
   schemaParamNames?: Map<string, string> | null;
+  valueKindOf: Qwen3CoderParamValueKindOf;
 }): Qwen3CoderToolParserParamTagParseResult | null {
   const { text, lowerText, startIndex, openEnd, tagNameLower } = options;
 
@@ -310,7 +328,11 @@ function parseQwen3CoderNamelessParamTag(options: {
           : {
               name: paramName,
               value: rawProgressValue
-                ? normalizeParamValue(rawProgressValue)
+                ? normalizeParamValue(
+                    rawProgressValue,
+                    options.valueKindOf(paramName),
+                    true
+                  )
                 : "",
             }),
       };
@@ -327,7 +349,9 @@ function parseQwen3CoderNamelessParamTag(options: {
       start: startIndex,
       end: text.length,
       name: paramName,
-      value: rawValue ? normalizeParamValue(rawValue) : "",
+      value: rawValue
+        ? normalizeParamValue(rawValue, options.valueKindOf(paramName))
+        : "",
       truncated: true,
     };
   }
@@ -343,20 +367,27 @@ function parseQwen3CoderNamelessParamTag(options: {
     start: startIndex,
     end: boundaryIndex,
     name: paramName,
-    value: rawValue ? normalizeParamValue(rawValue) : "",
+    value: rawValue
+      ? normalizeParamValue(rawValue, options.valueKindOf(paramName))
+      : "",
   };
+}
+
+export interface Qwen3CoderParamTagOptions {
+  allowEndOfString?: boolean;
+  callEndTagNameLower?: string | null;
+  schemaParamNames?: Map<string, string> | null;
+  /** How each parameter's value is decoded; untyped when absent. */
+  valueKindOf?: Qwen3CoderParamValueKindOf;
 }
 
 export function parseQwen3CoderToolParserParamTagAt(
   text: string,
   lowerText: string,
   startIndex: number,
-  options?: {
-    allowEndOfString?: boolean;
-    callEndTagNameLower?: string | null;
-    schemaParamNames?: Map<string, string> | null;
-  }
+  options?: Qwen3CoderParamTagOptions
 ): Qwen3CoderToolParserParamTagParseResult | null {
+  const valueKindOf = options?.valueKindOf ?? untypedParamValueKind;
   const tagNameParse = parseQwen3CoderToolParserParamTagNameLower(
     lowerText,
     startIndex,
@@ -395,6 +426,7 @@ export function parseQwen3CoderToolParserParamTagAt(
       allowEndOfString: options?.allowEndOfString === true,
       callEndTagNameLower: options?.callEndTagNameLower,
       schemaParamNames: options?.schemaParamNames,
+      valueKindOf,
     });
   }
   const paramNameRaw = parseQwen3CoderToolParserParamName(
@@ -420,6 +452,7 @@ export function parseQwen3CoderToolParserParamTagAt(
       allowEndOfString: options?.allowEndOfString === true,
       callEndTagNameLower: options?.callEndTagNameLower,
       schemaParamNames: options?.schemaParamNames,
+      valueKindOf,
     });
   }
 
@@ -445,6 +478,7 @@ export function parseQwen3CoderToolParserParamTagAt(
       allowEndOfString: options?.allowEndOfString === true,
       callEndTagNameLower: options?.callEndTagNameLower,
       schemaParamNames: options?.schemaParamNames,
+      valueKindOf,
     });
   }
 
@@ -454,6 +488,8 @@ export function parseQwen3CoderToolParserParamTagAt(
     start: startIndex,
     end: close.end,
     name: paramName,
-    value: rawValue ? normalizeParamValue(rawValue) : "",
+    value: rawValue
+      ? normalizeParamValue(rawValue, valueKindOf(paramName))
+      : "",
   };
 }

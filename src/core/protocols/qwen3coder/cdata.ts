@@ -1,10 +1,13 @@
 /**
  * CDATA handling for Qwen3Coder-family parameter values.
  *
- * Values are raw text: no XML entity decoding. A `<![CDATA[…]]>` section in
- * a value is unwrapped to its literal content, so a value that contains call
- * markup (`</parameter>`, `</function>`, `</tool_call>`, …) can be carried
- * inside one (see renderQwen3CoderParamValueText for the writing side).
+ * Values are raw text, decoded only when the model XML-escaped all of a
+ * string value (see value-decoding.ts). A `<![CDATA[…]]>` section in a value
+ * is unwrapped to its literal content, never decoded (a value holding one
+ * holds a `<`, so it is not fully escaped), so a value that contains call
+ * markup (`</parameter>`, `</function>`, `</tool_call>`, …) or entity text
+ * can be carried inside one (see renderQwen3CoderParamValueText for the
+ * writing side).
  *
  * Structural scans (call blocks, close tags, call openers, parameter
  * boundaries) run on a same-length mask of the text in which every CDATA

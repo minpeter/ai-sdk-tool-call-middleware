@@ -235,8 +235,8 @@ describe("qwen3CoderProtocol nameless parameter salvage", () => {
   it.each([
     // Values are raw: a CDATA section carries a literal closing tag.
     ["<![CDATA[literal </parameter>]]>", "literal </parameter>"],
-    // Entities are not decoded, so the escaped form stays as written.
-    ["literal &lt;/parameter&gt;", "literal &lt;/parameter&gt;"],
+    // A fully escaped value is decoded, so it carries one too.
+    ["literal &lt;/parameter&gt;", "literal </parameter>"],
   ])(
     "preserves a closing-tag literal (%s) while removing only the structural trailing close",
     (written, expected) => {

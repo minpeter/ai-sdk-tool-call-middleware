@@ -165,6 +165,22 @@ describe.each(protocols)("%s formatToolCall round trip", (_name, protocol) => {
     });
   });
 
+  it("writes a value the parser would decode in CDATA, so it reads back as written", async () => {
+    const input = { text: "Tom &amp; Jerry", maybe_text: "a < b && c" };
+    const text = protocol.formatToolCall({
+      type: "tool-call",
+      toolCallId: "call-1",
+      toolName: "probe",
+      input: JSON.stringify(input),
+    });
+    expect(text).toContain(
+      "<parameter=text>\n<![CDATA[Tom &amp; Jerry]]>\n</parameter>"
+    );
+    // A value with a bare `<` or `&` is read raw, so it stays as written.
+    expect(text).toContain("<parameter=maybe_text>\na < b && c\n</parameter>");
+    await expectRoundTrip(protocol, input);
+  });
+
   it("writes the unquoted native layout, with values raw", () => {
     const text = protocol.formatToolCall({
       type: "tool-call",
