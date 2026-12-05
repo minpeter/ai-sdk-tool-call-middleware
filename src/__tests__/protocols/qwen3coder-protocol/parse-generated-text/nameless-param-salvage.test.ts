@@ -77,7 +77,8 @@ const expectedAlarmInput = {
   volume: 0.8,
   // Nullable strings intentionally preserve the model's literal "null";
   // converting that spelling to null would be a separate coercion policy.
-  label: "null",
+  // A literal `null` for a nullable field is null, not the string "null".
+  label: null,
 };
 
 function findToolCall(parts: LanguageModelV4StreamPart[]) {

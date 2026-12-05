@@ -261,7 +261,8 @@ async function runSearch(
     abortSignal: AbortSignal.timeout(RUN_TIMEOUT_MS),
     messages: [
       ...first,
-      ...r1.response.messages,
+      // responseMessages is every step's messages; response.messages is only the last step.
+      ...r1.responseMessages,
       { role: "user", content: "And what about Busan?" },
     ],
   });
