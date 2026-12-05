@@ -158,6 +158,16 @@ describe("yamlXmlProtocol formatToolCall round trip", () => {
     expect(generateInputs(text)).toEqual([{ v: "a </probe> b <probe> c" }]);
   });
 
+  it("keeps a `__proto__` key instead of dropping it", () => {
+    // `JSON.parse` makes `__proto__` an own key. The parser still refuses
+    // such a call, but the history must show what the model sent.
+    const text = format(JSON.parse('{"__proto__":{"x":1},"a":1}'));
+    expect(text).toBe("<probe>\n__proto__:\n  x: 1\na: 1\n</probe>");
+    expect(format('{"v":{"__proto__":"p"}}')).toBe(
+      "<probe>\nv:\n  __proto__: p\n</probe>"
+    );
+  });
+
   it("formats null and non-object inputs as an empty call", () => {
     for (const value of [null, undefined, "not json", "[1,2]", "3"]) {
       expect(generateInputs(format(value))).toEqual([{}]);

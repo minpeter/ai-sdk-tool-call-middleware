@@ -64,7 +64,14 @@ function collectRiskyStrings(
     if (isPlainRecord(value)) {
       const out: Record<string, unknown> = {};
       for (const [key, item] of Object.entries(value)) {
-        out[swap(key)] = visit(item);
+        // Defined, not assigned: assigning `__proto__` would set the
+        // prototype and drop the key.
+        Object.defineProperty(out, swap(key), {
+          configurable: true,
+          enumerable: true,
+          value: visit(item),
+          writable: true,
+        });
       }
       return out;
     }
