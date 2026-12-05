@@ -11,7 +11,7 @@ import type {
 } from "../protocol-interface";
 import { findNextToolCallSpan } from "./call-boundary";
 import { processToolCallJson } from "./call-parsing";
-import { containsTagOutsideJsonStrings } from "./json-nesting-guard";
+import { containsTagOutsideRjsonStrings } from "./json-nesting-guard";
 import {
   recoverCompleteCallArrayBeforePartialEnd,
   recoverCompleteKnownCallBeforeNestedStart,
@@ -161,7 +161,7 @@ function recoverUnclosedToolCalls(options: {
   tools: LanguageModelV4FunctionTool[];
 }): { input: string; toolName: string }[] | null {
   const json = stripPartialToolCallEnd(options.body, options.toolCallEnd);
-  if (!containsTagOutsideJsonStrings(json, options.toolCallStart)) {
+  if (!containsTagOutsideRjsonStrings(json, options.toolCallStart)) {
     const resolved = options.resolveToolCall(json, options.tools);
     if (resolved.ok) {
       return [{ input: resolved.input, toolName: resolved.toolName }];

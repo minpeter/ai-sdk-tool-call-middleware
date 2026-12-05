@@ -25,7 +25,7 @@ import {
   resolveToolCall,
 } from "./call-parsing";
 import {
-  containsTagOutsideJsonStrings,
+  containsTagOutsideRjsonStrings,
   exceedsToolCallJsonNestingDepth,
 } from "./json-nesting-guard";
 import {
@@ -443,7 +443,7 @@ function emitIncompleteToolCall(
         throw resolved.error;
       }
       if (
-        containsTagOutsideJsonStrings(state.currentToolCallJson, toolCallStart)
+        containsTagOutsideRjsonStrings(state.currentToolCallJson, toolCallStart)
       ) {
         throw new Error("Tool call body contains nested call separators");
       }

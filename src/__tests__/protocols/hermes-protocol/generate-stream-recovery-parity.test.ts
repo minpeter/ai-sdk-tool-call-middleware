@@ -5,6 +5,7 @@ import type {
 } from "@ai-sdk/provider";
 import { convertReadableStreamToArray } from "@ai-sdk/provider-utils/test";
 import { describe, expect, it, vi } from "vitest";
+import { containsTagOutsideRjsonStrings } from "../../../core/protocols/hermes/json-nesting-guard";
 import { hermesProtocol } from "../../../core/protocols/hermes/protocol";
 import { originalToolsSchema } from "../../../core/utils/transport/provider-options";
 import { wrapGenerate } from "../../../generate-handler";
@@ -193,6 +194,29 @@ describe("hermes: generate and stream recover the same calls", () => {
     );
   });
 
+  it("resolves an unclosed final call with a literal <tool_call> in an RJSON single-quoted value or comment", async () => {
+    // Over the 10,000-character salvage cap, so only the resolver recovers
+    // them. RJSON reads `'…'` strings and comments, which the separator
+    // check must skip like `"…"` strings.
+    const long = "x".repeat(10_500);
+    const query = `see <tool_call> ${long}`;
+    await expectParity(
+      `<tool_call>\n{"name": "tool_search", "arguments": {"query": '${query}'}}`,
+      [{ toolName: "tool_search", input: { query } }],
+      { generateText: "" }
+    );
+    for (const comment of [
+      `// <tool_call> ${long}\n`,
+      `/* <tool_call> ${long} */`,
+    ]) {
+      await expectParity(
+        `<tool_call>\n{"name": "tool_search", ${comment} "arguments": {"query": "q"}}`,
+        [{ toolName: "tool_search", input: { query: "q" } }],
+        { generateText: "" }
+      );
+    }
+  });
+
   it("recovers a run of calls whose final </tool_call> was cut off", async () => {
     await expectParity(
       '<tool_call>\n{"name": "tool_search", "arguments": {"query": "one"}}\n<tool_call>\n{"name": "tool_search", "arguments": {"query": "two"}}\n</tool_',
@@ -235,5 +259,41 @@ describe("hermes parseGeneratedText: unclosed final call", () => {
         .map((part) => (part as { text: string }).text)
         .join("")
     ).not.toContain("<tool_call>");
+  });
+});
+
+describe("hermes containsTagOutsideRjsonStrings", () => {
+  const tag = "<tool_call>";
+  const call = (args: string) =>
+    `{"name": "tool_search", "arguments": ${args}}`;
+
+  it("skips the tag inside RJSON strings and comments of the value", () => {
+    for (const body of [
+      call('{"query": "a <tool_call> b"}'),
+      call("{'query': 'a <tool_call> b'}"),
+      call("{\"query\": ['x', 'a <tool_call> b']}"),
+      call('{"query": "q" // a <tool_call> b\n}'),
+      call('{"query": "q" /* a <tool_call> b */}'),
+      // A value cut inside a `"…"` string: the rest is argument text.
+      call('{"query": "a <tool_call> b'),
+    ]) {
+      expect(containsTagOutsideRjsonStrings(body, tag)).toBe(false);
+    }
+  });
+
+  it("finds the tag between calls, even after an apostrophe in prose", () => {
+    // The quote repair reads the last body as one call whose value swallows
+    // the second, so an apostrophe outside the value must not hide the tag.
+    for (const body of [
+      `${call('{"query": "a"}')}<tool_call>${call('{"query": "b"}')}`,
+      `${call('{"query": "a"}')}\nI'll search again\n<tool_call>\n${call('{"query": "b"}')}`,
+      // An apostrophe inside a word is not an RJSON string.
+      `${call('{"query": don\'t}')} <tool_call>${call('{"query": "b"}')}`,
+      // Comments end only where the RJSON lexer ends them.
+      `${call('{"query": "q" // no line break <tool_call>')}`,
+      `${call('{"query": "q" /* never closed <tool_call>')}`,
+    ]) {
+      expect(containsTagOutsideRjsonStrings(body, tag)).toBe(true);
+    }
   });
 });
