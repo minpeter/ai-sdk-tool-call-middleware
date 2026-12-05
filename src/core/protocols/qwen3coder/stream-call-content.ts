@@ -10,9 +10,17 @@ export interface QwenStreamCallState {
   hasEmittedStart: boolean;
   partialParam: { name: string; value: string } | null;
   pendingToolInputParts: LanguageModelV4StreamPart[];
+  /**
+   * Where the call sits, for the boundaries generate splits it at: a
+   * top-level call also ends at a `<tool_call>` opener, and a call inside a
+   * `<tool_call>` also ends at the container's `</tool_call>`.
+   */
+  placement?: "top-level" | "in-container";
   raw: string;
   toolCallId: string;
   toolName: string | null;
+  /** Set at finish when the output ends inside one of the call's parameters. */
+  truncated?: boolean;
 }
 
 type QwenParamTagParseResult =
@@ -22,6 +30,7 @@ type QwenParamTagParseResult =
       end: number;
       name: string;
       value: string;
+      truncated?: true;
     }
   | {
       kind: "partial";
@@ -29,6 +38,7 @@ type QwenParamTagParseResult =
       openEnd: number | null;
       name?: string;
       value?: string;
+      truncated?: true;
     }
   | {
       kind: "skip";
@@ -68,6 +78,7 @@ function consumeToolNameTag(options: {
 
 function consumeSingleParamTag(options: {
   allowEndOfString: boolean;
+  atEnd: boolean;
   callState: QwenStreamCallState;
   lastKept: number;
   lower: string;
@@ -88,7 +99,6 @@ function consumeSingleParamTag(options: {
     value: string
   ) => void;
 }): {
-  keepSlice?: string;
   nextIndex: number;
   nextLastKept: number;
   shouldStop: boolean;
@@ -99,7 +109,12 @@ function consumeSingleParamTag(options: {
     options.lt,
     {
       allowEndOfString: options.allowEndOfString,
-      callEndTagNameLower: options.callState.endTagName,
+      // A `<tool_call>` holding parameters directly ends values at
+      // `</function>` and `</tool_call>`, like generate's parse of it.
+      callEndTagNameLower:
+        options.callState.endTagName === "tool_call"
+          ? null
+          : options.callState.endTagName,
     }
   );
 
@@ -109,6 +124,11 @@ function consumeSingleParamTag(options: {
       nextLastKept: options.lastKept,
       shouldStop: false,
     };
+  }
+  // Only the finish-time parse ends where the output ends; content before a
+  // close tag or the next call is bounded by that markup instead.
+  if (options.atEnd && parsed.kind !== "skip" && parsed.truncated) {
+    options.callState.truncated = true;
   }
 
   if (parsed.kind === "partial") {
@@ -128,7 +148,6 @@ function consumeSingleParamTag(options: {
   if (parsed.kind === "skip") {
     options.callState.partialParam = null;
     return {
-      keepSlice: options.work.slice(options.lastKept, parsed.start),
       nextIndex: parsed.end,
       nextLastKept: parsed.end,
       shouldStop: false,
@@ -138,7 +157,6 @@ function consumeSingleParamTag(options: {
   options.callState.partialParam = null;
   options.mergeParamValue(options.callState.args, parsed.name, parsed.value);
   return {
-    keepSlice: options.work.slice(options.lastKept, parsed.start),
     nextIndex: parsed.end,
     nextLastKept: parsed.end,
     shouldStop: false,
@@ -149,6 +167,7 @@ function consumeParamTags(options: {
   callState: QwenStreamCallState;
   work: string;
   allowEndOfString: boolean;
+  atEnd: boolean;
   parseParamTagAt: (
     text: string,
     lowerText: string,
@@ -170,7 +189,6 @@ function consumeParamTags(options: {
   const lower = cdataMaskedLower(options.work, options.allowEndOfString);
   let index = 0;
   let lastKept = 0;
-  let pieces: string[] | null = null;
 
   while (true) {
     const lt = lower.indexOf("<", index);
@@ -180,6 +198,7 @@ function consumeParamTags(options: {
 
     const step = consumeSingleParamTag({
       allowEndOfString: options.allowEndOfString,
+      atEnd: options.atEnd,
       callState: options.callState,
       lower,
       lt,
@@ -189,11 +208,6 @@ function consumeParamTags(options: {
       mergeParamValue: options.mergeParamValue,
     });
 
-    if (step.keepSlice !== undefined) {
-      pieces ??= [];
-      pieces.push(step.keepSlice);
-    }
-
     index = step.nextIndex;
     lastKept = step.nextLastKept;
     if (step.shouldStop) {
@@ -202,17 +216,17 @@ function consumeParamTags(options: {
   }
 
   options.maybeEmitToolInputStart();
-  if (!pieces) {
-    return options.work;
-  }
-  pieces.push(options.work.slice(lastKept));
-  return pieces.join("");
+  // Text before a consumed parameter is inside the call (generate's call
+  // block swallows it too), so only the tail after the last one is kept.
+  return lastKept > 0 ? options.work.slice(lastKept) : options.work;
 }
 
 export function parseCallContent(options: {
   callState: QwenStreamCallState;
   content: string;
   allowEndOfString: boolean;
+  /** The content ends where the model output ends (finish). */
+  atEnd?: boolean;
   nameTagRe: RegExp;
   normalizeXmlTextValue: (value: string) => string;
   parseParamTagAt: (
@@ -245,6 +259,7 @@ export function parseCallContent(options: {
     callState: options.callState,
     work,
     allowEndOfString: options.allowEndOfString,
+    atEnd: options.atEnd === true,
     parseParamTagAt: options.parseParamTagAt,
     mergeParamValue: options.mergeParamValue,
     maybeEmitToolInputStart: options.maybeEmitToolInputStart,

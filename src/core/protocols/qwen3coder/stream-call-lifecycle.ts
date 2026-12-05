@@ -273,16 +273,52 @@ export function createQwenStreamCallLifecycle({
     return true;
   };
 
+  /**
+   * Drops a call the output ends inside of (cut inside a parameter) instead
+   * of running it with a partial value. Generate drops it too.
+   */
+  const failTruncatedStreamingCall = (
+    controller: StreamController,
+    callState: StreamingCallState,
+    rawToolCallText: string
+  ): void => {
+    const shouldEmitRaw = shouldEmitRawToolCallTextOnError(options);
+    emitFailedBufferedToolInputLifecycle({
+      bufferedParts: callState.pendingToolInputParts,
+      controller,
+      id: callState.toolCallId,
+      emitRawToolCallTextOnError: shouldEmitRaw,
+      endInputOnError: callState.hasEmittedStart,
+      rawToolCallText,
+      emitRawText: (rawText) => {
+        flushText(controller, rawText);
+      },
+    });
+    options?.onError?.(
+      shouldEmitRaw
+        ? "Dropped a streaming qwen3CoderProtocol tool call cut off inside a parameter at finish; emitting original text."
+        : "Dropped a streaming qwen3CoderProtocol tool call cut off inside a parameter at finish.",
+      {
+        toolCallId: callState.toolCallId,
+        toolCall: safeToolCallMetadataText(rawToolCallText),
+        ...(callState.toolName ? { toolName: callState.toolName } : {}),
+        dropReason: "unfinished-tool-call",
+      }
+    );
+  };
+
   const parseStreamingCallContent = (
     controller: StreamController,
     callState: StreamingCallState,
     content: string,
-    allowEndOfString: boolean
+    allowEndOfString: boolean,
+    atEnd = false
   ): string =>
     parseCallContent({
       callState,
       content,
       allowEndOfString,
+      atEnd,
       nameTagRe: QWEN3CODER_TOOL_PARSER_STREAM_NAME_TAG_RE,
       normalizeXmlTextValue,
       parseParamTagAt: (text, lowerText, startIndex, parseOptions) =>
@@ -300,6 +336,7 @@ export function createQwenStreamCallLifecycle({
     });
 
   return {
+    failTruncatedStreamingCall,
     finalizeCall,
     maybeEmitToolInputStart,
     parseStreamingCallContent,

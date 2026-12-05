@@ -1,0 +1,150 @@
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import { describe, expect, it, vi } from "vitest";
+import { kExaone2Protocol } from "../../../../core/protocols/k-exaone/k-exaone-2-protocol";
+import { qwen3CoderProtocol } from "../../../../core/protocols/qwen3coder/protocol";
+import {
+  generateOutput,
+  PARITY_CHUNK_SIZES,
+  streamOutput,
+} from "../parity.shared";
+
+const tools: LanguageModelV4FunctionTool[] = [
+  {
+    type: "function",
+    name: "write_file",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, content: { type: "string" } },
+      required: ["path"],
+    },
+  },
+];
+
+const protocols = [
+  ["qwen3coder", qwen3CoderProtocol()],
+  ["k-exaone-2", kExaone2Protocol()],
+] as const;
+
+const OPEN =
+  "<tool_call>\n<function=write_file>\n<parameter=path>\n/tmp/a.txt\n</parameter>\n";
+const PATH_ONLY = [{ toolName: "write_file", input: { path: "/tmp/a.txt" } }];
+
+// The output ends inside a parameter (EOS or a stop sequence mid-value):
+// no tool call in either mode, rather than running a partial value.
+const CUT_INSIDE_A_PARAMETER: [string, string][] = [
+  ["a wrapped value", `${OPEN}<parameter=content>\nline 1\nline 2\nli`],
+  [
+    "a bare <function=…> value",
+    "<function=write_file>\n<parameter=path>\n/tmp/a\n</parameter>\n<parameter=content>\nli",
+  ],
+  ["a partial close tag", `${OPEN}<parameter=content>\nx\n</param`],
+  ["a parameter open tag", `${OPEN}<parameter=cont`],
+  ["a bare parameter tag name", `${OPEN}<parameter`],
+  [
+    "a nameless parameter value",
+    "<tool_call>\n<function=write_file>\n<parameter>path</parameter>\n/tmp/x",
+  ],
+  [
+    "a value inside a <tool_call name=…> wrapper",
+    '<tool_call name="write_file">\n<parameter=path>\n/tmp/x',
+  ],
+  ["an unterminated CDATA value", `${OPEN}<parameter=content><![CDATA[a </`],
+];
+
+// Every parameter is closed and only the call's close tags are missing:
+// the call is complete, so both modes emit it.
+const ONLY_CLOSE_TAGS_MISSING: [string, string, unknown[]][] = [
+  ["</function> and </tool_call> missing", OPEN, PATH_ONLY],
+  ["a partial </function>", `${OPEN}</func`, PATH_ONLY],
+  ["a lone '<'", `${OPEN}<`, PATH_ONLY],
+  ["</tool_call> missing", `${OPEN}</function>\n`, PATH_ONLY],
+  [
+    "a bare call's </function> missing",
+    "<function=write_file>\n<parameter=path>\n/tmp/a\n</parameter>\n",
+    [{ toolName: "write_file", input: { path: "/tmp/a" } }],
+  ],
+  [
+    "a value bounded by the next parameter",
+    `${OPEN}<parameter=content>\nabc\n<parameter=path>\n/b\n</parameter>\n`,
+    [
+      {
+        toolName: "write_file",
+        input: { path: ["/tmp/a.txt", "/b"], content: "abc" },
+      },
+    ],
+  ],
+];
+
+describe.each(protocols)(
+  "%s output cut off inside a call",
+  (_name, protocol) => {
+    it.each(CUT_INSIDE_A_PARAMETER)(
+      "drops a call cut inside %s",
+      async (_label, text) => {
+        const onGenerateError = vi.fn();
+        const generated = generateOutput(protocol, text, tools, {
+          onError: onGenerateError,
+        });
+        expect(generated.calls).toEqual([]);
+        // Generate keeps the dropped markup as text, like any call it cannot use.
+        expect(generated.text).toBe(text);
+        expect(JSON.stringify(onGenerateError.mock.calls)).toContain(
+          "unfinished-tool-call"
+        );
+
+        for (const size of PARITY_CHUNK_SIZES) {
+          const onStreamError = vi.fn();
+          const streamed = await streamOutput(protocol, text, tools, size, {
+            onError: onStreamError,
+          });
+          expect(streamed.calls).toEqual([]);
+          // Stream suppresses malformed call markup by default.
+          expect(streamed.text).toBe("");
+          expect(JSON.stringify(onStreamError.mock.calls)).toContain(
+            "unfinished-tool-call"
+          );
+          // A started tool input is closed, never left dangling.
+          const starts = streamed.parts.filter(
+            (part) => part.type === "tool-input-start"
+          ).length;
+          const ends = streamed.parts.filter(
+            (part) => part.type === "tool-input-end"
+          ).length;
+          expect(ends).toBe(starts);
+        }
+      }
+    );
+
+    it("emits the raw text of a cut-off call in stream when asked to", async () => {
+      const text = `${OPEN}<parameter=content>\nline 1\nli`;
+      const streamed = await streamOutput(protocol, text, tools, 3, {
+        emitRawToolCallTextOnError: true,
+      });
+      expect(streamed.calls).toEqual([]);
+      expect(streamed.text).toBe(text);
+    });
+
+    it.each(ONLY_CLOSE_TAGS_MISSING)(
+      "emits a call with %s",
+      async (_label, text, expected) => {
+        expect(generateOutput(protocol, text, tools).calls).toEqual(expected);
+        for (const size of PARITY_CHUNK_SIZES) {
+          expect(
+            (await streamOutput(protocol, text, tools, size)).calls
+          ).toEqual(expected);
+        }
+      }
+    );
+
+    it("keeps the complete calls before the one that was cut off", async () => {
+      const text = `${OPEN}</function>\n<function=write_file>\n<parameter=path>\n/b`;
+      const generated = generateOutput(protocol, text, tools);
+      expect(generated.calls).toEqual(PATH_ONLY);
+      for (const size of PARITY_CHUNK_SIZES) {
+        expect((await streamOutput(protocol, text, tools, size)).calls).toEqual(
+          PATH_ONLY
+        );
+      }
+    });
+  }
+);

@@ -199,10 +199,17 @@ export function toSupportedCallEndTagName(
     : null;
 }
 
+/**
+ * Index of `<tagNameLower` followed by a tag-name boundary. A match at the
+ * very end of the text has no boundary character yet; it counts only with
+ * `allowEndOfString` (the text is final), since a stream chunk may still
+ * turn `<tool` into `<toolbar>`.
+ */
 function indexOfTagOpenWithBoundary(
   lowerText: string,
   fromIndex: number,
-  tagNameLower: string
+  tagNameLower: string,
+  allowEndOfString: boolean
 ): number {
   const needle = `<${tagNameLower}`;
   let from = fromIndex;
@@ -211,7 +218,11 @@ function indexOfTagOpenWithBoundary(
     if (index === -1) {
       return -1;
     }
-    if (isTagNameBoundaryChar(lowerText[index + needle.length])) {
+    const next = lowerText[index + needle.length];
+    if (
+      (next !== undefined || allowEndOfString) &&
+      isTagNameBoundaryChar(next)
+    ) {
       return index;
     }
     from = index + 1;
@@ -241,10 +252,25 @@ export function findUnclosedParamBoundaryIndex(
       );
 
   const indices = [
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "parameter"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "param"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "argument"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "arg"),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "parameter",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "param",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "argument",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(lowerText, valueStart, "arg", allowEndOfString),
     callCloseIndex,
     findClosingTagStartWithBoundary(
       lowerText,
@@ -252,10 +278,20 @@ export function findUnclosedParamBoundaryIndex(
       "tool_call",
       allowEndOfString
     ),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "function"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "call"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "tool"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "invoke"),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "function",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(lowerText, valueStart, "call", allowEndOfString),
+    indexOfTagOpenWithBoundary(lowerText, valueStart, "tool", allowEndOfString),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "invoke",
+      allowEndOfString
+    ),
   ].filter((index) => index !== -1);
 
   if (schemaParamNames) {
@@ -263,7 +299,8 @@ export function findUnclosedParamBoundaryIndex(
       const index = indexOfTagOpenWithBoundary(
         lowerText,
         valueStart,
-        nameLower
+        nameLower,
+        allowEndOfString
       );
       if (index !== -1) {
         indices.push(index);

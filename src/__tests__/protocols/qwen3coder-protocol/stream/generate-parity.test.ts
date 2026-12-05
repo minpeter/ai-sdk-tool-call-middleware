@@ -142,6 +142,63 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
     }
   });
 
+  it.each([
+    [
+      "a missing </function> between two calls in a <tool_call>",
+      "<tool_call>\n<function=read>\n<parameter=path>\na\n</parameter>\n<function=read>\n<parameter=path>\nb\n</parameter>\n</function>\n</tool_call>",
+      [
+        { toolName: "read", input: { path: "a" } },
+        { toolName: "read", input: { path: "b" } },
+      ],
+    ],
+    [
+      "a missing </function> between two bare calls",
+      "<function=read>\n<parameter=path>\na\n</parameter>\n<function=read>\n<parameter=path>\nb\n</parameter>\n</function>",
+      [
+        { toolName: "read", input: { path: "a" } },
+        { toolName: "read", input: { path: "b" } },
+      ],
+    ],
+    [
+      "a bare call followed by a <tool_call>",
+      "<function=read>\n<parameter=path>\na<tool_call>\n<function=read>\n<parameter=path>\nb\n</parameter>\n</function>\n</tool_call>",
+      [
+        { toolName: "read", input: { path: "a" } },
+        { toolName: "read", input: { path: "b" } },
+      ],
+    ],
+    [
+      "a call ended by its container's </tool_call>",
+      "<tool_call>\n<function=read>\n<parameter=path>\na\n</parameter>\n</tool_call>\n<parameter=path>stray</parameter>",
+      [{ toolName: "read", input: { path: "a" } }],
+    ],
+    [
+      "a bare call's value bounded by a final </tool_call>",
+      "<function=read>\n<parameter=path>\na</tool_call>\n",
+      [{ toolName: "read", input: { path: "a" } }],
+    ],
+    [
+      "a <tool_call name=…> value bounded by a stray </function>",
+      '<tool_call name="read">\n<parameter=path>\na</function>',
+      [{ toolName: "read", input: { path: "a" } }],
+    ],
+    [
+      "a value ending in a call-opener prefix",
+      "<tool_call>\n<function=read>\n<parameter=path>\na<toolbar>\n</parameter>\n</function>\n</tool_call>",
+      [{ toolName: "read", input: { path: "a<toolbar>" } }],
+    ],
+  ] as const)(
+    "returns the same calls for %s",
+    async (_label, text, expected) => {
+      expect(generateOutput(protocol, text, tools).calls).toEqual(expected);
+      for (const size of PARITY_CHUNK_SIZES) {
+        expect((await streamOutput(protocol, text, tools, size)).calls).toEqual(
+          expected
+        );
+      }
+    }
+  );
+
   it("keeps a stray </tool_call> in the middle of prose, like generate", async () => {
     const text = `${todoCall("A")}\nsee </tool_call> here\n${todoCall("B")}`;
     const generated = generateOutput(protocol, text, tools);

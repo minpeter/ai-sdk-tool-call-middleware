@@ -67,7 +67,7 @@ describe("qwen3CoderProtocol streaming onError metadata", () => {
   });
 
   it.each(prototypeSensitiveParameterNames)(
-    "drops wrapperless partial prototype-sensitive arg trailing text for %s",
+    "drops a wrapperless call cut inside a prototype-sensitive parameter tag for %s",
     async (parameterName) => {
       const onError = vi.fn();
       const protocol = qwen3CoderProtocol();
@@ -95,11 +95,9 @@ describe("qwen3CoderProtocol streaming onError metadata", () => {
         pipeWithTransformer(rs, transformer)
       );
 
-      expect(out.find((part) => part.type === "tool-call")).toMatchObject({
-        type: "tool-call",
-        toolName: "book_flight",
-        input: "{}",
-      });
+      // The output ends inside a <parameter=…> tag, so the call is cut off
+      // and dropped (not run as `{}`); its sensitive markup stays hidden.
+      expect(out.find((part) => part.type === "tool-call")).toBeUndefined();
       expect(
         out
           .filter((part) => part.type === "text-delta")
@@ -108,6 +106,7 @@ describe("qwen3CoderProtocol streaming onError metadata", () => {
       ).toBe("");
       expect(onError).toHaveBeenCalled();
       const metadataText = JSON.stringify(onError.mock.calls);
+      expect(metadataText).toContain("unfinished-tool-call");
       expect(metadataText).toContain("[redacted sensitive tool call]");
       expect(metadataText).not.toContain(parameterName);
       expect(metadataText).not.toContain("<parameter=");

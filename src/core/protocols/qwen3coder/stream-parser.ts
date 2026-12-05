@@ -70,11 +70,16 @@ export function createQwen3CoderStreamParser({
     ),
   });
 
-  const { finalizeCall, maybeEmitToolInputStart, parseStreamingCallContent } =
-    createQwenStreamCallLifecycle({ flushText, options, tools });
+  const {
+    failTruncatedStreamingCall,
+    finalizeCall,
+    maybeEmitToolInputStart,
+    parseStreamingCallContent,
+  } = createQwenStreamCallLifecycle({ flushText, options, tools });
 
   const { consumeCall, disableScanDeferral, finalizeCallAtFinish } =
     createQwenStreamCallConsumption({
+      failTruncatedCall: failTruncatedStreamingCall,
       finalizeCall,
       onFinalized: () => {
         if (state.toolCall) {
@@ -159,6 +164,7 @@ export function createQwen3CoderStreamParser({
       raw: openTag,
       args: Object.create(null) as Record<string, unknown>,
       buffer: "",
+      placement: "top-level",
     };
 
     maybeEmitToolInputStart(controller, newCall);
@@ -421,6 +427,7 @@ export function createQwen3CoderStreamParser({
           raw: openTag,
           args: Object.create(null) as Record<string, unknown>,
           buffer: "",
+          placement: "in-container",
         };
 
         if (toolNameAttr) {

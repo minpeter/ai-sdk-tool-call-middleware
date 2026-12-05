@@ -12,8 +12,14 @@ export const TOOL_CALL_BLOCK_RE =
 export const LEADING_CALL_CLOSE_TAG_RE =
   /^\s*<\s*\/\s*(?:tool_call|function|call|tool|invoke)\s*>/i;
 
+/**
+ * A closed call block. Its body may not contain another call opener: a model
+ * that omits `</function>` starts the next call there, so the unclosed call
+ * ends at that opener (parsed as an implicit block), as in the stream
+ * parser, instead of absorbing the next call's parameters.
+ */
 export const CALL_BLOCK_RE =
-  /<(call|function|tool|invoke)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  /<(call|function|tool|invoke)\b[^>]*>(?:(?!<\s*(?:call|function|tool|invoke)\b[^>]*>)[\s\S])*?<\/\1\s*>/gi;
 
 export const QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES = new Set([
   "parameter",

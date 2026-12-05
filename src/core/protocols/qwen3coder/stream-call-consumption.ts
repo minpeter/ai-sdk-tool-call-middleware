@@ -1,11 +1,20 @@
 import { escapeRegExp } from "../../../shared/regex";
 import { stripLeadingCallCloseTags } from "./call-parsing";
-import { QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE } from "./call-syntax";
+import {
+  QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE,
+  QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE,
+  TOOL_CALL_OPEN_RE,
+} from "./call-syntax";
 import { maskCdataSections } from "./cdata";
 
 import type { StreamController, StreamingCallState } from "./stream-types";
 
 interface CallConsumptionOptions {
+  failTruncatedCall: (
+    controller: StreamController,
+    callState: StreamingCallState,
+    rawToolCallText: string
+  ) => void;
   finalizeCall: (
     controller: StreamController,
     callState: StreamingCallState,
@@ -17,11 +26,13 @@ interface CallConsumptionOptions {
     controller: StreamController,
     callState: StreamingCallState,
     content: string,
-    allowEndOfString: boolean
+    allowEndOfString: boolean,
+    atEnd?: boolean
   ) => string;
 }
 
 export function createQwenStreamCallConsumption({
+  failTruncatedCall,
   finalizeCall,
   onFinalized,
   parseStreamingCallContent,
@@ -121,6 +132,12 @@ export function createQwenStreamCallConsumption({
     return created;
   };
 
+  /**
+   * Where the call ends without its own close tag, as generate splits it:
+   * at the next call opener; for a top-level call also at a `<tool_call>`
+   * opener, and for a call inside a container at the container's
+   * `</tool_call>` (left in the remainder for the container to close).
+   */
   const getNextCallStartInBuffer = (
     callState: StreamingCallState,
     maskedBuffer: string
@@ -128,9 +145,18 @@ export function createQwenStreamCallConsumption({
     if (callState.endTagName === "tool_call") {
       return -1;
     }
-    const match =
-      QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(maskedBuffer);
-    return match?.index ?? -1;
+    const indices = [
+      QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(maskedBuffer)?.index,
+      callState.placement === "top-level"
+        ? TOOL_CALL_OPEN_RE.exec(maskedBuffer)?.index
+        : undefined,
+      callState.placement === "in-container"
+        ? QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(
+            maskedBuffer
+          )?.index
+        : undefined,
+    ].filter((index): index is number => index !== undefined);
+    return indices.length > 0 ? Math.min(...indices) : -1;
   };
 
   const finalizeStreamingCall = (
@@ -230,23 +256,46 @@ export function createQwenStreamCallConsumption({
     return { done: true, remainder: afterClose };
   };
 
+  /**
+   * Finalizes a call the output ended inside of. A call cut off inside a
+   * parameter is dropped (`truncated`, already reported with `rawText`); a
+   * call whose parameters are all closed is emitted.
+   */
   const finalizeCallAtFinish = (
     controller: StreamController,
     callState: StreamingCallState,
-    fallbackToolName: string | null
-  ): { ok: boolean; trailingText: string } => {
+    fallbackToolName: string | null,
+    rawText: string = callState.raw
+  ): {
+    ok: boolean;
+    rawTrailingText: string;
+    trailingText: string;
+    truncated?: true;
+  } => {
     callState.buffer = parseStreamingCallContent(
       controller,
       callState,
       callState.buffer,
+      true,
       true
     );
-    const trailingText = stripLeadingCallCloseTags(callState.buffer);
+    if (callState.truncated) {
+      callState.buffer = "";
+      failTruncatedCall(controller, callState, rawText);
+      return {
+        ok: false,
+        rawTrailingText: "",
+        trailingText: "",
+        truncated: true,
+      };
+    }
+    const rawTrailingText = callState.buffer;
     callState.buffer = "";
     const ok = finalizeCall(controller, callState, fallbackToolName, null);
     return {
       ok,
-      trailingText,
+      rawTrailingText,
+      trailingText: stripLeadingCallCloseTags(rawTrailingText),
     };
   };
 

@@ -15,13 +15,21 @@ import {
   parseShorthandValue,
 } from "./param-tag-primitives";
 
-type Qwen3CoderToolParserParamTagParseResult =
+/**
+ * Parse result for one parameter tag. With `allowEndOfString`, `truncated`
+ * marks a parameter the text ends inside of: its value runs to the end with
+ * no close tag and no structural boundary, or its open tag never ends.
+ * Callers that know the text is the end of the model output drop such calls.
+ * `lowerText` must be a CDATA-masked lowercase copy of `text`.
+ */
+export type Qwen3CoderToolParserParamTagParseResult =
   | {
       kind: "match";
       start: number;
       end: number;
       name: string;
       value: string;
+      truncated?: true;
     }
   | {
       kind: "partial";
@@ -29,6 +37,7 @@ type Qwen3CoderToolParserParamTagParseResult =
       openEnd: number | null;
       name?: string;
       value?: string;
+      truncated?: true;
     }
   | {
       kind: "skip";
@@ -120,6 +129,7 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
       end: options.text.length,
       name: options.paramName,
       value: rawValue ? normalizeParamValue(rawValue) : "",
+      truncated: true,
     };
   }
 
@@ -289,6 +299,7 @@ function parseQwen3CoderNamelessParamTag(options: {
       end: text.length,
       name: paramName,
       value: rawValue ? normalizeParamValue(rawValue) : "",
+      truncated: true,
     };
   }
 
@@ -333,7 +344,12 @@ export function parseQwen3CoderToolParserParamTagAt(
 
   const openEnd = findTagEndIndex(text, startIndex);
   if (openEnd == null) {
-    return { kind: "partial", start: startIndex, openEnd: null };
+    return {
+      kind: "partial",
+      start: startIndex,
+      openEnd: null,
+      ...(options?.allowEndOfString === true ? { truncated: true } : {}),
+    };
   }
 
   const openTag = text.slice(startIndex, openEnd + 1);
