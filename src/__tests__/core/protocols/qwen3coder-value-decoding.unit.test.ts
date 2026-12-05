@@ -82,12 +82,31 @@ describe("decodeQwen3CoderParamValueText", () => {
 });
 
 describe("stableQwen3CoderParamValuePrefix", () => {
-  it("does not count a `<` that may still start the closing markup", () => {
-    expect(stableQwen3CoderParamValuePrefix("i &lt;= 10\n</para")).toBe("i ");
+  it("stops before any `<` that may still start the closing markup", () => {
+    expect(stableQwen3CoderParamValuePrefix("i &lt;= 10\n</parameter")).toBe(
+      "i "
+    );
     expect(stableQwen3CoderParamValuePrefix("i &lt;= 10 <b>")).toBe(
       "i &lt;= 10 <b>"
     );
-    expect(stableQwen3CoderParamValuePrefix("x </para")).toBe("x </para");
+    expect(stableQwen3CoderParamValuePrefix("x </parameter")).toBe("x ");
+    expect(stableQwen3CoderParamValuePrefix("x </para")).toBe("x ");
+  });
+
+  it("defers json and potentially structured untyped values until complete", () => {
+    expect(stableQwen3CoderParamValuePrefix('["&quot;"]', "json")).toBeNull();
+    expect(
+      stableQwen3CoderParamValuePrefix('{"q": "&quot;"}', "untyped")
+    ).toBeNull();
+    expect(
+      stableQwen3CoderParamValuePrefix('["&lt;", "&quot;"]', "untyped")
+    ).toBeNull();
+    expect(stableQwen3CoderParamValuePrefix("  ", "untyped")).toBeNull();
+    expect(stableQwen3CoderParamValuePrefix("true", "untyped")).toBeNull();
+    expect(stableQwen3CoderParamValuePrefix("42", "untyped")).toBeNull();
+    expect(
+      stableQwen3CoderParamValuePrefix("for (i = 0; i &lt; n; i++)", "untyped")
+    ).toBe("for (i = 0; i ");
   });
 
   it("never emits text the final value does not start with", () => {
@@ -104,7 +123,8 @@ describe("stableQwen3CoderParamValuePrefix", () => {
       const final = decodeIfFullyXmlEscaped(value);
       for (let end = 0; end <= value.length; end += 1) {
         const prefix = stableQwen3CoderParamValuePrefix(value.slice(0, end));
-        expect(final.startsWith(prefix)).toBe(true);
+        expect(prefix).not.toBeNull();
+        expect(final.startsWith(prefix ?? "")).toBe(true);
       }
     }
   });

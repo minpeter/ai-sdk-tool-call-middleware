@@ -148,15 +148,45 @@ export function decodeQwen3CoderParamValueText(
   return decodeIfFullyXmlEscaped(text);
 }
 
+const UNTYPED_BOOLEAN_PREFIX_RE =
+  /^(?:t(?:r(?:u(?:e\s*)?)?)?|f(?:a(?:l(?:s(?:e\s*)?)?)?)?)$/i;
+const UNTYPED_NUMERIC_PREFIX_RE = /^-?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d*)?)?\s*$/;
+
 /**
- * For a value still streaming in (`kind` not `json`), the prefix the final
- * value is sure to start with, whether it ends up decoded or raw. A `<` with
- * no `>` after it may still turn into the markup that ends the value
- * (`</parameter`, `<tool_call`), so it does not show the value is raw yet.
+ * Whether a partial `untyped` value may still coerce to a JSON array,
+ * object, boolean or number once complete (see `coerceStringWithoutSchema`),
+ * so streaming it as a JSON string now would not extend to the final input.
  */
-export function stableQwen3CoderParamValuePrefix(partial: string): string {
+function mayCoerceUntypedParamValue(partial: string): boolean {
+  const trimmedStart = partial.trimStart();
+  return (
+    trimmedStart.length === 0 ||
+    trimmedStart.startsWith("{") ||
+    trimmedStart.startsWith("[") ||
+    UNTYPED_BOOLEAN_PREFIX_RE.test(trimmedStart) ||
+    UNTYPED_NUMERIC_PREFIX_RE.test(trimmedStart)
+  );
+}
+
+/**
+ * For a value still streaming in, the prefix the final string value is sure
+ * to start with, or `null` when its final representation is not yet known to
+ * be a JSON string (`json`, or an `untyped` value that may coerce to a
+ * structured JSON value, boolean or number). A `<` with no `>` after it may
+ * still turn into the markup that ends the value (`</parameter`,
+ * `<tool_call`), so text from that `<` on is held back.
+ */
+export function stableQwen3CoderParamValuePrefix(
+  partial: string,
+  kind: Qwen3CoderParamValueKind = "string"
+): string | null {
+  if (
+    kind === "json" ||
+    (kind === "untyped" && mayCoerceUntypedParamValue(partial))
+  ) {
+    return null;
+  }
   const open = partial.indexOf("<", partial.lastIndexOf(">") + 1);
   const settled = open === -1 ? partial : partial.slice(0, open);
-  const prefix = stableFullyXmlEscapedPrefix(settled);
-  return prefix.length < settled.length ? prefix : partial;
+  return stableFullyXmlEscapedPrefix(settled);
 }

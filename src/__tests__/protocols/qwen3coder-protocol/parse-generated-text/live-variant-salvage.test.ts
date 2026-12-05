@@ -248,7 +248,7 @@ describe("qwen3CoderProtocol live-variant salvage", () => {
 });
 
 describe("qwen3CoderProtocol value-element wrapper salvage", () => {
-  it("unwraps a literal <value> element around a parameter value", () => {
+  it("unwraps a literal <value> element around parameters in generate and stream", async () => {
     const tools: LanguageModelV4FunctionTool[] = [
       {
         type: "function" as const,
@@ -256,20 +256,51 @@ describe("qwen3CoderProtocol value-element wrapper salvage", () => {
         description: "Set an alarm.",
         inputSchema: {
           type: "object",
-          properties: { volume: { type: "number" } },
+          properties: {
+            label: { type: "string" },
+            volume: { type: "number" },
+          },
           required: ["volume"],
         },
       },
     ];
     const p = qwen3CoderProtocol();
-    const out = p.parseGeneratedText({
-      text: "<tool_call>\n<function=set_alarm>\n<parameter=volume>\n<value>0.8</value>\n</parameter>\n</function>\n</tool_call>",
-      tools,
-    });
+    const text =
+      "<tool_call>\n<function=set_alarm>\n<parameter=label>\n<value>wake &amp; shine</value>\n</parameter>\n<parameter=volume>\n<value>0.8</value>\n</parameter>\n</function>\n</tool_call>";
+    const out = p.parseGeneratedText({ text, tools });
     const call = out.find((part) => part.type === "tool-call");
     if (call?.type !== "tool-call") {
       throw new Error("Expected tool-call part");
     }
-    expect(JSON.parse(call.input)).toEqual({ volume: 0.8 });
+    expect(JSON.parse(call.input)).toEqual({
+      label: "wake & shine",
+      volume: 0.8,
+    });
+
+    for (const chunkSize of [1, 4, 16, 128]) {
+      const streamed = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          p.createStreamParser({ tools })
+        )
+      );
+      const streamedCall = streamed.find((part) => part.type === "tool-call");
+      if (streamedCall?.type !== "tool-call") {
+        throw new Error("Expected streamed tool-call part");
+      }
+      const joinedDeltas = streamed
+        .filter(
+          (part) =>
+            part.type === "tool-input-delta" &&
+            part.id === streamedCall.toolCallId
+        )
+        .map((part) => (part as { delta: string }).delta)
+        .join("");
+      expect(joinedDeltas).toBe(streamedCall.input);
+      expect(JSON.parse(streamedCall.input)).toEqual({
+        label: "wake & shine",
+        volume: 0.8,
+      });
+    }
   });
 });

@@ -132,12 +132,10 @@ function consumeSingleParamTag(options: {
   }
 
   if (parsed.kind === "partial") {
-    if (parsed.name !== undefined) {
-      options.callState.partialParam = {
-        name: parsed.name,
-        value: parsed.value ?? "",
-      };
-    }
+    options.callState.partialParam =
+      parsed.name !== undefined && parsed.value !== undefined
+        ? { name: parsed.name, value: parsed.value }
+        : null;
     return {
       nextIndex: options.lt + 1,
       nextLastKept: options.lastKept,

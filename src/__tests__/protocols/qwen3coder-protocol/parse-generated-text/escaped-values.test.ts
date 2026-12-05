@@ -2,7 +2,7 @@ import type {
   LanguageModelV4FunctionTool,
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { kExaone2Protocol } from "../../../../core/protocols/k-exaone/k-exaone-2-protocol";
 import { qwen3CoderProtocol } from "../../../../core/protocols/qwen3coder/protocol";
 import { generateOutput, streamOutput } from "../parity.shared";
@@ -87,10 +87,14 @@ async function expectBothModes(
   };
   expect(generateOutput(protocol, text, tools)).toEqual(want);
   for (const size of options.chunkSizes ?? CHUNK_SIZES) {
-    const streamed = await streamOutput(protocol, text, tools, size);
+    const onError = vi.fn();
+    const streamed = await streamOutput(protocol, text, tools, size, {
+      onError,
+    });
     expect({ calls: streamed.calls, text: streamed.text }).toEqual(want);
     if (options.deltasJoinToInput !== false) {
       // Progress never shows text the final value does not start with.
+      expect(onError).not.toHaveBeenCalled();
       expect(joinedDeltas(streamed.parts)).toBe(finalInput(streamed.parts));
     }
   }
@@ -155,17 +159,29 @@ describe.each(protocols)("%s fully escaped values", (_name, protocol) => {
         options: JSON.stringify(options),
       }),
       { code: DECODED_LOOP, edits, options },
-      { chunkSizes: [1, 5, 64], deltasJoinToInput: false }
+      { chunkSizes: [1, 5, 64] }
     );
   });
 
   it("keeps JSON-looking text raw for a parameter no schema covers", async () => {
-    // With no property schema, the coercion parses JSON-looking text.
+    // With no property schema, the coercion parses JSON-looking text and
+    // streaming defers structured progress until the shape is complete.
     await expectBothModes(
       protocol,
-      call({ code: ESCAPED_LOOP, extra: '{"q": "&quot;"}' }, "loose"),
-      { code: DECODED_LOOP, extra: { q: "&quot;" } },
-      { chunkSizes: [1, 5, 64], toolName: "loose", deltasJoinToInput: false }
+      call(
+        {
+          code: ESCAPED_LOOP,
+          extra: '{"q": "&quot;"}',
+          items: '["&lt;", "&quot;"]',
+        },
+        "loose"
+      ),
+      {
+        code: DECODED_LOOP,
+        extra: { q: "&quot;" },
+        items: ["&lt;", "&quot;"],
+      },
+      { chunkSizes: [1, 5, 64], toolName: "loose" }
     );
   });
 

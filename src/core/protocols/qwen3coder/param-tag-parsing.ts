@@ -11,6 +11,7 @@ import {
   findUnclosedParamBoundaryIndex,
   getAttributeValue,
   normalizeParamValue,
+  normalizePartialParamValue,
   normalizeXmlTextValue,
   parseShorthandValue,
 } from "./param-tag-primitives";
@@ -117,18 +118,19 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
   if (boundaryIndex == null) {
     if (!options.allowEndOfString) {
       const rawProgressValue = options.text.slice(valueStart);
+      const partialValue = rawProgressValue
+        ? normalizePartialParamValue(
+            rawProgressValue,
+            options.valueKindOf(options.paramName)
+          )
+        : null;
       return {
         kind: "partial",
         start: options.startIndex,
         openEnd: options.openEnd,
-        name: options.paramName,
-        value: rawProgressValue
-          ? normalizeParamValue(
-              rawProgressValue,
-              options.valueKindOf(options.paramName),
-              true
-            )
-          : "",
+        ...(partialValue === null
+          ? {}
+          : { name: options.paramName, value: partialValue }),
       };
     }
 
@@ -319,22 +321,21 @@ function parseQwen3CoderNamelessParamTag(options: {
         tagNameLower,
         schemaParamNames: options.schemaParamNames,
       });
+      const partialValue =
+        !isSchemaBackedNamelessParam(paramName, options.schemaParamNames) &&
+        rawProgressValue
+          ? normalizePartialParamValue(
+              rawProgressValue,
+              options.valueKindOf(paramName)
+            )
+          : null;
       return {
         kind: "partial",
         start: startIndex,
         openEnd,
-        ...(isSchemaBackedNamelessParam(paramName, options.schemaParamNames)
+        ...(partialValue === null
           ? {}
-          : {
-              name: paramName,
-              value: rawProgressValue
-                ? normalizeParamValue(
-                    rawProgressValue,
-                    options.valueKindOf(paramName),
-                    true
-                  )
-                : "",
-            }),
+          : { name: paramName, value: partialValue }),
       };
     }
 

@@ -319,9 +319,33 @@ export function findUnclosedParamBoundaryIndex(
   return Math.min(...indices);
 }
 
+const VALUE_WRAPPER_OPEN_PREFIX = "<value";
+const VALUE_WRAPPER_OPEN_RE = /^<value\s*(?:>|$)/i;
+
 /**
- * Normalizes a parameter value. Values are raw text, as the model wrote
- * them (the native Qwen3-Coder format writes values raw), with one
+ * Whether `value` may still turn out to be wrapped in `<value>…</value>` (or
+ * has no non-whitespace content yet to tell), so emitting its current text
+ * would not be a prefix of the unwrapped final value.
+ */
+function mayHaveValueElementWrapper(value: string): boolean {
+  const trimmedStart = value.trimStart();
+  if (trimmedStart.length === 0) {
+    return true;
+  }
+  if (trimmedStart.length < VALUE_WRAPPER_OPEN_PREFIX.length) {
+    return VALUE_WRAPPER_OPEN_PREFIX.startsWith(trimmedStart.toLowerCase());
+  }
+  return VALUE_WRAPPER_OPEN_RE.test(trimmedStart);
+}
+
+function stripLayoutNewlines(raw: string): string {
+  const afterOpen = raw.startsWith("\n") ? raw.slice(1) : raw;
+  return afterOpen.endsWith("\n") ? afterOpen.slice(0, -1) : afterOpen;
+}
+
+/**
+ * Normalizes a completed parameter value. Values are raw text, as the model
+ * wrote them (the native Qwen3-Coder format writes values raw), with one
  * exception: a string value the model XML-escaped as a whole (`i &lt;= 10`)
  * is decoded (see decodeQwen3CoderParamValueText; text parsed as JSON stays
  * raw). Otherwise CDATA sections are unwrapped to their literal content. A
@@ -334,32 +358,50 @@ export function findUnclosedParamBoundaryIndex(
  * first-line indent and a trailing newline survive. Schema coercion trims
  * non-string types. A `<value>…</value>` wrapper around the whole value
  * (seen live) is removed.
- *
- * With `partial` (a value still streaming in, for progress), the result is
- * only the part the final value is sure to start with.
  */
 export function normalizeParamValue(
   raw: string,
-  kind: Qwen3CoderParamValueKind,
-  partial = false
+  kind: Qwen3CoderParamValueKind
 ): string {
-  let value = raw.startsWith("\n") ? raw.slice(1) : raw;
-  if (value.endsWith("\n")) {
-    value = value.slice(0, -1);
-  }
+  const value = stripLayoutNewlines(raw);
   const valueWrapper = VALUE_ELEMENT_WRAPPER_RE.exec(value.trim());
   const text = valueWrapper ? (valueWrapper[1] ?? "").trim() : value;
   if (kind !== "json") {
-    // Either form holds no `<` when it differs from `text`, so there is no
-    // CDATA section in it to unwrap.
-    const decoded = partial
-      ? stableQwen3CoderParamValuePrefix(text)
-      : decodeQwen3CoderParamValueText(kind, text);
+    // Holds no `<` when it differs from `text`, so there is no CDATA section
+    // in it to unwrap.
+    const decoded = decodeQwen3CoderParamValueText(kind, text);
     if (decoded !== text) {
       return decoded;
     }
   }
   return unwrapCdataSections(text);
+}
+
+/**
+ * For a parameter value still streaming in, returns the prefix the final
+ * string value is sure to start with, or `null` when progress must wait
+ * (empty/whitespace so far, a potential `<value>…</value>` wrapper, or a
+ * parameter whose final JSON representation may not be a string).
+ */
+export function normalizePartialParamValue(
+  raw: string,
+  kind: Qwen3CoderParamValueKind
+): string | null {
+  const value = stripLayoutNewlines(raw);
+  if (mayHaveValueElementWrapper(value)) {
+    return null;
+  }
+  const prefix = stableQwen3CoderParamValuePrefix(value, kind);
+  if (prefix === null) {
+    return null;
+  }
+  const lastCdataOpen = prefix.lastIndexOf("<![CDATA[");
+  const settled =
+    lastCdataOpen !== -1 &&
+    prefix.indexOf("]]>", lastCdataOpen + "<![CDATA[".length) === -1
+      ? prefix.slice(0, lastCdataOpen)
+      : prefix;
+  return unwrapCdataSections(settled);
 }
 
 /**
