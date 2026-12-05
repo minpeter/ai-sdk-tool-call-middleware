@@ -47,7 +47,7 @@ function consumeClosingTag(
 function consumeOpenTag(
   text: string,
   lt: number
-): { name: string; selfClosing: boolean; nextPos: number } | null {
+): { name: string; selfClosing: boolean; nextPos: number } | "text" | null {
   let p = lt + 1;
   while (p < text.length && WHITESPACE_REGEX.test(text[p])) {
     p += 1;
@@ -58,6 +58,11 @@ function consumeOpenTag(
   const q = text.indexOf(">", p);
   if (q === -1) {
     return null;
+  }
+  const nextLt = text.indexOf("<", lt + 1);
+  if (nextLt !== -1 && nextLt < q) {
+    // `i <3 ? a : b` is text: a tag cannot hold another `<` before its `>`.
+    return "text";
   }
   let r = q - 1;
   while (r >= nameStart && WHITESPACE_REGEX.test(text[r])) {
@@ -91,6 +96,9 @@ export function nextTagToken(text: string, fromPos: number): XmlScannerToken {
   const open = consumeOpenTag(text, lt);
   if (open === null) {
     return { kind: "eof", nextPos: text.length };
+  }
+  if (open === "text") {
+    return { kind: "special", nextPos: lt + 1 };
   }
   return {
     kind: "open",

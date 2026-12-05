@@ -8,7 +8,7 @@ import { escapeRegExp } from "../../shared/regex";
 import {
   XML_NAME_CHAR_SOURCE,
   XML_NAME_SOURCE,
-  xmlNameCharsEndAt,
+  xmlNameEndAt,
 } from "../../shared/xml-name";
 import { parse } from "../core/parser";
 import type {
@@ -301,10 +301,28 @@ function skipWs(s: string, p: number, len: number): number {
   return idx;
 }
 
-/** The balancer reads whatever name follows `<` or `</`, without a start rule. */
+const INDEX_NAME_AT_RE = /\d+/y;
+
+/**
+ * The element name at `p` (right after `<` or `</`): an XML name, which
+ * cannot start with a digit or whitespace, or an all-digit index name
+ * (`<0>`). Empty when no name starts there, so code such as `i < n`, `<3` or
+ * `<|tag|>` stays text instead of opening an element.
+ */
 function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
-  const pos = xmlNameCharsEndAt(s, p);
-  return { name: s.slice(p, pos), pos };
+  const nameEnd = xmlNameEndAt(s, p);
+  if (nameEnd > p) {
+    return { name: s.slice(p, nameEnd), pos: nameEnd };
+  }
+  INDEX_NAME_AT_RE.lastIndex = p;
+  if (INDEX_NAME_AT_RE.test(s)) {
+    const indexEnd = INDEX_NAME_AT_RE.lastIndex;
+    const after = s[indexEnd];
+    if (after === ">" || (after === "/" && s[indexEnd + 1] === ">")) {
+      return { name: s.slice(p, indexEnd), pos: indexEnd };
+    }
+  }
+  return { name: "", pos: p };
 }
 
 function handleSpecialTagSegment(
@@ -328,11 +346,14 @@ function handleClosingTagSegment(
   stack: string[]
 ): number {
   const len = src.length;
-  let p = skipWs(src, lt + 2, len);
-  const { name, pos } = parseTagNameAt(src, p);
-  p = pos;
-  const gt = src.indexOf(">", p);
-  const closingText = gt === -1 ? src.slice(lt) : src.slice(lt, gt + 1);
+  const { name, pos } = parseTagNameAt(src, lt + 2);
+  const p = skipWs(src, pos, len);
+  if (!name || src[p] !== ">") {
+    // Not a closing tag (`</` in code): text, kept as written.
+    out.push("<");
+    return lt + 1;
+  }
+  const closingText = src.slice(lt, p + 1);
   const idx = stack.lastIndexOf(name);
   if (idx !== -1) {
     for (let k = stack.length - 1; k > idx; k -= 1) {
@@ -342,8 +363,10 @@ function handleClosingTagSegment(
     out.push(closingText);
     stack.pop();
   }
-  return gt === -1 ? len : gt + 1;
+  return p + 1;
 }
+
+const TAG_NAME_END_CHARS = new Set([">", "/"]);
 
 function handleOpeningTagSegment(
   src: string,
@@ -351,24 +374,29 @@ function handleOpeningTagSegment(
   out: string[],
   stack: string[]
 ): number {
-  const len = src.length;
-  let p = skipWs(src, lt + 1, len);
-  const nameStart = p;
-  const parsed = parseTagNameAt(src, p);
-  p = parsed.pos;
-  const name = src.slice(nameStart, p);
-  const q = src.indexOf(">", p);
-  if (q === -1) {
-    out.push(src.slice(lt));
-    return len;
+  const { name, pos } = parseTagNameAt(src, lt + 1);
+  const after = src[pos] ?? "";
+  const q = src.indexOf(">", pos);
+  const nextLt = src.indexOf("<", pos);
+  if (
+    !(
+      name &&
+      (TAG_NAME_END_CHARS.has(after) || WHITESPACE_REGEX.test(after))
+    ) ||
+    q === -1 ||
+    (nextLt !== -1 && nextLt < q)
+  ) {
+    // Not an element start (`a < b`, `<3`, `<|tag|>`, `Array<T` ...): text.
+    out.push("<");
+    return lt + 1;
   }
   let r = q - 1;
-  while (r >= nameStart && WHITESPACE_REGEX.test(src[r])) {
+  while (r > pos && WHITESPACE_REGEX.test(src[r])) {
     r -= 1;
   }
   const selfClosing = src[r] === "/";
   out.push(src.slice(lt, q + 1));
-  if (!selfClosing && name) {
+  if (!selfClosing) {
     stack.push(name);
   }
   return q + 1;
