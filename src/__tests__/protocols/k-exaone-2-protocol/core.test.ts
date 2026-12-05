@@ -254,6 +254,86 @@ describe("kExaone2Protocol", () => {
     expect(JSON.parse(call?.input ?? "{}")).toEqual({ text });
   });
 
+  // History replays in the template's own bytes; only a piece the parser
+  // would not read back takes the round-trip-safe form.
+  describe("native history bytes", () => {
+    // render_tool_call from the K-EXAONE-2.0 chat template, for string args.
+    const templateBytes = (toolName: string, args: Record<string, string>) => {
+      let out = `<tool_call>\n<function=${toolName}>\n`;
+      for (const [name, value] of Object.entries(args)) {
+        out += `<parameter=${name}>\n${value}\n</parameter>\n`;
+      }
+      return `${out}</function>\n</tool_call>`;
+    };
+    const format = (toolName: string, args: Record<string, string>) =>
+      kExaone2Protocol().formatToolCall({
+        type: "tool-call",
+        toolCallId: "tc-native",
+        toolName,
+        input: JSON.stringify(args),
+      });
+    const expectParsesBack = (
+      text: string,
+      toolName: string,
+      args: Record<string, string>
+    ) => {
+      const stringTools: LanguageModelV4FunctionTool[] = [
+        {
+          type: "function",
+          name: toolName,
+          inputSchema: {
+            type: "object",
+            properties: Object.fromEntries(
+              Object.keys(args).map((name) => [name, { type: "string" }])
+            ),
+          },
+        },
+      ];
+      const calls = kExaone2Protocol()
+        .parseGeneratedText({ text, tools: stringTools })
+        .filter((part) => part.type === "tool-call");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.toolName).toBe(toolName);
+      expect(JSON.parse(calls[0]?.input ?? "{}")).toEqual(args);
+    };
+
+    it.each([
+      [
+        "markup the parser reads back raw",
+        "echo",
+        { text: "a </tool> b <arg> </param> <tool_call> c" },
+      ],
+      ["an unterminated CDATA opener", "echo", { text: "a <![CDATA[ b" }],
+      ["names with & and =", "a&b", { "x=y": "1", "p&q": "2" }],
+    ] as const)("keeps them for %s", (_label, toolName, args) => {
+      const formatted = format(toolName, args);
+      expect(formatted).toBe(templateBytes(toolName, args));
+      expectParsesBack(formatted, toolName, args);
+    });
+
+    it("changes only the pieces whose native bytes would not parse back", () => {
+      const args = {
+        text: "a </parameter> b",
+        note: "see </tool> tag",
+        "a b": "y",
+      };
+      const formatted = format("a/b", args);
+      expect(formatted).toBe(
+        '<tool_call>\n<function="a/b">\n<parameter=text>\n<![CDATA[a </parameter> b]]>\n</parameter>\n<parameter=note>\nsee </tool> tag\n</parameter>\n<parameter="a b">\ny\n</parameter>\n</function>\n</tool_call>'
+      );
+      expectParsesBack(formatted, "a/b", args);
+    });
+
+    it("wraps a CDATA opener that a later value would close", () => {
+      const args = { text: "a <![CDATA[ b", after: "c ]]> d" };
+      const formatted = format("echo", args);
+      expect(formatted).toBe(
+        "<tool_call>\n<function=echo>\n<parameter=text>\n<![CDATA[a <![CDATA[ b]]>\n</parameter>\n<parameter=after>\nc ]]> d\n</parameter>\n</function>\n</tool_call>"
+      );
+      expectParsesBack(formatted, "echo", args);
+    });
+  });
+
   it.each([
     { input: "raw text", expected: { input: "raw text" } },
     { input: [1, "two"], expected: { input: '[1, "two"]' } },
