@@ -226,7 +226,17 @@ export function extractMorphXmlToolCallSegments({
     return [];
   }
 
+  // A call the text ends inside is kept by the parser only when nothing but
+  // its closing tag is missing; only those count as call segments.
   return findToolCalls(text, toolNames)
-    .filter((tc) => !tc.unclosed)
+    .filter(
+      (tc) =>
+        !tc.unclosed ||
+        unclosedToolBodyEnding(
+          tc.content,
+          tc.toolName,
+          getToolSchema(tools, tc.toolName)
+        ) === "complete"
+    )
     .map((tc) => tc.segment);
 }
