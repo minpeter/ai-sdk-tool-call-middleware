@@ -9,7 +9,6 @@ import {
   safeToolCallMetadataError,
   safeToolCallMetadataText,
 } from "../../utils/primitives/protocol-utils";
-import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import {
   emitBufferedToolInputProgressDelta,
@@ -27,13 +26,7 @@ import {
 import type { ParserOptions } from "../protocol-interface";
 import type { YamlBodyScan } from "./body-scanner";
 import { YamlBodyScanner } from "./body-scanner";
-import type { ForeignToolCallPart } from "./foreign-recovery";
-import {
-  FOREIGN_TOOL_CALL_CLOSE_RE,
-  findForeignBlockHoldStart,
-  findForeignToolCallOpenStart,
-  recoverGatedForeignCalls,
-} from "./foreign-recovery";
+import { findForeignBlockHoldStart } from "./foreign-recovery";
 import {
   buildSchemaPropNameSet,
   parseYamlContent,
@@ -41,6 +34,7 @@ import {
   safeYamlFailureCause,
   YAML_BLOCK_SCALAR_HEADER_RE,
 } from "./parsing";
+import { createYamlStreamForeignBlocks } from "./stream-foreign-blocks";
 
 interface ActiveYamlToolCall {
   emittedInput: string;
@@ -77,6 +71,21 @@ export function createYamlXmlStreamParser({
       hasEmittedTextStart = value;
     }
   );
+
+  const foreignBlocks = createYamlStreamForeignBlocks({
+    getBuffer: () => buffer,
+    setBuffer: (value) => {
+      buffer = value;
+    },
+    flushText,
+    toolNames,
+    tools,
+  });
+  /**
+   * Set at finish when a held foreign block did not recover: its next tool
+   * tag is parsed as a yaml-xml call, as generate does.
+   */
+  let parseNextToolTagInForeignBlock = false;
 
   const reportStreamToolCallFailure = (params: {
     bufferedParts: LanguageModelV4StreamPart[];
@@ -228,7 +237,9 @@ export function createYamlXmlStreamParser({
 
   /**
    * A call whose closing tag never came: it ended where another tool tag
-   * started (`interrupted`) or where the output ended (`unclosed`).
+   * started (`interrupted`) or where the output ended (`unclosed`). It is
+   * emitted only when just the closing tag is missing; a call cut off
+   * inside a value is dropped.
    */
   const finalizeUnclosedToolCall = (
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
@@ -238,7 +249,11 @@ export function createYamlXmlStreamParser({
     scan: Extract<YamlBodyScan, { kind: "interrupted" | "unclosed" }>
   ) => {
     const { name: toolName, toolCallId } = toolCall;
-    if (scan.kind === "interrupted") {
+    const message =
+      scan.kind === "interrupted"
+        ? "Could not complete streaming YAML tool call: another tool call started before its closing tag."
+        : "Could not complete streaming YAML tool call at finish.";
+    if (!scan.complete) {
       flushText(controller);
       reportStreamToolCallFailure({
         bufferedParts: toolCall.pendingToolInputParts,
@@ -247,8 +262,7 @@ export function createYamlXmlStreamParser({
         endInputOnError: toolCall.hasEmittedStart,
         errorDetail: {},
         id: toolCallId,
-        message:
-          "Could not complete streaming YAML tool call: another tool call started before its closing tag.",
+        message,
         rawToolCallText,
         toolName,
       });
@@ -256,7 +270,7 @@ export function createYamlXmlStreamParser({
     }
     emitToolInputProgress(controller, content);
     processToolCallEnd(controller, content, toolName, toolCallId, {
-      message: "Could not complete streaming YAML tool call at finish.",
+      message,
       rawToolCallText,
     });
   };
@@ -326,120 +340,6 @@ export function createYamlXmlStreamParser({
     }
   };
 
-  const emitSalvagedForeignCalls = (
-    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
-    calls: ForeignToolCallPart[]
-  ): void => {
-    flushText(controller);
-    for (const call of calls) {
-      controller.enqueue({
-        type: "tool-input-start",
-        id: call.toolCallId,
-        toolName: call.toolName,
-      });
-      if (call.input.length > 0) {
-        controller.enqueue({
-          type: "tool-input-delta",
-          id: call.toolCallId,
-          delta: call.input,
-        });
-      }
-      enqueueToolInputEndAndCall({
-        controller,
-        id: call.toolCallId,
-        toolName: call.toolName,
-        input: call.input,
-      });
-    }
-  };
-
-  const flushTextBefore = (
-    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
-    end: number
-  ): void => {
-    if (end > 0) {
-      flushText(controller, buffer.slice(0, end));
-    }
-  };
-
-  const consumeSensitiveForeignBlock = (
-    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
-    block: string,
-    start: number,
-    end?: number
-  ): boolean => {
-    if (!toolCallTextHasPrototypeSensitiveKey(block)) {
-      return false;
-    }
-    flushTextBefore(controller, start);
-    buffer = end === undefined ? "" : buffer.slice(end);
-    return true;
-  };
-
-  const tryConsumeForeignToolCallBlock = (
-    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
-  ): boolean => {
-    const lower = buffer.toLowerCase();
-    const start = findForeignToolCallOpenStart(lower);
-    if (start === -1) {
-      return false;
-    }
-    const { index: realTagIndex } = findEarliestToolTag(buffer, toolNames);
-    if (realTagIndex !== -1 && realTagIndex < start) {
-      return false;
-    }
-    const closeMatch = FOREIGN_TOOL_CALL_CLOSE_RE.exec(lower.slice(start));
-    if (!closeMatch) {
-      return false;
-    }
-    const end = start + closeMatch.index + closeMatch[0].length;
-    const block = buffer.slice(start, end);
-    const calls = recoverGatedForeignCalls(block, tools);
-    if (calls) {
-      flushTextBefore(controller, start);
-      emitSalvagedForeignCalls(controller, calls);
-      buffer = buffer.slice(end);
-      return true;
-    }
-    if (findEarliestToolTag(block.slice(1), toolNames).index !== -1) {
-      return false;
-    }
-    if (consumeSensitiveForeignBlock(controller, block, start, end)) {
-      return true;
-    }
-    flushText(controller, buffer.slice(0, end));
-    buffer = buffer.slice(end);
-    return true;
-  };
-
-  const salvageForeignBlockAtFinish = (
-    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
-  ): void => {
-    if (!buffer) {
-      return;
-    }
-    const lower = buffer.toLowerCase();
-    const start = findForeignToolCallOpenStart(lower);
-    if (start === -1) {
-      flushText(controller, buffer);
-      buffer = "";
-      return;
-    }
-    const block = buffer.slice(start);
-    const calls = recoverGatedForeignCalls(block, tools);
-    if (!calls) {
-      if (consumeSensitiveForeignBlock(controller, block, start)) {
-        return;
-      }
-      flushText(controller, buffer);
-      buffer = "";
-      return;
-    }
-    flushTextBefore(controller, start);
-    emitSalvagedForeignCalls(controller, calls);
-    buffer = "";
-  };
-
   const handleNewToolTag = (
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
     tagIndex: number,
@@ -493,7 +393,7 @@ export function createYamlXmlStreamParser({
   const processIdleBuffer = (
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
   ): boolean => {
-    if (tryConsumeForeignToolCallBlock(controller)) {
+    if (foreignBlocks.tryConsume(controller)) {
       return true;
     }
 
@@ -504,6 +404,18 @@ export function createYamlXmlStreamParser({
 
     if (index === -1) {
       flushSafeText(controller);
+      return false;
+    }
+
+    const heldFrom = parseNextToolTagInForeignBlock
+      ? null
+      : foreignBlocks.openBlockStartBefore(index);
+    parseNextToolTagInForeignBlock = false;
+    if (heldFrom !== null) {
+      if (heldFrom > 0) {
+        flushText(controller, buffer.slice(0, heldFrom));
+        buffer = buffer.slice(heldFrom);
+      }
       return false;
     }
 
@@ -530,9 +442,11 @@ export function createYamlXmlStreamParser({
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
   ) => {
     processBuffer(controller, true);
-    if (buffer) {
-      salvageForeignBlockAtFinish(controller);
+    while (buffer && !foreignBlocks.recoverHeldAtFinish(controller)) {
+      parseNextToolTagInForeignBlock = true;
+      processBuffer(controller, true);
     }
+    foreignBlocks.salvageAtFinish(controller);
   };
 
   return new TransformStream({

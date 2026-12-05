@@ -12,7 +12,12 @@ import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/proto
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import { tryRepairXmlSelfClosingRootWithBody } from "../../utils/xml/xml-root-repair";
 import type { ParserOptions } from "../protocol-interface";
-import { addTextOrForeignToolCalls } from "./foreign-recovery";
+import {
+  addTextOrForeignToolCalls,
+  FOREIGN_TOOL_CALL_CLOSE_RE,
+  findForeignBlockHoldStart,
+  recoverGatedForeignCalls,
+} from "./foreign-recovery";
 import {
   buildSchemaPropNameSet,
   parseYamlContent,
@@ -38,6 +43,26 @@ function processToolCallMatch(
     processedElements,
     tools
   );
+
+  if (!tc.complete) {
+    // Cut off inside a value: no call, the markup stays text.
+    const originalText = text.slice(tc.startIndex, tc.endIndex);
+    options?.onError?.(
+      tc.status === "interrupted"
+        ? "Could not complete YAML tool call: another tool call started before its closing tag."
+        : "Could not complete YAML tool call: the output ended inside it.",
+      {
+        toolCall: safeToolCallMetadataText(originalText),
+        toolName: tc.toolName,
+        toolCallId: generateToolCallId(),
+        dropReason: "unfinished-tool-call",
+      }
+    );
+    if (!toolCallTextHasPrototypeSensitiveKey(originalText)) {
+      processedElements.push({ type: "text", text: originalText });
+    }
+    return tc.endIndex;
+  }
 
   const result = parseYamlContent(
     tc.content,
@@ -85,6 +110,52 @@ function processToolCallMatch(
   return tc.endIndex;
 }
 
+/**
+ * A tool tag inside a foreign `<tool_call>{…}` JSON block that opened before
+ * it (`"content": "literal <write_file> text"`): like the stream parser, try
+ * the block first. Returns where the consumed block ends, or null when the
+ * tool tag is parsed as a yaml-xml call.
+ */
+function consumeForeignBlockAroundTag(
+  text: string,
+  currentIndex: number,
+  tc: ToolCallMatch,
+  processedElements: LanguageModelV4Content[],
+  tools: LanguageModelV4FunctionTool[]
+): number | null {
+  let from = currentIndex;
+  while (from < tc.startIndex) {
+    const rest = text.slice(from);
+    const hold = findForeignBlockHoldStart(rest);
+    if (hold === null || from + hold >= tc.startIndex) {
+      return null;
+    }
+    const start = from + hold;
+    const close = FOREIGN_TOOL_CALL_CLOSE_RE.exec(rest.slice(hold));
+    const end = close ? start + close.index + close[0].length : text.length;
+    if (end <= tc.startIndex) {
+      // Closed before the tag: plain text before the call handles it.
+      from = end;
+      continue;
+    }
+    const block = text.slice(start, end);
+    const calls = recoverGatedForeignCalls(block, tools);
+    const dropSensitive =
+      !(calls || close) && toolCallTextHasPrototypeSensitiveKey(block);
+    if (!(calls || dropSensitive)) {
+      return null;
+    }
+    addTextOrForeignToolCalls(
+      text.slice(currentIndex, start),
+      processedElements,
+      tools
+    );
+    processedElements.push(...(calls ?? []));
+    return end;
+  }
+  return null;
+}
+
 export function parseYamlXmlGeneratedText({
   text,
   tools,
@@ -115,9 +186,22 @@ export function parseYamlXmlGeneratedText({
     }
   }
 
-  for (const tc of toolCalls) {
-    if (tc.status !== "closed") {
-      // Never closed: the markup stays text.
+  for (let i = 0; i < toolCalls.length; i += 1) {
+    const tc = toolCalls[i];
+    if (tc.startIndex < currentIndex) {
+      continue;
+    }
+    const foreignEnd = consumeForeignBlockAroundTag(
+      parseText,
+      currentIndex,
+      tc,
+      processedElements,
+      tools
+    );
+    if (foreignEnd !== null) {
+      currentIndex = foreignEnd;
+      toolCalls = findToolCalls(parseText, toolNames, foreignEnd);
+      i = -1;
       continue;
     }
     currentIndex = processToolCallMatch(
@@ -154,6 +238,6 @@ export function extractYamlXmlToolCallSegments({
   }
 
   return findToolCalls(text, toolNames)
-    .filter((tc) => tc.status === "closed")
+    .filter((tc) => tc.complete)
     .map((tc) => `<${tc.toolName}>${tc.content}</${tc.toolName}>`);
 }

@@ -67,14 +67,15 @@ function createNextToolTagFinder(
  */
 export function findToolCalls(
   text: string,
-  toolNames: string[]
+  toolNames: string[],
+  from = 0
 ): ToolCallMatch[] {
   const names = [...new Set(toolNames.filter((name) => name.length > 0))];
   const nameSet: ReadonlySet<string> = new Set(names);
   const nextToolTag = createNextToolTagFinder(text, names);
   const toolCalls: ToolCallMatch[] = [];
 
-  let searchIndex = 0;
+  let searchIndex = from;
   while (searchIndex < text.length) {
     const tag = nextToolTag(searchIndex);
     if (tag === null) {
