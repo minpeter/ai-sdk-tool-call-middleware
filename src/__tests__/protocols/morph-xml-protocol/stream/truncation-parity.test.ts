@@ -1,3 +1,4 @@
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 import {
   editTool,
@@ -100,6 +101,35 @@ describe("morph-xml: a call the output ends inside", () => {
       );
     }
   );
+
+  it("emits the call when the last argument closes with `</ name>`", async () => {
+    // The parser reads `</ content>` as a closing tag, so it is closed.
+    await expectCallInBothModes(
+      "<write_file>\n<path>a</path>\n<content>x</ content>\n",
+      { path: "a", content: "x" }
+    );
+  });
+
+  it("drops the call when a malformed closing tag runs into an open element", async () => {
+    // `</config <b>` is no closing tag (another `<` comes before its `>`),
+    // so `<config>` and `<b>` are still open: the output ends inside them.
+    const configTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "cfg",
+      inputSchema: {
+        type: "object",
+        properties: {
+          config: {
+            type: "object",
+            properties: { a: { type: "number" }, b: { type: "number" } },
+          },
+        },
+      },
+    };
+    await expectNoCallInBothModes("<cfg><config><a>1</a></config <b>\n", [
+      configTool,
+    ]);
+  });
 
   it("emits a cut-off call with a complete nested array", async () => {
     await expectCallInBothModes(

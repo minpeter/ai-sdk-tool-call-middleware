@@ -86,16 +86,39 @@ function readOpenTag(xml: string, lt: number): OpenTag {
   };
 }
 
-/** `</name\s*>` at `lt`: the offset after it, or -1. */
+/**
+ * `</\s*name\s*>` at `lt` (the parser reads `</ name>` as a closing tag
+ * too): the offset after it, or -1.
+ */
 function closingTagEndAt(xml: string, lt: number, name: string): number {
-  if (!xml.startsWith(`</${name}`, lt)) {
+  if (!xml.startsWith("</", lt)) {
     return -1;
   }
-  let i = lt + 2 + name.length;
-  while (i < xml.length && WHITESPACE_REGEX.test(xml[i])) {
-    i += 1;
+  const nameStart = skipWhitespace(xml, lt + 2);
+  if (!xml.startsWith(name, nameStart)) {
+    return -1;
   }
+  const i = skipWhitespace(xml, nameStart + name.length);
   return xml[i] === ">" ? i + 1 : -1;
+}
+
+/**
+ * The `>` that ends a closing tag whose name starts at `from`; "text" when
+ * another `<` comes first (`</a <b>`: not a tag, as in readOpenTag), or
+ * "partial" when the text ends first.
+ */
+function closingTagGtAt(
+  xml: string,
+  from: number
+): number | "text" | "partial" {
+  let gt = from;
+  while (gt < xml.length && xml[gt] !== ">" && xml[gt] !== "<") {
+    gt += 1;
+  }
+  if (gt >= xml.length) {
+    return "partial";
+  }
+  return xml[gt] === "<" ? "text" : gt;
 }
 
 /** End of the CDATA section at `lt`, or -1 when it never closes. */
@@ -216,9 +239,12 @@ function closingTagStep(
 ): ElementScanStep {
   const nameStart = skipWhitespace(xml, lt + 2);
   const closeName = xml.slice(nameStart, xmlNameEndAt(xml, nameStart));
-  const gt = xml.indexOf(">", nameStart);
-  if (gt === -1) {
+  const gt = closingTagGtAt(xml, nameStart);
+  if (gt === "partial") {
     return { kind: "unclosed" };
+  }
+  if (gt === "text") {
+    return { kind: "next", pos: lt + 1 };
   }
   const index = stack.lastIndexOf(closeName);
   if (index !== -1) {
@@ -335,10 +361,11 @@ function topLevelStep(
   }
   if (xml[lt + 1] === "/") {
     // A stray closing tag at the top level is text.
-    const gt = xml.indexOf(">", lt);
-    return gt === -1
-      ? { kind: "stop", trailing: "partial-tag", hasText: false }
-      : { kind: "text", pos: gt + 1 };
+    const gt = closingTagGtAt(xml, lt + 2);
+    if (gt === "partial") {
+      return { kind: "stop", trailing: "partial-tag", hasText: false };
+    }
+    return { kind: "text", pos: gt === "text" ? lt + 1 : gt + 1 };
   }
   const tag = readOpenTag(xml, lt);
   if (tag.kind === "partial") {
