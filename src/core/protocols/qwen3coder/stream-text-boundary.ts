@@ -35,7 +35,8 @@ const STANDALONE_PARAM_PREFIXES_LOWER = [
 
 const NON_WHITESPACE_RE = /\S/;
 const TOOL_CALL_CLOSE_PREFIX_LOWER = "</tool_call";
-const TRAILING_TOOL_CALL_CLOSE_RE = /<\/tool_call\s*>$/i;
+const TOOL_CALL_CLOSE_STICKY_RE = /<\/tool_call\s*>/iy;
+const REGEX_WHITESPACE_RE = /\s/;
 const PARTIAL_TOOL_CALL_CLOSE_WITH_SPACE_RE = /^<\/tool_call\s+$/;
 
 function minIndex(indices: Array<number | null>): number | null {
@@ -89,6 +90,28 @@ function skipWhitespaceBackward(text: string, end: number): number {
 }
 
 /**
+ * Start of the `</tool_call>` tag (with `\s*` before its `>`) that ends
+ * exactly at `end`, or null. Only the tag's own characters are read, so a
+ * long run of tags is walked in linear time.
+ */
+function toolCallCloseStartEndingAt(text: string, end: number): number | null {
+  if (text[end - 1] !== ">") {
+    return null;
+  }
+  let nameEnd = end - 1;
+  while (nameEnd > 0 && REGEX_WHITESPACE_RE.test(text[nameEnd - 1] ?? "")) {
+    nameEnd -= 1;
+  }
+  const start = nameEnd - TOOL_CALL_CLOSE_PREFIX_LOWER.length;
+  if (start < 0) {
+    return null;
+  }
+  TOOL_CALL_CLOSE_STICKY_RE.lastIndex = start;
+  const match = TOOL_CALL_CLOSE_STICKY_RE.exec(text);
+  return match && start + match[0].length === end ? start : null;
+}
+
+/**
  * Start of the run of whitespace and `</tool_call>` tags that ends at `end`
  * (plus, when `end` is the end of the buffer, a trailing partial close tag).
  * Returns `end` when the run holds no tag, so plain whitespace is not held.
@@ -115,14 +138,12 @@ export function findCloseTagRunStart(
   }
   while (true) {
     const beforeWhitespace = skipWhitespaceBackward(text, start);
-    const close = TRAILING_TOOL_CALL_CLOSE_RE.exec(
-      text.slice(0, beforeWhitespace)
-    );
-    if (!close) {
+    const closeStart = toolCallCloseStartEndingAt(text, beforeWhitespace);
+    if (closeStart === null) {
       start = beforeWhitespace;
       break;
     }
-    start = close.index;
+    start = closeStart;
   }
   if (options.holdWhitespace && start === 0) {
     return 0;
