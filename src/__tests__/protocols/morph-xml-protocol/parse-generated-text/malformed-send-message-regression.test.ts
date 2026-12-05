@@ -153,14 +153,28 @@ Here is the result.<debug/>More details are available.<LINE-BREAK />Thanks for c
     expect(input).not.toEqual({ message: "" });
   });
 
-  it("keeps XML entities in recovered fallback text as written", () => {
+  it("decodes recovered fallback text the model XML-escaped", () => {
     const { input } = parseSendMessage(
       "<send_message>Synthetic R&amp;D says 3 &lt; 5 and the plan is ready.</send_message>"
     );
 
     expect(input).toEqual({
-      message: "Synthetic R&amp;D says 3 &lt; 5 and the plan is ready.",
+      message: "Synthetic R&D says 3 < 5 and the plan is ready.",
     });
+  });
+
+  it("keeps entities in raw fallback text as written", () => {
+    // A bare `&` or markup shows the text was written raw.
+    expect(
+      parseSendMessage(
+        "<send_message>AT&T R&amp;D says 3 &lt; 5.</send_message>"
+      ).input
+    ).toEqual({ message: "AT&T R&amp;D says 3 &lt; 5." });
+    expect(
+      parseSendMessage(
+        "<send_message><b>Note</b> R&amp;D is ready.</send_message>"
+      ).input
+    ).toEqual({ message: "Note R&amp;D is ready." });
   });
 
   it("strips XML comments and processing instructions from fallback text", () => {

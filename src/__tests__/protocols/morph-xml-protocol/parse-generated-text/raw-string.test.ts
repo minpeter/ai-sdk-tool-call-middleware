@@ -110,7 +110,7 @@ describe("morphXmlProtocol raw string handling by schema", () => {
     expect(args.content).toBe(html);
   });
 
-  it("keeps entity-escaped HTML inside string-typed <content> as written", () => {
+  it("decodes HTML the model XML-escaped inside string-typed <content>", () => {
     const protocol = morphXmlProtocol();
     const tools: LanguageModelV4FunctionTool[] = [
       {
@@ -129,6 +129,7 @@ describe("morphXmlProtocol raw string handling by schema", () => {
     ];
 
     const htmlEscaped = `&lt;!DOCTYPE html&gt;\n&lt;html lang="ko"&gt;&lt;head&gt;&lt;title&gt;테스트 페이지&lt;/title&gt;&lt;/head&gt;&lt;body&gt;&lt;h1&gt;안녕&lt;/h1&gt;&lt;/body&gt;&lt;/html&gt;`;
+    const htmlRaw = `<!DOCTYPE html>\n<html lang="ko"><head><title>테스트 페이지</title></head><body><h1>안녕</h1></body></html>`;
     const text =
       "<file_write>" +
       "<path>index.html</path>" +
@@ -141,8 +142,8 @@ describe("morphXmlProtocol raw string handling by schema", () => {
     const args =
       typeof tc?.input === "string" ? JSON.parse(tc.input) : tc?.input;
     expect(args.path).toBe("index.html");
-    // Entities are not decoded: the value is exactly what the model wrote.
-    expect(args.content).toBe(htmlEscaped);
+    // The model escaped the whole value (entities, no bare `<` or `&`).
+    expect(args.content).toBe(htmlRaw);
   });
 
   it("cancels entire tool call when duplicate string tags are emitted (non-stream)", () => {

@@ -10,10 +10,11 @@ import {
 } from "../parity-helpers";
 
 /**
- * Values arrive exactly as the model wrote them: XML entities are never
- * decoded, and CDATA sections are unwrapped (markers removed, content
- * verbatim). Models do not escape values, and decoding corrupted code such
- * as `replace(/&/g, "&amp;")` in live runs.
+ * Values arrive as the model wrote them: XML entities stay as written unless
+ * the model escaped the whole value (see escaped-values.test.ts), and CDATA
+ * sections are unwrapped (markers removed, content verbatim). Most models do
+ * not escape values, and decoding corrupted code such as
+ * `replace(/&/g, "&amp;")` in live runs.
  */
 
 const saveTool = stringTool("save", "html");
@@ -57,13 +58,13 @@ async function expectSameInBothModes(
   }
 }
 
-describe("morph-xml raw values: entities stay as written", () => {
+describe("morph-xml raw values: entities in a raw value stay as written", () => {
   it.each([
     ["an HTML snippet", "<li>One &amp; two</li>"],
     ["escaping code", 'return String(value).replace(/&/g, "&amp;");'],
-    ["escaped markup", "&lt;Ctrl+C&gt;ahi, my name is pi&lt;Esc&gt;"],
-    ["double-escaped markup", "&amp;lt;Ctrl+C&amp;gt;"],
-    ["numeric references", "&#39;quoted&#39; &#x26; &#38;"],
+    ["escaped markup next to a bare &", "&lt;Ctrl+C&gt; & pi&lt;Esc&gt;"],
+    ["double-escaped markup next to a bare <", "a < b &amp;lt;Ctrl+C&amp;gt;"],
+    ["numeric references next to a bare &", "&#39;quoted&#39; & &#38;"],
     ["entities next to a bare <", "if (a < b && c &lt; d) {}"],
   ])("keeps %s", async (_label, value) => {
     await expectSameInBothModes(
@@ -85,9 +86,9 @@ describe("morph-xml raw values: entities stay as written", () => {
       { path: "src/escape.js", edits: [{ oldText, newText }] }
     );
     await expectSameInBothModes(
-      "<tag>\n  <tags>\n    <item>R&amp;D</item>\n    <item>&lt;b&gt;</item>\n  </tags>\n</tag>",
+      "<tag>\n  <tags>\n    <item>AT&T R&amp;D</item>\n    <item>&lt;b&gt; && x</item>\n  </tags>\n</tag>",
       [tagsTool],
-      { tags: ["R&amp;D", "&lt;b&gt;"] }
+      { tags: ["AT&T R&amp;D", "&lt;b&gt; && x"] }
     );
   });
 

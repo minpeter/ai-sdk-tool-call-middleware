@@ -40,7 +40,7 @@ describe("html related", () => {
     expect(result.content).toContain("<h1>This is a test HTML file.</h1>");
   });
 
-  it("keeps escaped HTML entities within content field as written", () => {
+  it("decodes HTML the model XML-escaped within content field", () => {
     const xml = `
 <file_write><path>test.html</path><content>&lt;!DOCTYPE html&gt;
 &lt;html&gt;
@@ -63,9 +63,10 @@ describe("html related", () => {
     const result = parse(xml, schema) as { path: string; content: string };
 
     expect(result.path).toBe("test.html");
-    // Values arrive exactly as the model wrote them: entities are not decoded.
-    expect(result.content).toContain("&lt;!DOCTYPE html&gt;");
-    expect(result.content).toContain("&lt;title&gt;Test Page&lt;/title&gt;");
-    expect(result.content).toContain("&lt;h1&gt;Hello, world!&lt;/h1&gt;");
+    // The model escaped the whole value (entities, no bare `<` or `&`).
+    expect(result.content).toContain("<!DOCTYPE html>");
+    expect(result.content).toContain("<title>Test Page</title>");
+    expect(result.content).toContain("<h1>Hello, world!</h1>");
+    expect(result.content).not.toContain("&lt;");
   });
 });
