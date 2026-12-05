@@ -449,10 +449,27 @@ describe("glm5Protocol conservative recovery", () => {
     );
   });
 
-  it("recovers a final value and call whose close tags were truncated", () => {
+  // Truncation policy: the output ended inside the value, which may be cut,
+  // so no call is emitted.
+  it("drops a final call whose output ended inside a value", () => {
     const onError = vi.fn();
     const output = glm5Protocol().parseGeneratedText({
       text: "<tool_call>echo<arg_key>message</arg_key><arg_value>still useful",
+      tools: glm5Tools,
+      options: { onError },
+    });
+
+    expect(output.filter((part) => part.type === "tool-call")).toEqual([]);
+    expect(onError).toHaveBeenCalledWith(
+      "Could not parse GLM-5.2 tool call.",
+      expect.objectContaining({ dropReason: "unfinished-tool-call" })
+    );
+  });
+
+  it("recovers a final call missing only its </tool_call>", () => {
+    const onError = vi.fn();
+    const output = glm5Protocol().parseGeneratedText({
+      text: "<tool_call>echo<arg_key>message</arg_key><arg_value>still useful</arg_value>",
       tools: glm5Tools,
       options: { onError },
     });
@@ -461,10 +478,7 @@ describe("glm5Protocol conservative recovery", () => {
     expect(onError).toHaveBeenCalledWith(
       "Recovered malformed GLM-5.2 tool call.",
       expect.objectContaining({
-        recoveryCodes: expect.arrayContaining([
-          "recovered-missing-arg-value-close",
-          "recovered-missing-tool-call-close",
-        ]),
+        recoveryCodes: ["recovered-missing-tool-call-close"],
       })
     );
   });

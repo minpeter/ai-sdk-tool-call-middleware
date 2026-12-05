@@ -50,7 +50,8 @@ export interface Glm5StreamLifecycle {
     controller: StreamController,
     call: ActiveGlm5Call,
     raw: string,
-    error?: unknown
+    error?: unknown,
+    dropReason?: string
   ) => void;
   markCallOversized: (
     controller: StreamController,
@@ -85,10 +86,11 @@ export function createGlm5StreamLifecycle({
   const reportFailure = (
     raw: string,
     call: ActiveGlm5Call,
-    error?: unknown
+    error?: unknown,
+    dropReason = "malformed-glm5-tool-call"
   ) => {
     options?.onError?.("Could not parse streaming GLM-5.2 tool call.", {
-      dropReason: "malformed-glm5-tool-call",
+      dropReason,
       ...(error === undefined
         ? {}
         : { error: safeToolCallMetadataError(error, raw) }),
@@ -131,10 +133,11 @@ export function createGlm5StreamLifecycle({
     controller: StreamController,
     call: ActiveGlm5Call,
     raw: string,
-    error?: unknown
+    error?: unknown,
+    dropReason?: string
   ) => {
     if (!call.failed) {
-      reportFailure(raw, call, error);
+      reportFailure(raw, call, error, dropReason);
       call.failed = true;
     }
     closeToolInput(controller, call);

@@ -14,6 +14,7 @@ import {
   parseGlm5CallBody,
 } from "./call-parsing";
 import { scanGlm5StructuralTags } from "./tag-scanning";
+import { parseUnclosedGlm5CallBody } from "./unclosed-call";
 
 export interface Glm5TagMatch {
   end: number;
@@ -193,13 +194,12 @@ export function extractGlm5ToolCallSegments(options: {
       const nestedOpen = findGlm5ToolCallOpen(options.text, open.end);
       if (options.protocolOptions.recoverIncompleteToolCalls && !nestedOpen) {
         const raw = options.text.slice(open.start);
-        const parsed = parseGlm5CallBody({
+        const unclosed = parseUnclosedGlm5CallBody({
           body: options.text.slice(open.end),
-          complete: true,
           protocolOptions: options.protocolOptions,
           tools: options.tools,
         });
-        if (parsed) {
+        if (unclosed.kind === "call") {
           segments.push(raw);
         }
       }

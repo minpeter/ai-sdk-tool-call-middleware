@@ -67,10 +67,18 @@ describe("GLM-5 protocol segment extraction", () => {
     expect(extractSegments(text)).toEqual([]);
   });
 
-  it("recovers one terminal incomplete call", () => {
-    const text = "<tool_call>echo<arg_key>message</arg_key><arg_value>hello";
+  it("recovers one terminal call missing only its </tool_call>", () => {
+    const text =
+      "<tool_call>echo<arg_key>message</arg_key><arg_value>hello</arg_value>";
 
     expect(extractSegments(text)).toEqual([text]);
+  });
+
+  // Truncation policy: a call cut inside a value is never recovered.
+  it("does not recover a terminal call cut inside a value", () => {
+    const text = "<tool_call>echo<arg_key>message</arg_key><arg_value>hello";
+
+    expect(extractSegments(text)).toEqual([]);
   });
 
   it("rejects nested incomplete calls instead of recovering an outer prefix", () => {
