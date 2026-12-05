@@ -151,12 +151,11 @@ describe("glm5 truncation at the end of the output", () => {
   });
 
   it("reports a cut value that does not parse as unfinished, not malformed", async () => {
-    for (const value of ["tr", '["a", "b', "12</arg_value> more"]) {
-      const key = value.startsWith("[")
-        ? "tags"
-        : value === "tr"
-          ? "enabled"
-          : "count";
+    for (const [key, value] of [
+      ["enabled", "tr"],
+      ["tags", '["a", "b'],
+      ["count", "12</arg_value> more"],
+    ]) {
       const result = await expectSameCalls(
         `<tool_call>set_flags<arg_key>${key}</arg_key><arg_value>${value}`,
         []

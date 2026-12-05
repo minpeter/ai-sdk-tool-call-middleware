@@ -179,9 +179,9 @@ function readToolCall(
 
 export interface ToolCallReader {
   /** The next tool tag at or after `from`; `from` should not decrease. */
-  nextTag(from: number): NextToolTag | null;
+  nextTag: (from: number) => NextToolTag | null;
   /** The call that `tag` starts, or null when none can be read. */
-  readCall(tag: NextToolTag): ToolCallMatch | null;
+  readCall: (tag: NextToolTag) => ToolCallMatch | null;
 }
 
 /**

@@ -119,12 +119,12 @@ export function findForeignBlockHoldStart(buffer: string): number | null {
 
 export interface ForeignBlockFinder {
   /** The next `</tool_call>` at or after `from`, or null. */
-  closeAfter(from: number): { index: number; length: number } | null;
+  closeAfter: (from: number) => { index: number; length: number } | null;
   /**
    * The first open foreign block at or after `from` and before `before`
    * (see `findForeignBlockHoldStart`), or null. `from` should not decrease.
    */
-  holdStartBetween(from: number, before: number): number | null;
+  holdStartBetween: (from: number, before: number) => number | null;
 }
 
 /**

@@ -68,7 +68,9 @@ export function parseUnclosedGlm5CallBody(options: {
       protocolOptions: options.protocolOptions,
       tools: options.tools,
     });
-    return prefix?.hasPartialValue ? { kind: "truncated" } : { kind: "invalid" };
+    return prefix?.hasPartialValue
+      ? { kind: "truncated" }
+      : { kind: "invalid" };
   }
   if (parsed.recoveries.includes(MISSING_VALUE_CLOSE)) {
     return { kind: "truncated" };

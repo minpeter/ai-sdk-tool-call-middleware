@@ -53,6 +53,37 @@ const NAME_ENVELOPE_KEYS = ["name", "tool", "function"];
 const NAME_ENVELOPE_HEAD_REGEX = /\{\s*(?:"([A-Za-z]*)("?)\s*(:?))?/y;
 
 /**
+ * The `{` at `index` as a name envelope head: `confirmed` (`{"name":`),
+ * `possible` (the text ends while it could still become one), or null.
+ */
+function classifyNameEnvelopeHead(
+  text: string,
+  index: number
+): "confirmed" | "possible" | null {
+  NAME_ENVELOPE_HEAD_REGEX.lastIndex = index;
+  const head = NAME_ENVELOPE_HEAD_REGEX.exec(text);
+  const whole = head?.[0] ?? "{";
+  if (whole.length > MAX_HELD_BLOCK_LENGTH) {
+    return null;
+  }
+  const [, key, quote, colon] = head ?? [];
+  const atEnd = index + whole.length >= text.length;
+  if (key === undefined) {
+    // Only whitespace after the `{` so far.
+    return atEnd ? "possible" : null;
+  }
+  if (colon && NAME_ENVELOPE_KEYS.includes(key)) {
+    return "confirmed";
+  }
+  const couldGrow =
+    atEnd &&
+    (quote
+      ? NAME_ENVELOPE_KEYS.includes(key)
+      : NAME_ENVELOPE_KEYS.some((name) => name.startsWith(key)));
+  return couldGrow ? "possible" : null;
+}
+
+/**
  * Where a bare `{"name": …` call candidate starts in `text`, and whether its
  * head is complete (`{"name":`) or could still become one at the end of the
  * text. Mirrors the name envelope the generate-side recovery accepts,
@@ -67,27 +98,9 @@ function findNameEnvelopeStart(
     if (index === -1) {
       return null;
     }
-    NAME_ENVELOPE_HEAD_REGEX.lastIndex = index;
-    const head = NAME_ENVELOPE_HEAD_REGEX.exec(text);
-    const whole = head?.[0] ?? "{";
-    if (whole.length <= MAX_HELD_BLOCK_LENGTH) {
-      const [, key, quote, colon] = head ?? [];
-      const atEnd = index + whole.length >= text.length;
-      if (key === undefined) {
-        // Only whitespace after the `{` so far.
-        if (atEnd) {
-          return { confirmed: false, index };
-        }
-      } else if (colon && NAME_ENVELOPE_KEYS.includes(key)) {
-        return { confirmed: true, index };
-      } else if (
-        atEnd &&
-        (quote
-          ? NAME_ENVELOPE_KEYS.includes(key)
-          : NAME_ENVELOPE_KEYS.some((name) => name.startsWith(key)))
-      ) {
-        return { confirmed: false, index };
-      }
+    const kind = classifyNameEnvelopeHead(text, index);
+    if (kind !== null) {
+      return { confirmed: kind === "confirmed", index };
     }
     from = index + 1;
   }
