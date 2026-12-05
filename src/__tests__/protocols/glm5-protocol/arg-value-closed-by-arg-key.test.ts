@@ -108,6 +108,34 @@ describe("glm5: a value closed by `</arg_key>` instead of `</arg_value>`", () =>
     expect(streamed).toEqual([expected, expected]);
   });
 
+  it("tries a later `</tool_call>` when the value goes on past `</arg_key></tool_call>`", async () => {
+    // Two close candidates. The first one parses only by ending the value at
+    // `</arg_key>`; the second closes it with `</arg_value>`, so it wins.
+    const text =
+      "<tool_call>echo<arg_key>message</arg_key><arg_value>see </arg_key></tool_call> here</arg_value></tool_call> after";
+    const expected = [
+      {
+        toolName: "echo",
+        input: { message: "see </arg_key></tool_call> here" },
+      },
+    ];
+    const { generated, streamed } = await both(text);
+    expect(generated).toEqual(expected);
+    expect(streamed).toEqual([expected, expected]);
+  });
+
+  it("ends the value at `</arg_key></tool_call>` when the next call starts", async () => {
+    const text =
+      "<tool_call>echo<arg_key>message</arg_key><arg_value>one</arg_key></tool_call>\n<tool_call>echo<arg_key>message</arg_key><arg_value>two</arg_value></tool_call>";
+    const expected = [
+      { toolName: "echo", input: { message: "one" } },
+      { toolName: "echo", input: { message: "two" } },
+    ];
+    const { generated, streamed } = await both(text);
+    expect(generated).toEqual(expected);
+    expect(streamed).toEqual([expected, expected]);
+  });
+
   it("keeps `</arg_key>` as value text anywhere else", async () => {
     const text =
       "<tool_call>echo<arg_key>message</arg_key><arg_value>a </arg_key> b</arg_value></tool_call>";

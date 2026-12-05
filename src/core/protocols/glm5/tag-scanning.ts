@@ -82,6 +82,13 @@ export function hasExplicitlyClosedGlm5TaggedBody(body: string): boolean {
   return body.slice(consumedUntil).trim().length === 0;
 }
 
+/** True when the body ends with a `</arg_key>` (and blanks). */
+export function endsWithGlm5ArgKeyClose(body: string): boolean {
+  const trimmed = body.trimEnd();
+  const start = trimmed.lastIndexOf("<");
+  return start >= 0 && TRAILING_ARG_KEY_CLOSE_RE.test(trimmed.slice(start));
+}
+
 export function findGlm5Tag(
   tags: Glm5StructuralTag[],
   from: number,

@@ -13,7 +13,11 @@ import {
   hasExplicitlyClosedGlm5TaggedBody,
   parseGlm5CallBody,
 } from "./call-parsing";
-import { scanGlm5StructuralTags } from "./tag-scanning";
+import { classifyGlm5CloseCandidate } from "./call-types";
+import {
+  endsWithGlm5ArgKeyClose,
+  scanGlm5StructuralTags,
+} from "./tag-scanning";
 import { parseUnclosedGlm5CallBody } from "./unclosed-call";
 
 export interface Glm5TagMatch {
@@ -30,10 +34,6 @@ export interface ClosedGlm5CallSelection {
 
 const TOOL_CALL_OPEN_RE = /<\s*tool_call\s*>/gi;
 const TOOL_CALL_CLOSE_RE = /<\s*\/\s*tool_call\s*>/gi;
-const STRUCTURAL_RECOVERY_CODES = new Set([
-  "recovered-missing-arg-key-close",
-  "recovered-missing-arg-value-close",
-]);
 const MAX_GLM5_TOOL_CALL_CLOSE_CANDIDATES = 256;
 
 function findTag(
@@ -61,8 +61,31 @@ export function findGlm5ToolCallOpen(
   return findTag(text, from, TOOL_CALL_OPEN_RE);
 }
 
-function hasStructuralRecovery(call: Glm5CallSnapshot): boolean {
-  return call.recoveries.some((code) => STRUCTURAL_RECOVERY_CODES.has(code));
+/** Whether the next tool-call tag after `from` is a `</tool_call>`. */
+function nextToolCallTagIsClose(text: string, from: number): boolean {
+  const close = findTag(text, from, TOOL_CALL_CLOSE_RE);
+  if (!close) {
+    return false;
+  }
+  const open = findGlm5ToolCallOpen(text, from);
+  return !open || close.start < open.start;
+}
+
+/** Whether the parsed body up to `close` is the call, or a later one may be. */
+function closesCall(
+  parsed: Glm5CallSnapshot,
+  body: string,
+  text: string,
+  close: Glm5TagMatch
+): boolean {
+  const kind = classifyGlm5CloseCandidate(
+    parsed,
+    endsWithGlm5ArgKeyClose(body)
+  );
+  return (
+    kind === "final" ||
+    (kind === "arg-key-close" && !nextToolCallTagIsClose(text, close.end))
+  );
 }
 
 function isClosedRejectedCallBoundary(
@@ -134,7 +157,7 @@ export function selectClosedGlm5Call(options: {
     if (!parsed && isClosedRejectedCallBoundary(body, close, nestedOpen)) {
       return { close, parsed: null, rejected: false };
     }
-    if (parsed && !hasStructuralRecovery(parsed)) {
+    if (parsed && closesCall(parsed, body, options.text, close)) {
       return { close, parsed, rejected: false };
     }
     if (parsed && !recoverable) {

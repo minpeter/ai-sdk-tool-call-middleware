@@ -1,6 +1,7 @@
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import { getToolInputPropertySchema } from "../../utils/coercion/tool-call-object-schema";
 import type { ResolvedGlm5ProtocolOptions } from "./call-types";
+import { VALUE_CLOSED_BY_ARG_KEY_RECOVERY } from "./call-types";
 import {
   isPrototypeSensitiveRawArgumentKey,
   resolveArgumentName,
@@ -91,7 +92,7 @@ function findNextTaggedArgument(options: {
   const valueClose = options.tags[valueCloseIndex];
   if (valueClose) {
     if (valueClose.name === "arg_key") {
-      options.recoveries.push("recovered-arg-value-closed-by-arg-key-close");
+      options.recoveries.push(VALUE_CLOSED_BY_ARG_KEY_RECOVERY);
     }
     return {
       kind: "found",

@@ -7,6 +7,12 @@ export interface Glm5TagMatch {
 }
 
 export interface Glm5CloseTagScanner {
+  /**
+   * The last `</tool_call>` candidate, when its last value ended at a
+   * `</arg_key>`. It closes the call unless another `</tool_call>` comes
+   * before the next `<tool_call>`.
+   */
+  argKeyClose: Glm5TagMatch | null;
   argValueDepth: number;
   candidateParts: string[] | null;
   candidateStart: number;

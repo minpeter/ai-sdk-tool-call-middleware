@@ -4,12 +4,14 @@ import {
   hasExplicitlyClosedGlm5TaggedBody,
   parseGlm5CallBody,
 } from "./call-parsing";
+import { classifyGlm5CloseCandidate } from "./call-types";
 import { appendGlm5StreamBody, materializeGlm5StreamBody } from "./stream-body";
 import type {
   ActiveGlm5Call,
   Glm5CloseTagScanner,
   Glm5TagMatch,
 } from "./stream-state";
+import { endsWithGlm5ArgKeyClose } from "./tag-scanning";
 
 export type { ActiveGlm5Call } from "./stream-state";
 
@@ -21,10 +23,6 @@ const GLM5_STRUCTURAL_TAG_NAMES = [
   TOOL_CALL_NAME,
 ] as const;
 const STREAM_STRUCTURAL_TAG_RE = /^<\s*(\/?)\s*(arg_value|tool_call)\s*>$/i;
-const STRUCTURAL_RECOVERY_CODES = new Set([
-  "recovered-missing-arg-key-close",
-  "recovered-missing-arg-value-close",
-]);
 const MAX_GLM5_TOOL_CALL_CLOSE_CANDIDATES = 256;
 const WHITESPACE_RE = /\s/;
 
@@ -114,6 +112,7 @@ export function createGlm5CloseTagScanner(
   const scanner = {
     argValueDepth: 0,
     candidateParts: null,
+    argKeyClose: null,
     candidateStart: -1,
     closeCandidateCount: 0,
     cursor: 0,
@@ -142,12 +141,6 @@ export function queueGlm5CloseScannerText(
   if (text.length > 0) {
     scanner.pendingChunks.push(text);
   }
-}
-
-function hasStructuralRecovery(
-  call: NonNullable<ReturnType<typeof parseGlm5CallBody>>
-): boolean {
-  return call.recoveries.some((code) => STRUCTURAL_RECOVERY_CODES.has(code));
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: this incremental structural scanner keeps candidate selection on one linear pass.
@@ -210,6 +203,11 @@ export function scanGlm5ToolCallClose(
       }
 
       if (!closing) {
+        // The next parallel call starts: a value closed by `</arg_key>` before
+        // the last `</tool_call>` really ended there.
+        if (scanner.argKeyClose) {
+          return scanner.argKeyClose;
+        }
         if (scanner.firstClose && scanner.argValueDepth === 0) {
           return scanner.firstClose;
         }
@@ -218,6 +216,8 @@ export function scanGlm5ToolCallClose(
         continue;
       }
       const close = { end: scanner.cursor, raw, start };
+      // Another `</tool_call>` follows: the value went on past `</arg_key>`.
+      scanner.argKeyClose = null;
       scanner.closeCandidateCount += 1;
       scanner.firstClose ??= close;
       if (scanner.closeCandidateCount > MAX_GLM5_TOOL_CALL_CLOSE_CANDIDATES) {
@@ -241,8 +241,14 @@ export function scanGlm5ToolCallClose(
       if (!parsed && hasExplicitlyClosedGlm5TaggedBody(body)) {
         return close;
       }
-      if (parsed && !hasStructuralRecovery(parsed)) {
+      const kind = parsed
+        ? classifyGlm5CloseCandidate(parsed, endsWithGlm5ArgKeyClose(body))
+        : null;
+      if (kind === "final") {
         return close;
+      }
+      if (kind === "arg-key-close") {
+        scanner.argKeyClose = close;
       }
       if (parsed) {
         scanner.pendingClose ??= close;
