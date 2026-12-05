@@ -1,3 +1,4 @@
+import { stableFullyXmlEscapedPrefix } from "../../../shared/xml-escape";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import { getToolInputPropertySchema } from "../../utils/coercion/tool-call-object-schema";
 import type { ResolvedGlm5ProtocolOptions } from "./call-types";
@@ -20,6 +21,12 @@ import {
 } from "./value-parsing";
 
 interface TaggedArgument {
+  /**
+   * In a snapshot of a call still streaming in, the value ends at a
+   * `</arg_value>` that nothing follows yet: more value text may still come
+   * after it.
+   */
+  closeIsTentative: boolean;
   consumedUntil: number;
   hasPartialValue: boolean;
   nextTagCursor: number;
@@ -97,6 +104,8 @@ function findNextTaggedArgument(options: {
     return {
       kind: "found",
       value: {
+        closeIsTentative:
+          !options.complete && options.tags[valueCloseIndex + 1] === undefined,
         consumedUntil: valueClose.end,
         hasPartialValue: false,
         nextTagCursor: valueCloseIndex + 1,
@@ -119,6 +128,7 @@ function findNextTaggedArgument(options: {
   return {
     kind: "found",
     value: {
+      closeIsTentative: false,
       consumedUntil: options.body.length,
       hasPartialValue: !options.complete,
       nextTagCursor: options.tags.length,
@@ -129,6 +139,35 @@ function findNextTaggedArgument(options: {
   };
 }
 
+/**
+ * The part of a string value still streaming in that the final value is sure
+ * to start with. Whether the value gets XML-decoded is known only once it
+ * ends, so text from its first `&` on waits until then, or until a bare `<`
+ * or `&` shows that it stays raw.
+ */
+function parsePartialTaggedArgumentValue(options: {
+  argument: TaggedArgument;
+  propertySchema: unknown;
+  protocolOptions: ResolvedGlm5ProtocolOptions;
+}): TaggedArgumentValue {
+  if (!isIncrementallyStreamableGlm5StringSchema(options.propertySchema)) {
+    return { kind: "skipped" };
+  }
+  const value = stableFullyXmlEscapedPrefix(
+    normalizeGlm5StringValue({
+      complete: false,
+      mode: options.protocolOptions.stringBoundaryNormalization,
+      value: options.argument.rawValue,
+    })
+  );
+  return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
+    value,
+    options.propertySchema
+  )
+    ? { kind: "skipped" }
+    : { kind: "value", value };
+}
+
 function parseTaggedArgumentValue(options: {
   argument: TaggedArgument;
   propertySchema: unknown;
@@ -136,20 +175,7 @@ function parseTaggedArgumentValue(options: {
   recoveries: string[];
 }): TaggedArgumentValue {
   if (!options.argument.valueIsComplete) {
-    if (!isIncrementallyStreamableGlm5StringSchema(options.propertySchema)) {
-      return { kind: "skipped" };
-    }
-    const value = normalizeGlm5StringValue({
-      complete: false,
-      mode: options.protocolOptions.stringBoundaryNormalization,
-      value: options.argument.rawValue,
-    });
-    return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
-      value,
-      options.propertySchema
-    )
-      ? { kind: "skipped" }
-      : { kind: "value", value };
+    return parsePartialTaggedArgumentValue(options);
   }
 
   const parsed = parseCompletedGlm5Value(
@@ -160,6 +186,11 @@ function parseTaggedArgumentValue(options: {
   );
   if (!parsed.ok) {
     return { kind: "rejected" };
+  }
+  // A decoded value whose close may still turn out to be value text: if the
+  // value goes on, it holds that `</arg_value>`, so it stays raw.
+  if (parsed.decoded && options.argument.closeIsTentative) {
+    return parsePartialTaggedArgumentValue(options);
   }
   if (parsed.recovery) {
     options.recoveries.push(parsed.recovery);

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import { describe, expect, it, vi } from "vitest";
 import { glm5Protocol } from "../../../core/protocols/glm5/protocol";
+import { stopFinishReason, zeroUsage } from "../../test-helpers";
 import {
   extractToolInputDeltas,
   findToolCall,
@@ -212,15 +214,161 @@ describe("glm5Protocol XML-escaped values and the fail-closed rules", () => {
   });
 });
 
+function chunkText(text: string, size: number): string[] {
+  const chunks: string[] = [];
+  for (let start = 0; start < text.length; start += size) {
+    chunks.push(text.slice(start, start + size));
+  }
+  return chunks;
+}
+
+interface StreamHarness {
+  deltas: () => string;
+  finish: () => Promise<LanguageModelV4StreamPart[]>;
+  writeText: (delta: string) => Promise<void>;
+}
+
+function createStreamHarness(protocol = glm5Protocol()): StreamHarness {
+  const transformer = protocol.createStreamParser({ tools: glm5Tools });
+  const writer = transformer.writable.getWriter();
+  const reader = transformer.readable.getReader();
+  const parts: LanguageModelV4StreamPart[] = [];
+  const collect = (async () => {
+    while (true) {
+      const result = await reader.read();
+      if (result.done) {
+        return;
+      }
+      parts.push(result.value);
+    }
+  })();
+  return {
+    deltas: () => extractToolInputDeltas(parts).join(""),
+    async writeText(delta) {
+      await writer.write({ type: "text-delta", id: "fixture", delta });
+    },
+    async finish() {
+      await writer.write({
+        type: "finish",
+        finishReason: stopFinishReason,
+        usage: zeroUsage,
+      });
+      await writer.close();
+      await collect;
+      return parts;
+    },
+  };
+}
+
+const CHUNKED_CASES: { name: string; expected: unknown; text: string }[] = [
+  {
+    name: "an escaped value",
+    text: echoCall("for (let i = 1; i &lt;= 10; i++) { a &amp;&amp; b; }"),
+    expected: { message: "for (let i = 1; i <= 10; i++) { a && b; }" },
+  },
+  {
+    name: "a raw value with literal entities",
+    text: echoCall('text.replace(/&/g, "&amp;").replace(/</g, "&lt;")'),
+    expected: { message: 'text.replace(/&/g, "&amp;").replace(/</g, "&lt;")' },
+  },
+  {
+    name: "a raw value whose bare `&` comes last",
+    text: echoCall("x &lt; y &amp; z && w"),
+    expected: { message: "x &lt; y &amp; z && w" },
+  },
+  {
+    name: "escaped and raw values in one call",
+    text: [
+      "<tool_call>typed_action",
+      "<arg_key>text</arg_key><arg_value>a &lt;b&gt; &#x1F680; c</arg_value>",
+      "<arg_key>truthy_text</arg_key><arg_value>AT&T &amp; co</arg_value>",
+      "<arg_key>count</arg_key><arg_value>7</arg_value>",
+      "<arg_key>nullable_text</arg_key><arg_value>Tom &amp; Jerry</arg_value>",
+      "</tool_call>",
+    ].join(""),
+    expected: {
+      text: "a <b> 🚀 c",
+      truthy_text: "AT&T &amp; co",
+      count: 7,
+      nullable_text: "Tom & Jerry",
+    },
+  },
+  {
+    name: "an escaped value that ends in an entity",
+    text: echoCall("i &lt;"),
+    expected: { message: "i <" },
+  },
+];
+
 describe("glm5Protocol XML-escaped values, stream deltas", () => {
-  it("joins the deltas of a one-chunk escaped call to the final input", async () => {
-    const output = await runProtocolTextDeltaStream({
-      protocol: glm5Protocol(),
-      tools: glm5Tools,
-      chunks: [echoCall("i &lt;= 10")],
+  it.each(CHUNKED_CASES)(
+    "joins the deltas to the final input at every chunk size: $name",
+    async ({ expected, text }) => {
+      for (let size = 1; size <= text.length; size += 1) {
+        const output = await runProtocolTextDeltaStream({
+          protocol: glm5Protocol(),
+          tools: glm5Tools,
+          chunks: chunkText(text, size),
+        });
+        const call = findToolCall(output);
+        expect(JSON.parse(call.input), `size=${size}`).toEqual(expected);
+        expect(extractToolInputDeltas(output).join(""), `size=${size}`).toBe(
+          call.input
+        );
+      }
+    },
+    20_000
+  );
+
+  it("streams the text before the first `&` and holds the rest until the value is known to be raw", async () => {
+    const harness = createStreamHarness();
+    const head = `begin-${"x".repeat(64)} `;
+    await harness.writeText(
+      `<tool_call>echo<arg_key>message</arg_key><arg_value>${head}i &lt;= 10`
+    );
+    await vi.waitFor(() => {
+      expect(harness.deltas()).toContain(head);
     });
+    expect(harness.deltas()).not.toContain("&lt;");
+    expect(harness.deltas()).not.toContain("i <");
+
+    await harness.writeText(` && ${"y".repeat(256)}`);
+    await vi.waitFor(() => {
+      expect(harness.deltas()).toContain("i &lt;= 10 && y");
+    });
+
+    await harness.writeText("</arg_value></tool_call>");
+    const output = await harness.finish();
     const call = findToolCall(output);
     expect(extractToolInputDeltas(output).join("")).toBe(call.input);
-    expect(JSON.parse(call.input)).toEqual({ message: "i <= 10" });
+    expect(JSON.parse(call.input)).toEqual({
+      message: `${head}i &lt;= 10 && ${"y".repeat(256)}`,
+    });
   });
+
+  it.each([
+    ["</tool_call>", { message: "x & y" }],
+    [
+      " more</arg_value></tool_call>",
+      { message: "x &amp; y</arg_value> more" },
+    ],
+  ])(
+    "does not stream a decoded value before its `</arg_value>` is known to close it, then %j",
+    async (rest, expected) => {
+      const harness = createStreamHarness();
+      await harness.writeText(
+        "<tool_call>echo<arg_key>message</arg_key><arg_value>x &amp; y</arg_value>"
+      );
+      await vi.waitFor(() => {
+        expect(harness.deltas()).toContain('"message"');
+      });
+      expect(harness.deltas()).not.toContain("x & y");
+
+      await harness.writeText(rest);
+      const output = await harness.finish();
+      const call = findToolCall(output);
+      expect(extractToolInputDeltas(output).join("")).toBe(call.input);
+      expect(JSON.parse(call.input)).toEqual(expected);
+    }
+  );
 });
