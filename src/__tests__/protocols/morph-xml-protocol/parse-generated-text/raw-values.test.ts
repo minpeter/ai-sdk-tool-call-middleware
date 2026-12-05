@@ -133,6 +133,16 @@ describe("morph-xml raw values: CDATA sections are unwrapped", () => {
     );
   });
 
+  it("keeps markers in another case as written (CDATA markers are case-sensitive)", async () => {
+    // Every boundary scan (call end, argument end, the formatter) only
+    // treats `<![CDATA[` as a section, so the value keeps what was written.
+    await expectSameInBothModes(
+      "<save><html><![cdata[x < y]]></html></save>",
+      [saveTool],
+      { html: "<![cdata[x < y]]>" }
+    );
+  });
+
   it("unwraps CDATA in nested object strings", async () => {
     await expectSameInBothModes(
       "<edit><path>a.js</path><edits><item><oldText><![CDATA[a < b]]></oldText><newText>c</newText></item></edits></edit>",
