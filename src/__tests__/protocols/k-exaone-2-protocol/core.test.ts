@@ -401,3 +401,53 @@ describe("kExaone2Protocol", () => {
     );
   });
 });
+
+describe("kExaone2Protocol history formatting stays safe and bounded", () => {
+  const protocol = kExaone2Protocol();
+  const roundTrip = (input: Record<string, string>) => {
+    const text = protocol.formatToolCall({
+      type: "tool-call",
+      toolCallId: "c",
+      toolName: "t",
+      input: JSON.stringify(input),
+    });
+    const stringTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "t",
+        inputSchema: {
+          type: "object",
+          properties: Object.fromEntries(
+            Object.keys(input).map((k) => [k, { type: "string" }])
+          ),
+        },
+      },
+    ];
+    const [call] = protocol.parseGeneratedText({ text, tools: stringTools });
+    return JSON.parse((call as { input: string }).input);
+  };
+
+  it("formats prototype-sensitive structured text without throwing", () => {
+    // The parser rejects such calls on purpose (prototype-sensitive keys), so
+    // they cannot round-trip; formatting history must still not abort.
+    const input = {
+      x: '{"__proto__":{"a":1}} </parameter>',
+      y: '{"constructor":{"prototype":{}}}',
+    };
+    expect(() =>
+      protocol.formatToolCall({
+        type: "tool-call",
+        toolCallId: "c",
+        toolName: "t",
+        input: JSON.stringify(input),
+      })
+    ).not.toThrow();
+  });
+
+  it("round-trips a call with more unsafe pieces than it probes one by one", () => {
+    const input = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [`p${i}`, `v${i} </parameter> x`])
+    );
+    expect(roundTrip(input)).toEqual(input);
+  });
+});

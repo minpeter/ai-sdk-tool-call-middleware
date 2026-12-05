@@ -101,24 +101,33 @@ function parsesBackExactly(
       ),
     },
   };
-  const parts = historyParser.parseGeneratedText({ text, tools: [tool] });
-  const [call] = parts;
-  if (
-    parts.length !== 1 ||
-    call?.type !== "tool-call" ||
-    call.toolName !== toolName
-  ) {
-    return false;
-  }
   try {
+    const parts = historyParser.parseGeneratedText({ text, tools: [tool] });
+    const [call] = parts;
+    if (
+      parts.length !== 1 ||
+      call?.type !== "tool-call" ||
+      call.toolName !== toolName
+    ) {
+      return false;
+    }
     return (
       JSON.stringify(JSON.parse(call.input)) ===
       JSON.stringify(Object.fromEntries(parameters))
     );
   } catch {
+    // A probe that throws (e.g. on prototype-sensitive structured text) just
+    // means this form does not round-trip; formatting must not abort.
     return false;
   }
 }
+
+/**
+ * Per-piece minimization reparses the whole call once per candidate; past
+ * this many candidates every candidate takes the round-trip-safe form, so
+ * formatting stays bounded on large histories.
+ */
+const MAX_PER_PIECE_PROBES = 8;
 
 /**
  * Writes a call in the native template's bytes (`<function=name>`,
@@ -155,6 +164,9 @@ function formatKExaone2ToolCall(toolCall: LanguageModelV4ToolCall): string {
     return native;
   }
   const allSafe = new Set(candidates);
+  if (candidates.length > MAX_PER_PIECE_PROBES) {
+    return renderKExaone2ToolCall(toolName, parameters, allSafe);
+  }
   // A piece stays native when the call still parses back with it native and
   // every other candidate safe.
   const needsSafe = new Set(

@@ -92,11 +92,22 @@ export function buildSchemaParamNameMap(
   if (!properties || typeof properties !== "object") {
     return null;
   }
-  const map = new Map<string, string>();
+  const byFold = new Map<string, string[]>();
   for (const key of Object.keys(properties)) {
     // Same fold as the scanned text, so the tag name read there finds it.
     const lower = toLowerCaseSameLength(key);
     if (!QWEN3CODER_RESERVED_TAG_NAMES.has(lower)) {
+      byFold.set(lower, [...(byFold.get(lower) ?? []), key]);
+    }
+  }
+  const map = new Map<string, string>();
+  for (const [lower, keys] of byFold) {
+    // Several properties can fold to one bare tag name (`Path`/`path`,
+    // `İ`/`i`). Prefer the one already spelled in the folded form; if none
+    // is, a bare tag can't say which it means, so it maps to none. The
+    // canonical `<parameter=…>` form still names each property exactly.
+    const key = keys.length === 1 ? keys[0] : keys.find((k) => k === lower);
+    if (key !== undefined) {
       map.set(lower, key);
     }
   }

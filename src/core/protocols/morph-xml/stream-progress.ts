@@ -29,11 +29,15 @@ function itemsFitObjectSchema(
   if (!Array.isArray(value)) {
     return true;
   }
-  if (getSchemaType(getArrayItemSchema(schemaProperty)) !== "object") {
+  const itemSchema = getArrayItemSchema(schemaProperty);
+  if (getSchemaType(itemSchema) !== "object") {
     return true;
   }
-  return value.every(
-    (item) => item !== null && typeof item === "object" && !Array.isArray(item)
+  const nullAllowed = schemaAllowsNull(itemSchema);
+  return value.every((item) =>
+    item === null
+      ? nullAllowed
+      : typeof item === "object" && !Array.isArray(item)
   );
 }
 
