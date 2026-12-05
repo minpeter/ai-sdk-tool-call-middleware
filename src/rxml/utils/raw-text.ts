@@ -103,7 +103,8 @@ export function readRawStringValue(
     literalLtMarker !== undefined &&
     literalLtMarker.length > 0 &&
     raw.includes(literalLtMarker);
-  return unwrapCdataSections(hadBareLt ? raw : decodeIfFullyXmlEscaped(raw));
+  const decoded = hadBareLt ? raw : decodeIfFullyXmlEscaped(raw);
+  return decoded === raw ? unwrapCdataSections(raw) : decoded;
 }
 
 /**

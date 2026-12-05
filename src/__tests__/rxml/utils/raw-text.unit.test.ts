@@ -12,6 +12,7 @@ describe("readRawStringValue", () => {
     ['replace(/&/g, "&amp;")', 'replace(/&/g, "&amp;")'],
     ["<![CDATA[Tom &amp; Jerry]]>", "Tom &amp; Jerry"],
     ["a &amp; <![CDATA[<b>]]>", "a &amp; <b>"],
+    ["&lt;![CDATA[x]]&gt;", "<![CDATA[x]]>"],
     ["plain", "plain"],
   ])("reads %j as %j", (raw, expected) => {
     expect(readRawStringValue(raw)).toBe(expected);
@@ -33,6 +34,8 @@ describe("readRawStringValuePrefix", () => {
       'replace(/&/g, "&amp;") &lt;',
       "a &lt; b <![CDATA[&amp;]]> c",
       "<![CDATA[x &amp; y]]> &lt;",
+      "&lt;![CDATA[x]]&gt;",
+      "prefix &lt;![CDATA[x]]&gt;",
       "x &#60; y &#x3C; z",
     ];
     for (const value of values) {
