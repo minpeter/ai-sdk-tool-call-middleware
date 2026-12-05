@@ -122,6 +122,22 @@ export function createQwenStreamCallLifecycle({
     });
   };
 
+  /**
+   * Whether a failed call's original text reaches the output: the fallback
+   * option is on, the text is not hidden, and it holds no prototype-sensitive
+   * key (emitFailedBufferedToolInputLifecycle redacts those). onError uses
+   * this so its message says what was emitted.
+   */
+  const emitsRawTextOnError = (
+    rawToolCallText: string | null,
+    hidden = false
+  ): boolean =>
+    !hidden &&
+    shouldEmitRawToolCallTextOnError(options) &&
+    typeof rawToolCallText === "string" &&
+    rawToolCallText.length > 0 &&
+    !toolCallTextHasPrototypeSensitiveKey(rawToolCallText);
+
   const failUnresolvedStreamingCall = (params: {
     callState: StreamingCallState;
     controller: StreamController;
@@ -142,7 +158,7 @@ export function createQwenStreamCallLifecycle({
       },
     });
     options?.onError?.(
-      shouldEmitRaw && rawToolCallText
+      emitsRawTextOnError(rawToolCallText)
         ? "Could not resolve qwen3CoderProtocol tool name for tool call; emitting original text."
         : "Could not resolve qwen3CoderProtocol tool name for tool call",
       {
@@ -178,10 +194,9 @@ export function createQwenStreamCallLifecycle({
         flushText(controller, rawText);
       },
     });
+    // The buffered input and the raw text are always hidden here.
     options?.onError?.(
-      shouldEmitRaw
-        ? "Could not process streaming qwen3CoderProtocol XML tool call; emitting original text."
-        : "Could not process streaming qwen3CoderProtocol XML tool call.",
+      "Could not process streaming qwen3CoderProtocol XML tool call.",
       {
         toolCallId: callState.toolCallId,
         toolCall: safeToolCallMetadataText(rawToolCallText),
@@ -234,21 +249,21 @@ export function createQwenStreamCallLifecycle({
         args: callState.args,
       });
     } catch (error) {
-      const shouldEmitRaw = shouldEmitRawToolCallTextOnError(options);
+      const hidden = isPrototypeSensitiveToolCallInputError(error);
       emitFailedBufferedToolInputLifecycle({
         bufferedParts: callState.pendingToolInputParts,
         controller,
         id: callState.toolCallId,
-        emitRawToolCallTextOnError: shouldEmitRaw,
+        emitRawToolCallTextOnError: shouldEmitRawToolCallTextOnError(options),
         endInputOnError: callState.hasEmittedStart,
-        hideBufferedInputOnError: isPrototypeSensitiveToolCallInputError(error),
+        hideBufferedInputOnError: hidden,
         rawToolCallText,
         emitRawText: (rawText) => {
           flushText(controller, rawText);
         },
       });
       options?.onError?.(
-        shouldEmitRaw && rawToolCallText
+        emitsRawTextOnError(rawToolCallText, hidden)
           ? "Could not process streaming qwen3CoderProtocol XML tool call; emitting original text."
           : "Could not process streaming qwen3CoderProtocol XML tool call.",
         {
@@ -282,12 +297,11 @@ export function createQwenStreamCallLifecycle({
     callState: StreamingCallState,
     rawToolCallText: string
   ): void => {
-    const shouldEmitRaw = shouldEmitRawToolCallTextOnError(options);
     emitFailedBufferedToolInputLifecycle({
       bufferedParts: callState.pendingToolInputParts,
       controller,
       id: callState.toolCallId,
-      emitRawToolCallTextOnError: shouldEmitRaw,
+      emitRawToolCallTextOnError: shouldEmitRawToolCallTextOnError(options),
       endInputOnError: callState.hasEmittedStart,
       rawToolCallText,
       emitRawText: (rawText) => {
@@ -295,7 +309,7 @@ export function createQwenStreamCallLifecycle({
       },
     });
     options?.onError?.(
-      shouldEmitRaw
+      emitsRawTextOnError(rawToolCallText)
         ? "Dropped a streaming qwen3CoderProtocol tool call cut off inside a parameter at finish; emitting original text."
         : "Dropped a streaming qwen3CoderProtocol tool call cut off inside a parameter at finish.",
       {
