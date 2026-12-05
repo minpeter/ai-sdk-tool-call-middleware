@@ -97,6 +97,22 @@ function consumeArgValueSelectionTag(
   }
 }
 
+function consumeToolCallOpenTag(
+  state: CloseSelectionScanState
+): ClosedGlm5CallSelection | null {
+  if (state.argKeyClose) {
+    return { ...state.argKeyClose, rejected: false };
+  }
+  if (state.first && state.argValueDepth === 0) {
+    return { ...state.first, rejected: false };
+  }
+  if (state.argValueDepth === 0) {
+    state.nestedToolCallOutsideArgValue = true;
+  }
+  state.nestedToolCallSeen = true;
+  return null;
+}
+
 function consumeToolCallCloseCandidate(
   state: CloseSelectionScanState,
   close: Glm5TagMatch,
@@ -203,16 +219,10 @@ export function selectClosedGlm5Call(options: {
       continue;
     }
     if (!closing) {
-      if (state.argKeyClose) {
-        return { ...state.argKeyClose, rejected: false };
+      const decided = consumeToolCallOpenTag(state);
+      if (decided) {
+        return decided;
       }
-      if (state.first && state.argValueDepth === 0) {
-        return { ...state.first, rejected: false };
-      }
-      if (state.argValueDepth === 0) {
-        state.nestedToolCallOutsideArgValue = true;
-      }
-      state.nestedToolCallSeen = true;
       continue;
     }
     const close: Glm5TagMatch = {
