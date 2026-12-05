@@ -15,19 +15,37 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** The array schema itself, or a nullable array's array branch. */
+function arraySchemaRecord(
+  arraySchema: unknown
+): Record<string, unknown> | undefined {
+  const record = asRecord(unwrapJsonSchema(arraySchema));
+  if (
+    !record ||
+    record.items !== undefined ||
+    record.prefixItems !== undefined
+  ) {
+    return record;
+  }
+  const branch = nullableBranch(record);
+  return branch === undefined ? record : asRecord(unwrapJsonSchema(branch));
+}
+
 /**
  * The `items` schema of an array schema, or of a nullable array's array
  * branch (`prefixItems` are left to coercion).
  */
 export function getArrayItemSchema(arraySchema: unknown): unknown {
-  const record = asRecord(unwrapJsonSchema(arraySchema));
-  if (!record || record.items !== undefined) {
-    return record?.items;
-  }
-  const branch = nullableBranch(record);
-  return branch === undefined
-    ? undefined
-    : asRecord(unwrapJsonSchema(branch))?.items;
+  return arraySchemaRecord(arraySchema)?.items;
+}
+
+/** The schema of the item at `index`: its `prefixItems` entry, or `items`. */
+function itemSchemaAt(arraySchema: unknown, index: number): unknown {
+  const record = arraySchemaRecord(arraySchema);
+  const prefix = record?.prefixItems;
+  return Array.isArray(prefix) && index < prefix.length
+    ? prefix[index]
+    : record?.items;
 }
 
 function readItem(
@@ -106,7 +124,10 @@ export function readWrappedArrayItems(
     key = itemWrapperKey(current, itemSchema);
   }
   const items = Array.isArray(current) ? current : [current];
-  return items.map((item) => readItem(item, itemSchema, textNodeName));
+  // Tuple items are read with their own schema: a string `01` stays `01`.
+  return items.map((item, index) =>
+    readItem(item, itemSchemaAt(arraySchema, index), textNodeName)
+  );
 }
 
 function isBlankString(value: unknown): boolean {

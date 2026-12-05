@@ -151,6 +151,23 @@ describe("morph-xml formatToolCall round trip", () => {
     );
   });
 
+  it("round-trips a tuple whose string items look like numbers", async () => {
+    const tupleTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "pair",
+      inputSchema: {
+        type: "object",
+        properties: {
+          pair: {
+            type: "array",
+            prefixItems: [S, { type: "number" }, S],
+          },
+        },
+      },
+    };
+    await expectRoundTrip("pair", { pair: ["01", 2, "1.0"] }, [tupleTool]);
+  });
+
   it.each([
     ["leading and trailing whitespace", "  lead\n\ttrail \n"],
     ["entities", "a &amp; b &lt;c&gt; &#39; &#x26;"],
