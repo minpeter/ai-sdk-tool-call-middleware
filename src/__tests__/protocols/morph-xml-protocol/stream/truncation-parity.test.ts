@@ -70,6 +70,10 @@ describe("morph-xml: a call the output ends inside", () => {
       "<write_file>\n<path>a</path>\n<content>done</cont",
     ],
     ["inside an argument's opening tag", "<write_file>\n<path>a</path>\n<cont"],
+    [
+      "inside an opening tag that starts like the tool name",
+      "<write_file>\n<path>a</path>\n<write",
+    ],
     ["right after the opening tool tag", "<write_file>\n"],
     [
       "inside a nested array item",
