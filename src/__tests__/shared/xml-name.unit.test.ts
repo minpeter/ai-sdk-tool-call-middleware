@@ -30,4 +30,10 @@ describe("shared XML name rule", () => {
     expect(xmlNameCharsEndAt("</ x>", 2)).toBe(2);
     expect(xmlNameCharsEndAt("<𐐀.b>", 1)).toBe(5);
   });
+
+  it("returns the position unchanged at or past the end of the input", () => {
+    expect(xmlNameEndAt("<a", 2)).toBe(2);
+    expect(xmlNameCharsEndAt("<a", 2)).toBe(2);
+    expect(xmlNameCharsEndAt("<a", 5)).toBe(5);
+  });
 });
