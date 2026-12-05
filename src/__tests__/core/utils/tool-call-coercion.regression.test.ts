@@ -1,5 +1,5 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   coerceToolCallInput,
   coerceToolCallPart,
@@ -1146,13 +1146,94 @@ describe("tool-call coercion regression coverage", () => {
     ).toBe(true);
     expect(
       toolCallTextHasPrototypeSensitiveKey(
-        `${"<tool_call ".repeat(2000)}>${" ".repeat(2000)}not json constructor`
+        "<tool attr='1<2'>constructor: a\nnext: 1</tool>"
       )
-    ).toBe(false);
+    ).toBe(true);
     expect(
       toolCallTextHasPrototypeSensitiveKey(
         `${"<tool_call ".repeat(2000)}>__proto__: 1`
       )
     ).toBe(true);
+  });
+
+  it("scans pathological repeated markers and >constructor: inputs in linear work", () => {
+    const { indexOf, lastIndexOf } = String.prototype;
+    const { exec, test } = RegExp.prototype;
+    const measureWork = (input: string, expected: boolean): number => {
+      let work = 0;
+      const indexSpy = vi
+        .spyOn(String.prototype, "indexOf")
+        .mockImplementation(function (this: string, search, from) {
+          const at = indexOf.call(this, search, from);
+          if (this.length === input.length) {
+            work += (at === -1 ? this.length : at) - (from ?? 0) + 1;
+          }
+          return at;
+        });
+      const lastIndexSpy = vi
+        .spyOn(String.prototype, "lastIndexOf")
+        .mockImplementation(function (this: string, search, from) {
+          const start = from ?? this.length;
+          const at = lastIndexOf.call(this, search, from);
+          if (this.length === input.length) {
+            work += start - (at === -1 ? 0 : at) + 1;
+          }
+          return at;
+        });
+      const execSpy = vi
+        .spyOn(RegExp.prototype, "exec")
+        .mockImplementation(function (this: RegExp, str) {
+          work += 1;
+          return exec.call(this, str);
+        });
+      const testSpy = vi
+        .spyOn(RegExp.prototype, "test")
+        .mockImplementation(function (this: RegExp, str) {
+          work += 1;
+          return test.call(this, str);
+        });
+      try {
+        expect(toolCallTextHasPrototypeSensitiveKey(input)).toBe(expected);
+      } finally {
+        indexSpy.mockRestore();
+        lastIndexSpy.mockRestore();
+        execSpy.mockRestore();
+        testSpy.mockRestore();
+      }
+      return work;
+    };
+
+    const cases: [name: string, input: string, expected: boolean][] = [
+      [
+        "repeated <tool_call before shared >",
+        `${"<tool_call ".repeat(2000)}>${" ".repeat(2000)}not json constructor`,
+        false,
+      ],
+      [
+        "repeated >constructor: without newlines",
+        `<a ${">constructor: ".repeat(2000)}tail`,
+        false,
+      ],
+      [
+        "repeated <a >constructor: without newlines",
+        `${"<a >constructor: ".repeat(2000)}tail`,
+        false,
+      ],
+      [
+        "bare > followed by spaces and constructor",
+        `>${" ".repeat(4000)}X constructor`,
+        false,
+      ],
+      [
+        ">constructor: followed by spaces",
+        `<a >constructor:${" ".repeat(4000)}X`,
+        false,
+      ],
+    ];
+
+    for (const [name, input, expected] of cases) {
+      const work = measureWork(input, expected);
+      expect(work, name).toBeLessThan(input.length * 8);
+    }
   });
 });
