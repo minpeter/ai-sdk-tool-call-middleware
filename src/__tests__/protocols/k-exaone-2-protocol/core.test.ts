@@ -444,10 +444,44 @@ describe("kExaone2Protocol history formatting stays safe and bounded", () => {
     ).not.toThrow();
   });
 
+  const format = (input: Record<string, string>) =>
+    protocol.formatToolCall({
+      type: "tool-call",
+      toolCallId: "c",
+      toolName: "t",
+      input: JSON.stringify(input),
+    });
+  const cdataCount = (text: string) =>
+    (text.match(/<!\[CDATA\[/g) ?? []).length;
+
   it("round-trips a call with more unsafe pieces than it probes one by one", () => {
     const input = Object.fromEntries(
       Array.from({ length: 40 }, (_, i) => [`p${i}`, `v${i} </parameter> x`])
     );
+    expect(roundTrip(input)).toEqual(input);
+  });
+
+  // One value that cannot stay native (`</parameter>`) forces per-piece
+  // probing; `a </tool> b` values parse back natively but are candidates.
+  it("keeps harmless candidates native while it probes them one by one", () => {
+    const input = {
+      bad: "x </parameter> y",
+      h1: "a </tool> b",
+      h2: "a </tool> c",
+    };
+    expect(cdataCount(format(input))).toBe(1);
+    expect(roundTrip(input)).toEqual(input);
+  });
+
+  it("stops probing past the cap and writes every candidate safe", () => {
+    const input = {
+      bad: "x </parameter> y",
+      ...Object.fromEntries(
+        Array.from({ length: 9 }, (_, i) => [`h${i}`, `a </tool> ${i}`])
+      ),
+    };
+    // Unbounded minimization would leave only `bad` in CDATA.
+    expect(cdataCount(format(input))).toBe(10);
     expect(roundTrip(input)).toEqual(input);
   });
 });
