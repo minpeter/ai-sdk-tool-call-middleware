@@ -9,6 +9,9 @@ import {
   uiTarsToolMiddleware,
 } from "../../community";
 
+// A value that starts on its own line after its open tag.
+const PADDED_VALUE_RE = /<(location|parameter_name|recipient)>\s*\n/;
+
 function requireTransformParams(value: unknown): (args: {
   params: {
     prompt: LanguageModelV4Prompt;
@@ -105,7 +108,7 @@ describe("community middleware prompt templates", () => {
     const text = String(out.prompt[0]?.content ?? "");
     expect(text).toContain("<location>San Francisco</location>");
     expect(text).toContain("<parameter_name>value</parameter_name>");
-    expect(text).not.toMatch(/<(location|parameter_name|recipient)>\s*\n/);
+    expect(text).not.toMatch(PADDED_VALUE_RE);
   });
 
   it("sijawaraDetailedXmlToolMiddleware renders Input Examples", async () => {
