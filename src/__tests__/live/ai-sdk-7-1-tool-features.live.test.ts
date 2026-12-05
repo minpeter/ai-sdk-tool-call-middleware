@@ -34,8 +34,10 @@ import {
 
 // Live compatibility sweep for AI SDK 7.1 tool features (toolSearch +
 // deferLoading, cross-turn discovery, code mode) through every text protocol.
-// Needs MORPH_API_KEY; optional MORPH_MODELS (comma list), LIVE_RESULTS (path).
-const { MORPH_API_KEY, MORPH_MODELS, LIVE_RESULTS } = process.env;
+// Paid, multi-minute sweep: runs only with LIVE_TESTS=1 and MORPH_API_KEY, so a
+// key left in the environment never turns `pnpm test` into a live run.
+// Optional: MORPH_MODELS (comma list), LIVE_RESULTS (JSON output path).
+const { LIVE_TESTS, MORPH_API_KEY, MORPH_MODELS, LIVE_RESULTS } = process.env;
 const MODELS = (
   MORPH_MODELS ??
   "morph-dsv4flash,morph-dsv41flash-1017,morph-dsv4flash-0731,deepseek/deepseek-v4-flash,morph-kimik3,morph-kimik31,morph-kimik3-fast,kimi-latest"
@@ -379,7 +381,7 @@ async function pool<T>(jobs: (() => Promise<T>)[], size: number) {
   return out;
 }
 
-describe.skipIf(!MORPH_API_KEY)(
+describe.skipIf(!(LIVE_TESTS === "1" && MORPH_API_KEY))(
   "AI SDK 7.1 tool features against live Morph models",
   () => {
     it("sweeps models × protocols × scenarios", {

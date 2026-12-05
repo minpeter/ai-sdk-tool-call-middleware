@@ -205,6 +205,15 @@ const PROGRAM = [
   "return { ok: gap[0] > 0 && demand.requestedUnits < 100, note: `gap=${gap[0]}` };",
 ].join("\n");
 
+// Markup-looking code that XML-style parsers have to keep as text.
+const TRICKY_PROGRAM = [
+  'const close = "</" + "div>";',
+  "const php = '<?php';",
+  "// <!-- not a comment, <!b either",
+  "if (a <b) { return 1; }",
+  "return [a <b, close.length, php.length];",
+].join("\n");
+
 function codeModeOptions(
   model: MockLanguageModelV4,
   middleware: LanguageModelMiddleware | LanguageModelMiddleware[],
@@ -311,6 +320,24 @@ describe("AI SDK 7.1 tool features through the text protocols", () => {
         });
 
         for (const variant of ["formatted", "raw"] as const) {
+          it(`keeps markup-looking code exact (${variant} model output)`, async () => {
+            const output =
+              variant === "formatted"
+                ? formatCall(protocol, "code_mode", { js: TRICKY_PROGRAM })
+                : raw(TRICKY_PROGRAM);
+            const { model } = scriptedModel([output, "Done."]);
+            const { steps } = await run(
+              mode,
+              codeModeOptions(model, middleware)
+            );
+
+            const call = steps[0]?.toolCalls[0];
+            expect(call?.toolName).toBe("code_mode");
+            expect(
+              (call?.input as { js?: string } | undefined)?.js?.trimEnd()
+            ).toBe(TRICKY_PROGRAM);
+          });
+
           it(`runs a code-mode program (${variant} model output)`, async () => {
             const output =
               variant === "formatted"

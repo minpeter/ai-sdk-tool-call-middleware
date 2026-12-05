@@ -37,6 +37,12 @@ function isRejectedGlm5Call(options: Glm5CallBodyOptions): boolean {
   );
 }
 
+/** `__proto__`, `constructor`, `toString`, ... would resolve to inherited members
+ * in a consumer that looks tools up by plain property access. */
+function isPrototypeSensitiveToolName(name: string): boolean {
+  return name === "prototype" || name in Object.prototype;
+}
+
 /** The tool name to use and the recovery codes that choosing it implies. */
 function resolveCallName(
   rawName: string,
@@ -56,7 +62,10 @@ function resolveCallName(
   if (
     options.allowUndeclaredTool === true &&
     options.complete &&
-    UNDECLARED_TOOL_NAME_RE.test(rawName)
+    UNDECLARED_TOOL_NAME_RE.test(rawName) &&
+    !isPrototypeSensitiveToolName(rawName) &&
+    // Nothing to resolve against: any nested call is structurally ambiguous.
+    !options.body.includes("<tool_call>")
   ) {
     return { recoveries: ["undeclared-tool-name"], toolName: rawName };
   }

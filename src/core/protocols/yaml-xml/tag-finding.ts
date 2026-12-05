@@ -19,20 +19,39 @@ function findClosingTagEnd(
 ): number {
   let pos = contentStart;
   let depth = 1;
+  // `>` positions only move forward, so one lookup serves every `<` before it.
+  // Reusing it keeps the scan linear even for long runs of bare `<`.
+  let gtFrom = -1;
+  let gtAt = -1;
+  const nextGt = (from: number) => {
+    if (gtFrom !== -1 && from >= gtFrom && (gtAt === -1 || gtAt >= from)) {
+      return gtAt;
+    }
+    gtFrom = from;
+    gtAt = text.indexOf(">", from);
+    return gtAt;
+  };
 
   while (pos < text.length) {
     const ltIdx = text.indexOf("<", pos);
     if (ltIdx === -1) {
       break;
     }
+    const gtIdx = nextGt(ltIdx);
+    if (gtIdx === -1) {
+      break;
+    }
+    // A `<` with another `<` before its `>` is not markup (`a < b`, `"</"`,
+    // `<?php` without `?>`). Jumping to that `>` could land inside our own
+    // `</toolName>` and skip it, so continue at the next `<` instead.
+    const nextLt = text.indexOf("<", ltIdx + 1);
+    if (nextLt !== -1 && nextLt < gtIdx) {
+      pos = nextLt;
+      continue;
+    }
 
     const next = text[ltIdx + 1];
     if (next === "/") {
-      const gtIdx = text.indexOf(">", ltIdx);
-      if (gtIdx === -1) {
-        break;
-      }
-
       let p = ltIdx + 2;
       while (p < gtIdx && WHITESPACE_REGEX.test(text[p])) {
         p += 1;
@@ -41,9 +60,7 @@ function findClosingTagEnd(
       while (p < gtIdx && NAME_CHAR_RE.test(text.charAt(p))) {
         p += 1;
       }
-      const name = text.slice(nameStart, p);
-
-      if (name === toolName) {
+      if (text.slice(nameStart, p) === toolName) {
         depth -= 1;
         if (depth === 0) {
           return gtIdx + 1;
@@ -51,27 +68,18 @@ function findClosingTagEnd(
       }
       pos = gtIdx + 1;
     } else if (next === "!" || next === "?") {
-      const gtIdx = text.indexOf(">", ltIdx);
-      pos = gtIdx === -1 ? text.length : gtIdx + 1;
+      pos = gtIdx + 1;
     } else {
       let p = ltIdx + 1;
-      while (p < text.length && WHITESPACE_REGEX.test(text[p])) {
+      while (p < gtIdx && WHITESPACE_REGEX.test(text[p])) {
         p += 1;
       }
       const nameStart = p;
-      while (p < text.length && NAME_CHAR_RE.test(text.charAt(p))) {
+      while (p < gtIdx && NAME_CHAR_RE.test(text.charAt(p))) {
         p += 1;
       }
       const name = text.slice(nameStart, p);
-
-      const gtIdx = text.indexOf(">", p);
-      if (gtIdx === -1) {
-        break;
-      }
-      // A bare `<` in a YAML value (`a < b`) is not a tag. Jumping to the next
-      // `>` would land inside our own `</toolName>` and skip it.
-      const nextLt = text.indexOf("<", ltIdx + 1);
-      if (name === "" || (nextLt !== -1 && nextLt < gtIdx)) {
+      if (name === "") {
         pos = ltIdx + 1;
         continue;
       }

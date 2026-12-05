@@ -205,7 +205,17 @@ export function extractGlm5ToolCallSegments(options: {
       }
       break;
     }
-    if (selected.parsed) {
+    if (
+      selected.parsed ||
+      (options.protocolOptions.surfaceUndeclaredToolCalls &&
+        parseGlm5CallBody({
+          allowUndeclaredTool: true,
+          body: options.text.slice(open.end, selected.close.start),
+          complete: true,
+          protocolOptions: options.protocolOptions,
+          tools: options.tools,
+        }))
+    ) {
       segments.push(options.text.slice(open.start, selected.close.end));
     }
     cursor = selected.close.end;

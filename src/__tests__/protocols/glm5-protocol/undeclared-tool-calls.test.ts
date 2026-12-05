@@ -77,6 +77,15 @@ describe("glm5Protocol surfaceUndeclaredToolCalls", () => {
       "<tool_call>search_flights<arg_key>__proto__</arg_key><arg_value>x</arg_value></tool_call>",
     ],
     ["a name that is not an identifier", "<tool_call>not a name</tool_call>"],
+    ["the name __proto__", "<tool_call>__proto__</tool_call>"],
+    [
+      "the name constructor",
+      "<tool_call>constructor<arg_key>a</arg_key><arg_value>1</arg_value></tool_call>",
+    ],
+    [
+      "an undeclared call nested in an undeclared call",
+      "<tool_call>search_flights<arg_key>q</arg_key><arg_value>a <tool_call>book</tool_call></arg_value></tool_call>",
+    ],
     [
       "an unterminated call",
       "<tool_call>search_flights<arg_key>q</arg_key><arg_value>a</arg_value>",
@@ -85,6 +94,24 @@ describe("glm5Protocol surfaceUndeclaredToolCalls", () => {
     const { generated, streamed } = await both(text);
     expect(generated.filter((c) => c.toolName !== "ping")).toEqual([]);
     expect(streamed.filter((c) => c.toolName !== "ping")).toEqual([]);
+  });
+
+  it("does not surface the JSON call form", async () => {
+    const { generated, streamed } = await both(
+      '<tool_call>{"name":"search_flights","arguments":{"to":"ICN"}}</tool_call>'
+    );
+    expect(generated).toEqual([]);
+    expect(streamed).toEqual([]);
+  });
+
+  it("records a surfaced call's source text for the debug summary", () => {
+    const text = "Searching.<tool_call>search_flights</tool_call>";
+    expect(
+      surfacing().extractToolCallSegments?.({ text, tools: glm5Tools })
+    ).toEqual(["<tool_call>search_flights</tool_call>"]);
+    expect(
+      glm5Protocol().extractToolCallSegments?.({ text, tools: glm5Tools })
+    ).toEqual([]);
   });
 
   it("keeps a call inside Markdown code non-executable", async () => {

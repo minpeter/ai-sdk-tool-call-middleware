@@ -5,20 +5,24 @@ import type {
 } from "@ai-sdk/provider";
 
 /**
- * A tool-enabled call that ends with neither visible text nor a tool call.
+ * A tool-enabled call whose raw model output (before protocol parsing) has no
+ * visible text, tool call or file.
  *
  * Seen in practice with reasoning models served behind OpenAI-compatible
  * endpoints: the model writes its tool call with native special tokens, and
  * because the middleware sends no `tools`, the server strips those tokens and
- * returns only the reasoning. Nothing reaches the protocol parser.
+ * returns only the reasoning. Nothing reaches the protocol parser. Calls the
+ * parser itself drops are not empty responses; they have their own onError
+ * diagnostics.
+ *
+ * Reported through a warning and providerMetadata only, never through onError:
+ * onError carries parser diagnostics, and callers (including this repo's
+ * benchmark harness) count every onError message as a parser error.
  */
 export interface EmptyResponse {
   finishReason: string;
   reasoning: boolean;
 }
-
-export const EMPTY_RESPONSE_DIAGNOSTIC =
-  "Model returned no text and no tool call.";
 
 export function describeEmptyResponse({
   finishReason,
@@ -57,6 +61,7 @@ export function finishReasonName(
   return finishReason?.unified ?? "unknown";
 }
 
+/** Pass the provider's raw content, before protocol parsing. */
 export function findEmptyResponse(
   content: LanguageModelV4Content[],
   finishReason: string
@@ -64,7 +69,9 @@ export function findEmptyResponse(
   const hasOutput = content.some(
     (part) =>
       (part.type === "text" && part.text.trim() !== "") ||
-      (part.type === "tool-call" && !part.providerExecuted)
+      part.type === "tool-call" ||
+      part.type === "tool-result" ||
+      part.type === "file"
   );
   if (hasOutput) {
     return;

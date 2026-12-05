@@ -120,25 +120,116 @@ function isIndexTagAt(xml: string, pos: number): boolean {
   return INDEX_TAG_RE.test(remaining);
 }
 
+/** indexOf with a reusable forward cache: lookups only move forward, so the
+ * last hit serves every position before it and the whole pass stays linear. */
+function forwardFinder(xml: string, needle: string) {
+  let from = -1;
+  let at = -1;
+  return (position: number): number => {
+    if (from !== -1 && position >= from && (at === -1 || at >= position)) {
+      return at;
+    }
+    from = position;
+    at = xml.indexOf(needle, position);
+    return at;
+  };
+}
+
+const CLOSE_TAG_AT_RE = /<\/[A-Za-z0-9_:][A-Za-z0-9_:.-]*\s*>/y;
+const DECLARATION_AT_RE = /<![A-Z]/y;
+
+function matchesAt(re: RegExp, xml: string, position: number): boolean {
+  re.lastIndex = position;
+  return re.test(xml);
+}
+
+/**
+ * Escapes every `<` that does not start real markup, so code and prose in
+ * string values (`a <b`, `"</"`, `<?php` without `?>`, `<!b`) parse as text
+ * instead of becoming unclosed elements that later repairs corrupt.
+ */
 function escapeInvalidLt(xml: string): string {
   const len = xml.length;
-  let out = "";
-  for (let i = 0; i < len; i += 1) {
-    const ch = xml[i];
-    if (ch === "<") {
-      const next = i + 1 < len ? xml[i + 1] : "";
-      const isValidStart =
-        NAME_START_CHAR_RE.test(next) ||
-        next === "/" ||
-        next === "!" ||
-        next === "?";
-      const isIndexTag = !isValidStart && isIndexTagAt(xml, i);
-      if (!(isValidStart || isIndexTag)) {
-        out += "&lt;";
-        continue;
+  const nextGt = forwardFinder(xml, ">");
+  const nextLt = forwardFinder(xml, "<");
+  const nextPiEnd = forwardFinder(xml, "?>");
+  const nextCommentEnd = forwardFinder(xml, "-->");
+  const nextCdataEnd = forwardFinder(xml, "]]>");
+
+  const isOpenTagAt = (at: number): boolean => {
+    let p = at + 1;
+    while (p < len && NAME_CHAR_RE.test(xml[p])) {
+      p += 1;
+    }
+    const after = xml[p] ?? "";
+    if (!(after === ">" || after === "/" || WHITESPACE_REGEX.test(after))) {
+      return false;
+    }
+    const gt = nextGt(p);
+    const lt = nextLt(at + 1);
+    return gt !== -1 && (lt === -1 || lt > gt);
+  };
+
+  const isMarkupAt = (at: number): boolean => {
+    const next = at + 1 < len ? xml[at + 1] : "";
+    if (next === "/") {
+      return matchesAt(CLOSE_TAG_AT_RE, xml, at);
+    }
+    if (next === "?") {
+      return nextPiEnd(at + 2) !== -1;
+    }
+    if (next === "!") {
+      if (xml.startsWith("<!--", at)) {
+        return nextCommentEnd(at + 4) !== -1;
       }
+      if (xml.startsWith("<![CDATA[", at)) {
+        return nextCdataEnd(at + 9) !== -1;
+      }
+      return matchesAt(DECLARATION_AT_RE, xml, at);
+    }
+    if (NAME_START_CHAR_RE.test(next)) {
+      return isOpenTagAt(at);
+    }
+    return isIndexTagAt(xml, at);
+  };
+
+  // CDATA, comments and processing instructions are literal: copy them through
+  // their terminator untouched (escaping inside CDATA would change its text).
+  const literalEndAt = (at: number): number => {
+    if (xml.startsWith("<![CDATA[", at)) {
+      return nextCdataEnd(at + 9) + 3;
+    }
+    if (xml.startsWith("<!--", at)) {
+      return nextCommentEnd(at + 4) + 3;
+    }
+    if (xml[at + 1] === "?") {
+      return nextPiEnd(at + 2) + 2;
+    }
+    return -1;
+  };
+
+  let out = "";
+  let i = 0;
+  while (i < len) {
+    const ch = xml[i];
+    if (ch !== "<") {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (!isMarkupAt(i)) {
+      out += "&lt;";
+      i += 1;
+      continue;
+    }
+    const literalEnd = literalEndAt(i);
+    if (literalEnd > i) {
+      out += xml.slice(i, literalEnd);
+      i = literalEnd;
+      continue;
     }
     out += ch;
+    i += 1;
   }
   return out;
 }

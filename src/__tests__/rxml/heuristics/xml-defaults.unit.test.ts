@@ -191,6 +191,26 @@ describe("default-heuristics", () => {
       expect(escapeInvalidLt("<abc123>")).toBe("<abc123>"); // digits OK after first char
     });
 
+    it("escapes a < that only looks like markup", () => {
+      expect(escapeInvalidLt("if (a <b) x;</js>")).toBe("if (a &lt;b) x;</js>");
+      expect(escapeInvalidLt('s = "</" + t;')).toBe('s = "&lt;/" + t;');
+      expect(escapeInvalidLt("x = '<?php';")).toBe("x = '&lt;?php';");
+      expect(escapeInvalidLt("if (a <!b) run();")).toBe("if (a &lt;!b) run();");
+      expect(escapeInvalidLt("<!-- never closed")).toBe("&lt;!-- never closed");
+      expect(escapeInvalidLt("<x <y>")).toBe("&lt;x <y>");
+    });
+
+    it("keeps complete markup", () => {
+      expect(escapeInvalidLt("<br/>")).toBe("<br/>");
+      expect(escapeInvalidLt('<a href="x">t</a>')).toBe('<a href="x">t</a>');
+      expect(escapeInvalidLt("<?php echo 1; ?>")).toBe("<?php echo 1; ?>");
+      expect(escapeInvalidLt("<!-- note -->")).toBe("<!-- note -->");
+      // CDATA is literal: nothing inside it is escaped.
+      expect(escapeInvalidLt("<![CDATA[a<b]]>")).toBe("<![CDATA[a<b]]>");
+      expect(escapeInvalidLt("<![CDATA[a < b]]>")).toBe("<![CDATA[a < b]]>");
+      expect(escapeInvalidLt("<0>a</0>")).toBe("<0>a</0>");
+    });
+
     it("handles mixed content with valid and invalid <", () => {
       expect(escapeInvalidLt("<tag>1 < 2 and 3 > 1</tag>")).toBe(
         "<tag>1 &lt; 2 and 3 > 1</tag>"

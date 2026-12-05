@@ -7,8 +7,10 @@ import { generateText, streamText, tool, wrapLanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { EMPTY_RESPONSE_DIAGNOSTIC } from "../../core/utils/diagnostics/empty-response";
-import { hermesToolMiddleware } from "../../preconfigured-middleware";
+import {
+  glm5ToolMiddleware,
+  hermesToolMiddleware,
+} from "../../preconfigured-middleware";
 import { mockFinishReason, zeroUsage } from "../test-helpers";
 
 const tools = {
@@ -42,6 +44,8 @@ function model(content: LanguageModelV4Content[], finish = "stop") {
                   delta: part.text,
                 });
                 controller.enqueue({ type: "reasoning-end", id: "r" });
+              } else if (part.type === "file") {
+                controller.enqueue(part);
               } else if (part.type === "text") {
                 controller.enqueue({ type: "text-start", id: "t" });
                 controller.enqueue({
@@ -73,7 +77,7 @@ const reasoningOnly: LanguageModelV4Content[] = [
 ];
 
 describe("empty tool-enabled responses", () => {
-  it("flags a reasoning-only generate result with a warning, metadata and onError", async () => {
+  it("flags a reasoning-only generate result with a warning and metadata, not onError", async () => {
     const onError = vi.fn();
     const result = await generateText({
       model: wrapLanguageModel({
@@ -97,10 +101,8 @@ describe("empty tool-enabled responses", () => {
         }),
       ])
     );
-    expect(onError).toHaveBeenCalledWith(EMPTY_RESPONSE_DIAGNOSTIC, {
-      finishReason: "stop",
-      reasoning: true,
-    });
+    // onError carries parser diagnostics; benchmarks count every call.
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("points at maxOutputTokens when the output limit cut the response", async () => {
@@ -137,10 +139,7 @@ describe("empty tool-enabled responses", () => {
     expect(
       (await result.providerMetadata)?.toolCallMiddleware?.emptyResponse
     ).toEqual({ finishReason: "stop", reasoning: true });
-    expect(onError).toHaveBeenCalledWith(EMPTY_RESPONSE_DIAGNOSTIC, {
-      finishReason: "stop",
-      reasoning: true,
-    });
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -151,6 +150,16 @@ describe("empty tool-enabled responses", () => {
         {
           type: "text",
           text: '<tool_call>{"name":"get_weather","arguments":{"city":"Seoul"}}</tool_call>',
+        },
+      ],
+    ],
+    [
+      "a file",
+      [
+        {
+          type: "file",
+          mediaType: "image/png",
+          data: { type: "data", data: "iVBORw0KGgo=" },
         },
       ],
     ],
@@ -174,6 +183,29 @@ describe("empty tool-enabled responses", () => {
       }
     }
   );
+
+  it("does not flag a tool call that the parser dropped", async () => {
+    // glm5 fails closed on an undeclared tool: the model did answer, so this
+    // is a parser drop (reported through onError), not an empty response.
+    for (const mode of ["generate", "stream"] as const) {
+      const options = {
+        model: wrapLanguageModel({
+          model: model([
+            ...reasoningOnly,
+            { type: "text", text: "<tool_call>missing_tool</tool_call>" },
+          ]),
+          middleware: glm5ToolMiddleware,
+        }),
+        prompt: "Weather in Seoul?",
+        tools,
+      };
+      const metadata =
+        mode === "generate"
+          ? (await generateText(options)).providerMetadata
+          : await streamText(options).providerMetadata;
+      expect(metadata?.toolCallMiddleware?.emptyResponse).toBeUndefined();
+    }
+  });
 
   it("does not flag a call without tools", async () => {
     const result = await generateText({

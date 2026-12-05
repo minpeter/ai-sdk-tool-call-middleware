@@ -19,7 +19,6 @@ import {
 } from "./core/utils/diagnostics/debug-summary";
 import type { EmptyResponse } from "./core/utils/diagnostics/empty-response";
 import {
-  EMPTY_RESPONSE_DIAGNOSTIC,
   emptyResponseWarning,
   findEmptyResponse,
   finishReasonName,
@@ -66,17 +65,10 @@ function flagEmptyResponse<
     providerMetadata?: Parameters<typeof withEmptyResponseMetadata>[0];
     warnings: SharedV4Warning[];
   },
->(
-  result: R,
-  empty: EmptyResponse | undefined,
-  onError:
-    | ((message: string, metadata?: Record<string, unknown>) => void)
-    | undefined
-): R {
+>(result: R, empty: EmptyResponse | undefined): R {
   if (!empty) {
     return result;
   }
-  onError?.(EMPTY_RESPONSE_DIAGNOSTIC, { ...empty });
   return {
     ...result,
     warnings: [...result.warnings, emptyResponseWarning(empty)],
@@ -274,8 +266,7 @@ export async function wrapGenerate({
       },
       tools.length > 0
         ? findEmptyResponse([], finishReasonName(result.finishReason))
-        : undefined,
-      onError?.onError
+        : undefined
     );
   }
 
@@ -327,8 +318,7 @@ export async function wrapGenerate({
           : result.finishReason,
     },
     tools.length > 0
-      ? findEmptyResponse(newContent, finishReasonName(result.finishReason))
-      : undefined,
-    onError?.onError
+      ? findEmptyResponse(result.content, finishReasonName(result.finishReason))
+      : undefined
   );
 }

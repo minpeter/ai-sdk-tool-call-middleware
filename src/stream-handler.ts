@@ -20,7 +20,6 @@ import {
   resetDebugSummary,
 } from "./core/utils/diagnostics/debug-summary";
 import {
-  EMPTY_RESPONSE_DIAGNOSTIC,
   finishReasonName,
   withEmptyResponseMetadata,
 } from "./core/utils/diagnostics/empty-response";
@@ -179,9 +178,32 @@ export async function wrapStream({
         )
       : stream;
 
+  // Raw model output, before the protocol parser can drop anything: only a
+  // response with none of it counts as empty (see empty-response.ts).
+  let seenRawOutput = false;
+  let seenReasoning = false;
+  const rawOutputTap = new TransformStream<
+    LanguageModelV4StreamPart,
+    LanguageModelV4StreamPart
+  >({
+    transform(part, controller) {
+      if (
+        (part.type === "text-delta" && part.delta.trim() !== "") ||
+        part.type === "tool-call" ||
+        part.type === "file"
+      ) {
+        seenRawOutput = true;
+      } else if (part.type === "reasoning-delta" && part.delta.trim() !== "") {
+        seenReasoning = true;
+      }
+      controller.enqueue(part);
+    },
+  });
+
   // Citations ride on the provider's `text-end`, which the protocol parser
   // drops, so they are captured before parsing and restored after it.
   const coreStream = tappedStream
+    .pipeThrough(rawOutputTap)
     .pipeThrough(createCitationCaptureTransform())
     .pipeThrough(protocol.createStreamParser({ tools, options }))
     .pipeThrough(
@@ -194,8 +216,6 @@ export async function wrapStream({
     .pipeThrough(createCitationRestoreTransform());
 
   let seenToolCall = false;
-  let seenText = false;
-  let seenReasoning = false;
   let emittedExtraWarnings = extraWarnings.length === 0;
   let recordedSummary = false;
   const collectedToolCalls: LanguageModelV4ToolCall[] = [];
@@ -216,27 +236,18 @@ export async function wrapStream({
     });
   };
 
-  const trackVisibleOutput = (part: LanguageModelV4StreamPart) => {
-    if (part.type === "text-delta" && part.delta.trim() !== "") {
-      seenText = true;
-    } else if (part.type === "reasoning-delta" && part.delta.trim() !== "") {
-      seenReasoning = true;
-    }
-  };
-
   // Stream warnings can only ride on stream-start, so an empty response is
-  // reported through onError and the finish part's providerMetadata.
+  // reported through the finish part's providerMetadata.
   const flagEmptyStreamFinish = (
     part: Extract<LanguageModelV4StreamPart, { type: "finish" }>
   ) => {
-    if (tools.length === 0 || seenToolCall || seenText) {
+    if (tools.length === 0 || seenToolCall || seenRawOutput) {
       return part;
     }
     const empty = {
       finishReason: finishReasonName(part.finishReason),
       reasoning: seenReasoning,
     };
-    onErrorOptions?.onError?.(EMPTY_RESPONSE_DIAGNOSTIC, { ...empty });
     return {
       ...part,
       providerMetadata: withEmptyResponseMetadata(part.providerMetadata, empty),
@@ -261,7 +272,6 @@ export async function wrapStream({
       return normalized;
     }
 
-    trackVisibleOutput(part);
     if (part.type !== "finish") {
       return part;
     }

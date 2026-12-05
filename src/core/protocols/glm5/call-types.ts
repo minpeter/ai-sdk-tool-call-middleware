@@ -18,7 +18,9 @@ export interface Glm5ProtocolOptions {
    * tool call (with schema-less arguments) instead of dropping it. The AI SDK
    * then reports it as NoSuchToolError so the model can recover, which matters
    * with `toolSearch()`/`deferLoading` where tools come and go between steps.
-   * Off by default: unknown tool names fail closed.
+   * Applies to the tagged `<arg_key>`/`<arg_value>` form only; prototype-
+   * sensitive names and calls containing another `<tool_call>` still fail
+   * closed. Off by default: unknown tool names fail closed.
    */
   surfaceUndeclaredToolCalls?: boolean;
 }
