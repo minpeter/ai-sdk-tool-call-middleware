@@ -30,4 +30,17 @@ describe("RXML chunked streaming with non-ASCII and dotted names", () => {
       ["café", ["1"]],
     ]);
   });
+
+  it.each([
+    ["<a><ab>x</ab></a>", "a"],
+    ["<도><도시>x</도시></도>", "도"],
+  ])("closes %s at its own tag, not a longer name's", async (xml, outer) => {
+    const names: string[] = [];
+    for await (const element of processXMLStream(codePointChunks(xml))) {
+      if (typeof element === "object") {
+        names.push(element.tagName);
+      }
+    }
+    expect(names[0]).toBe(outer);
+  });
 });

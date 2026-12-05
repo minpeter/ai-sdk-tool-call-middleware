@@ -107,7 +107,10 @@ describe("morphXmlProtocol property names its formatter writes", () => {
         });
         return parts.filter((part) => part.type === "tool-input-delta").length;
       };
-      expect(await deltas(name)).toBe(await deltas(ascii));
+      const asciiDeltas = await deltas(ascii);
+      // Several progress events, not just the final input.
+      expect(asciiDeltas).toBeGreaterThan(2);
+      expect(await deltas(name)).toBe(asciiDeltas);
     }
   );
 

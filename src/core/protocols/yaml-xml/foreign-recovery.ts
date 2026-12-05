@@ -2,11 +2,9 @@ import type {
   LanguageModelV4Content,
   LanguageModelV4FunctionTool,
 } from "@ai-sdk/provider";
+import { xmlNameCharsEndAt } from "../../../shared/xml-name";
 import { addTextSegment } from "../../utils/primitives/protocol-utils";
-import {
-  NAME_CHAR_RE,
-  WHITESPACE_REGEX,
-} from "../../utils/primitives/regex-constants";
+import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 import {
   recoverMarkupOnlyForeignToolCalls,
   recoverToolCallFromJsonCandidates,
@@ -26,8 +24,10 @@ export type ForeignToolCallPart = Extract<
 >;
 
 function isForeignToolCallOpenAt(lower: string, start: number): boolean {
-  const afterMarker = lower[start + FOREIGN_TOOL_CALL_OPEN_MARKER.length] ?? "";
-  return !(afterMarker && NAME_CHAR_RE.test(afterMarker));
+  // `<tool_call` must not continue as a longer name (`<tool_calls>`,
+  // `<tool_call𐐀>`); read by code point so astral letters count.
+  const afterMarker = start + FOREIGN_TOOL_CALL_OPEN_MARKER.length;
+  return xmlNameCharsEndAt(lower, afterMarker) === afterMarker;
 }
 
 export function findForeignToolCallOpenStart(lower: string): number {

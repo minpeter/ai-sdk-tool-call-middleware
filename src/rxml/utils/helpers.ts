@@ -8,28 +8,7 @@ import {
   escapeXmlMinimalText as sharedEscapeXmlMinimalText,
   unescapeXml as sharedUnescapeXml,
 } from "../../shared/xml-escape";
-import {
-  XML_NAME_CHAR_SOURCE,
-  XML_NAME_START_SOURCE,
-} from "../../shared/xml-name";
 import { NAME_SPACER } from "../core/types";
-
-const NAME_START_CHAR_REGEX = new RegExp(XML_NAME_START_SOURCE, "u");
-const NAME_CHAR_REGEX = new RegExp(XML_NAME_CHAR_SOURCE, "u");
-
-/**
- * Check if a character is a valid XML name start character
- */
-export function isNameStartChar(ch: string): boolean {
-  return NAME_START_CHAR_REGEX.test(ch);
-}
-
-/**
- * Check if a character is a valid XML name character
- */
-export function isNameChar(ch: string): boolean {
-  return NAME_CHAR_REGEX.test(ch);
-}
 
 /**
  * Skip over quoted string content in XML

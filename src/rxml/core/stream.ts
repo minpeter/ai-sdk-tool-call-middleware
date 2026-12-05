@@ -252,7 +252,7 @@ class XMLTransformStream extends Transform {
 
     while (searchStart < this.buffer.length) {
       const nextOpen = this.findNextOpeningTag(tagName, searchStart);
-      const nextCloseStart = this.buffer.indexOf(`</${tagName}`, searchStart);
+      const nextCloseStart = this.findNextClosingTag(tagName, searchStart);
 
       if (nextCloseStart === -1) {
         return -1;
@@ -294,6 +294,23 @@ class XMLTransformStream extends Transform {
       nextOpen = this.buffer.indexOf(`<${tagName}`, nextOpen + 1);
     }
     return nextOpen;
+  }
+
+  /** Next `</tagName` that is not the start of a longer name (`</ab>` for `a`). */
+  private findNextClosingTag(tagName: string, searchStart: number): number {
+    let nextClose = this.buffer.indexOf(`</${tagName}`, searchStart);
+    while (nextClose !== -1) {
+      const after = this.buffer[nextClose + tagName.length + 2];
+      if (
+        after === undefined ||
+        after === ">" ||
+        WHITESPACE_REGEX.test(after)
+      ) {
+        break;
+      }
+      nextClose = this.buffer.indexOf(`</${tagName}`, nextClose + 1);
+    }
+    return nextClose;
   }
 
   private advancePastClosingTag(
