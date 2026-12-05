@@ -116,6 +116,10 @@ export function parseYamlXmlGeneratedText({
   }
 
   for (const tc of toolCalls) {
+    if (tc.status !== "closed") {
+      // Never closed: the markup stays text.
+      continue;
+    }
     currentIndex = processToolCallMatch(
       parseText,
       tc,
@@ -149,7 +153,7 @@ export function extractYamlXmlToolCallSegments({
     return [];
   }
 
-  return findToolCalls(text, toolNames).map(
-    (tc) => `<${tc.toolName}>${tc.content}</${tc.toolName}>`
-  );
+  return findToolCalls(text, toolNames)
+    .filter((tc) => tc.status === "closed")
+    .map((tc) => `<${tc.toolName}>${tc.content}</${tc.toolName}>`);
 }
