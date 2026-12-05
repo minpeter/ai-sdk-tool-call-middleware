@@ -52,11 +52,14 @@ export const sijawaraDetailedXmlToolMiddleware = createToolMiddleware({
     ===============================
     ARRAY PARAMETERS
     ===============================
-    - For array/multiple values, repeat the parameter for each value.
+    - For array/multiple values, wrap each value in an <item> element
+      inside the parameter.
     - Example:
       <send_messages>
-        <recipient>alice@example.com</recipient>
-        <recipient>bob@example.com</recipient>
+        <recipients>
+          <item>alice@example.com</item>
+          <item>bob@example.com</item>
+        </recipients>
         <message>Hello!</message>
       </send_messages>
 

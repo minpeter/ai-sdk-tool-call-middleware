@@ -8,6 +8,7 @@ import {
   sijawaraDetailedXmlToolMiddleware,
   uiTarsToolMiddleware,
 } from "../../community";
+import { morphXmlProtocol } from "../../core/protocols/morph-xml/protocol";
 
 // A value that starts on its own line after its open tag.
 const PADDED_VALUE_RE = /<(location|parameter_name|recipient)>\s*\n/;
@@ -138,6 +139,58 @@ describe("community middleware prompt templates", () => {
     expect(text).toContain("<location>San Francisco</location>");
     expect(text).toContain("<parameter_name>value</parameter_name>");
     expect(text).not.toMatch(PADDED_VALUE_RE);
+  });
+
+  it("sijawaraDetailedXmlToolMiddleware shows arrays the way its input examples and history write them", async () => {
+    const sendMessages = {
+      type: "function",
+      name: "send_messages",
+      inputSchema: {
+        type: "object",
+        properties: {
+          recipients: { type: "array", items: { type: "string" } },
+          message: { type: "string" },
+        },
+      },
+      inputExamples: [
+        { input: { recipients: ["carol@example.com"], message: "Hi" } },
+      ],
+    } satisfies LanguageModelV4FunctionTool & {
+      inputExamples: Array<{ input: unknown }>;
+    };
+    const transformParams = requireTransformParams(
+      sijawaraDetailedXmlToolMiddleware.transformParams
+    );
+    const out = await transformParams({
+      params: { prompt: [], tools: [sendMessages] },
+    });
+    const text = String(out.prompt[0]?.content ?? "");
+    expect(text).not.toContain("repeat the parameter");
+    // Guidance and the rendered input example use the same <item> form.
+    expect(text).toContain(
+      "<recipients>\n          <item>alice@example.com</item>"
+    );
+    expect(text).toContain(
+      "<recipients>\n    <item>carol@example.com</item>\n  </recipients>"
+    );
+    // And the guidance example parses to the array it shows.
+    const example = text.slice(
+      text.indexOf("<send_messages>"),
+      text.indexOf("</send_messages>") + "</send_messages>".length
+    );
+    const parsed = morphXmlProtocol().parseGeneratedText({
+      text: example,
+      tools: [sendMessages],
+    });
+    expect(parsed).toMatchObject([
+      {
+        type: "tool-call",
+        input: JSON.stringify({
+          recipients: ["alice@example.com", "bob@example.com"],
+          message: "Hello!",
+        }),
+      },
+    ]);
   });
 
   it("sijawaraDetailedXmlToolMiddleware renders Input Examples", async () => {
