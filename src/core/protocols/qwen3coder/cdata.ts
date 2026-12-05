@@ -53,6 +53,31 @@ export function maskCdataSections(text: string, final = true): string {
   return pieces.join("");
 }
 
+/**
+ * Where text that can still grow may turn out to be inside a CDATA section:
+ * the opener of an unterminated section, or a trailing partial opener
+ * (`<![CD`). Null when every section is closed.
+ */
+export function findOpenCdataStart(text: string): number | null {
+  let cursor = 0;
+  let open = text.indexOf(CDATA_OPEN);
+  while (open !== -1) {
+    const close = text.indexOf(CDATA_CLOSE, open + CDATA_OPEN.length);
+    if (close === -1) {
+      return open;
+    }
+    cursor = close + CDATA_CLOSE.length;
+    open = text.indexOf(CDATA_OPEN, cursor);
+  }
+  const maxLength = Math.min(CDATA_OPEN.length - 1, text.length - cursor);
+  for (let length = maxLength; length > 0; length -= 1) {
+    if (text.endsWith(CDATA_OPEN.slice(0, length))) {
+      return text.length - length;
+    }
+  }
+  return null;
+}
+
 /** Lowercased CDATA mask for case-insensitive structural scans. */
 export function cdataMaskedLower(text: string, final = true): string {
   return toLowerCaseSameLength(maskCdataSections(text, final));

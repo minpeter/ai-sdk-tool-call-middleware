@@ -4,8 +4,8 @@ import {
   isAsciiWhitespace,
   stripLeadingToolCallCloseTags,
   stripTrailingToolCallCloseTags,
-  toLowerCaseSameLength,
 } from "./call-syntax";
+import { cdataMaskedLower, findOpenCdataStart } from "./cdata";
 import { createQwenStreamTextRecovery } from "./stream-text-recovery";
 import type { StreamController } from "./stream-types";
 
@@ -138,10 +138,13 @@ type EmitText = (controller: StreamController, text?: string) => void;
  */
 export function createQwenStreamTextBuffer({
   emitText,
+  isFinalText,
   options,
   state,
 }: {
   emitText: EmitText;
+  /** True once the output has ended, so the buffer can no longer grow. */
+  isFinalText: () => boolean;
   options?: ParserOptions;
   state: { buffer: string };
 }) {
@@ -171,12 +174,19 @@ export function createQwenStreamTextBuffer({
    * trailing run of `</tool_call>` tags. Generate strips those close tags at
    * the edges of a text segment, so the stream holds them until a call,
    * more prose, or the end of output decides.
+   *
+   * Markup inside a CDATA section is prose, as in generate. An unterminated
+   * section (or a partial `<![CDATA[`) is held until its `]]>` arrives: if
+   * the output ends first, its opener is plain text and the markup after it
+   * is real.
    */
   const flushSafeTextPrefix = (controller: StreamController) => {
     const { buffer } = state;
-    const lower = toLowerCaseSameLength(buffer);
+    const finalText = isFinalText();
+    const lower = cdataMaskedLower(buffer, finalText);
     const opener = findCallOpener(lower);
     const paramIndex = findStandaloneParamIndex(lower);
+    const openCdataIndex = finalText ? null : findOpenCdataStart(buffer);
 
     if (paramIndex !== null && (opener === null || paramIndex < opener.index)) {
       flushTextIfAny(controller, buffer.slice(0, paramIndex));
@@ -206,11 +216,11 @@ export function createQwenStreamTextBuffer({
       return;
     }
 
-    const holdFrom = findCloseTagRunStart(
-      buffer,
-      opener?.index ?? buffer.length,
-      { atBufferEnd: opener === null, holdWhitespace: textAtSegmentStart }
-    );
+    const holdEnd = minIndex([opener?.index ?? null, openCdataIndex]);
+    const holdFrom = findCloseTagRunStart(buffer, holdEnd ?? buffer.length, {
+      atBufferEnd: holdEnd === null,
+      holdWhitespace: textAtSegmentStart,
+    });
     if (holdFrom > 0) {
       flushRecoveredBufferText(controller, buffer.slice(0, holdFrom), {
         leading: textAtSegmentStart,

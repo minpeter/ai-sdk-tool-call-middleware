@@ -158,6 +158,21 @@ const cases: [string, string, Array<{ toolName: string; input: unknown }>][] = [
     "a schema-named <İsim> tag",
     "<tool_call>\n<function=greet>\n<İsim>Ayşe</İsim>\n</function>\n</tool_call>",
     [{ toolName: "greet", input: { İsim: "Ayşe" } }],
+  ], // Call markup inside a CDATA section in prose is prose, as in generate.
+  [
+    "call markup quoted in a CDATA section in prose",
+    `Use <![CDATA[<function=read>\n<parameter=path>\nx\n</parameter>\n</function>]]> to read.\n${todoCall("A")}`,
+    [{ toolName: "complete_todo", input: { id: "A" } }],
+  ],
+  // An opener whose `]]>` never comes is plain text at the end of output, so
+  // the calls after it are real in both modes.
+  [
+    "an unterminated CDATA opener in prose before two calls",
+    `Note <![CDATA[ x ${todoCall("A")} then <function=read>\n<parameter=path>\nb\n</parameter>\n</function>`,
+    [
+      { toolName: "complete_todo", input: { id: "A" } },
+      { toolName: "read", input: { path: "b" } },
+    ],
   ],
 ];
 

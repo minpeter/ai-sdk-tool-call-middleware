@@ -58,6 +58,7 @@ export function createQwen3CoderStreamParser({
   } = createQwenStreamTextBuffer({
     state,
     options,
+    isFinalText: () => finishing,
     emitText: createFlushTextHandler(
       () => currentTextId,
       (id) => {

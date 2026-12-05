@@ -261,11 +261,20 @@ export function reconcileQwenStreamFinish(
     }
   }
 
-  if (state.toolCall) {
-    reconcileOpenToolCallAtFinish(controller, state, deps);
+  // Prose held behind an unterminated `<![CDATA[` is plain text now, so
+  // calls in it start here (in reconcileRemainingImplicitCallAtFinish's
+  // drainStarts); settle each one, and every call after it, before flushing
+  // what is left. Each pass settles a call or shrinks the buffer.
+  while (true) {
+    const before = state.buffer;
+    if (state.toolCall) {
+      reconcileOpenToolCallAtFinish(controller, state, deps);
+    }
+    reconcileRemainingImplicitCallAtFinish(controller, state, deps);
+    if (!(state.toolCall || state.implicitCall) && state.buffer === before) {
+      break;
+    }
   }
-
-  reconcileRemainingImplicitCallAtFinish(controller, state, deps);
 
   if (state.buffer.length > 0) {
     deps.flushRecoveredBufferText(controller, state.buffer, {
