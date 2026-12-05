@@ -17,6 +17,14 @@ import {
   recordParsedDebugSummary,
   resetDebugSummary,
 } from "./core/utils/diagnostics/debug-summary";
+import type { EmptyResponse } from "./core/utils/diagnostics/empty-response";
+import {
+  EMPTY_RESPONSE_DIAGNOSTIC,
+  emptyResponseWarning,
+  findEmptyResponse,
+  finishReasonName,
+  withEmptyResponseMetadata,
+} from "./core/utils/diagnostics/empty-response";
 import { extractOnErrorOption } from "./core/utils/diagnostics/on-error";
 import { generateToolCallId } from "./core/utils/primitives/id";
 import { safeToolCallMetadataText } from "./core/utils/primitives/protocol-utils";
@@ -50,6 +58,30 @@ function appendDroppedProviderToolWarnings(
     return warnings ?? [];
   }
   return [...(warnings ?? []), ...droppedWarnings];
+}
+
+/** Flags a tool-enabled response that carries neither text nor a tool call. */
+function flagEmptyResponse<
+  R extends {
+    providerMetadata?: Parameters<typeof withEmptyResponseMetadata>[0];
+    warnings: SharedV4Warning[];
+  },
+>(
+  result: R,
+  empty: EmptyResponse | undefined,
+  onError:
+    | ((message: string, metadata?: Record<string, unknown>) => void)
+    | undefined
+): R {
+  if (!empty) {
+    return result;
+  }
+  onError?.(EMPTY_RESPONSE_DIAGNOSTIC, { ...empty });
+  return {
+    ...result,
+    warnings: [...result.warnings, emptyResponseWarning(empty)],
+    providerMetadata: withEmptyResponseMetadata(result.providerMetadata, empty),
+  };
 }
 
 async function handleToolChoice(
@@ -232,13 +264,19 @@ export async function wrapGenerate({
       toolCalls: [],
       tools,
     });
-    return {
-      ...result,
-      warnings: appendDroppedProviderToolWarnings(
-        result.warnings,
-        params.providerOptions
-      ),
-    };
+    return flagEmptyResponse(
+      {
+        ...result,
+        warnings: appendDroppedProviderToolWarnings(
+          result.warnings,
+          params.providerOptions
+        ),
+      },
+      tools.length > 0
+        ? findEmptyResponse([], finishReasonName(result.finishReason))
+        : undefined,
+      onError?.onError
+    );
   }
 
   const newContent = parseContent(
@@ -274,17 +312,23 @@ export async function wrapGenerate({
     (part) => part.type === "tool-call" && !part.providerExecuted
   );
 
-  return {
-    ...result,
-    content: newContent,
-    warnings: appendDroppedProviderToolWarnings(
-      result.warnings,
-      params.providerOptions
-    ),
-    finishReason:
-      hasParsedToolCall &&
-      shouldRewriteFinishReasonToToolCalls(result.finishReason)
-        ? normalizeToolCallsFinishReason(result.finishReason)
-        : result.finishReason,
-  };
+  return flagEmptyResponse(
+    {
+      ...result,
+      content: newContent,
+      warnings: appendDroppedProviderToolWarnings(
+        result.warnings,
+        params.providerOptions
+      ),
+      finishReason:
+        hasParsedToolCall &&
+        shouldRewriteFinishReasonToToolCalls(result.finishReason)
+          ? normalizeToolCallsFinishReason(result.finishReason)
+          : result.finishReason,
+    },
+    tools.length > 0
+      ? findEmptyResponse(newContent, finishReasonName(result.finishReason))
+      : undefined,
+    onError?.onError
+  );
 }

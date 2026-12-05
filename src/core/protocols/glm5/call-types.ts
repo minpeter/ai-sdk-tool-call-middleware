@@ -13,6 +13,14 @@ export interface Glm5ProtocolOptions {
   recoverOpaqueObjectReferences?: boolean;
   /** Remove only newline-based XML layout indentation from string values. */
   stringBoundaryNormalization?: Glm5StringBoundaryNormalization;
+  /**
+   * Emit a closed, well-formed call whose name matches no declared tool as a
+   * tool call (with schema-less arguments) instead of dropping it. The AI SDK
+   * then reports it as NoSuchToolError so the model can recover, which matters
+   * with `toolSearch()`/`deferLoading` where tools come and go between steps.
+   * Off by default: unknown tool names fail closed.
+   */
+  surfaceUndeclaredToolCalls?: boolean;
 }
 
 export interface ResolvedGlm5ProtocolOptions {
@@ -20,6 +28,7 @@ export interface ResolvedGlm5ProtocolOptions {
   recoverNames: boolean;
   recoverOpaqueObjectReferences: boolean;
   stringBoundaryNormalization: Glm5StringBoundaryNormalization;
+  surfaceUndeclaredToolCalls: boolean;
 }
 
 export interface ParsedGlm5Call {
@@ -50,5 +59,6 @@ export function resolveGlm5ProtocolOptions(
     recoverNames: options?.recoverNames !== false,
     stringBoundaryNormalization:
       options?.stringBoundaryNormalization ?? "layout",
+    surfaceUndeclaredToolCalls: options?.surfaceUndeclaredToolCalls === true,
   };
 }

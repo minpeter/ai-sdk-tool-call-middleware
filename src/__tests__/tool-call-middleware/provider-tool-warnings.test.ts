@@ -104,6 +104,8 @@ describe("provider tools are dropped with a spec warning", () => {
         type: "unsupported",
         feature: "provider tool web_search",
       }),
+      // A tool-enabled call with no text and no tool call is flagged too.
+      expect.objectContaining({ type: "other" }),
     ]);
   });
 

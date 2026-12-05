@@ -19,6 +19,11 @@ import {
   recordParsedDebugSummary,
   resetDebugSummary,
 } from "./core/utils/diagnostics/debug-summary";
+import {
+  EMPTY_RESPONSE_DIAGNOSTIC,
+  finishReasonName,
+  withEmptyResponseMetadata,
+} from "./core/utils/diagnostics/empty-response";
 import { extractOnErrorOption } from "./core/utils/diagnostics/on-error";
 import { generateToolCallId } from "./core/utils/primitives/id";
 import { safeToolCallMetadataText } from "./core/utils/primitives/protocol-utils";
@@ -189,6 +194,8 @@ export async function wrapStream({
     .pipeThrough(createCitationRestoreTransform());
 
   let seenToolCall = false;
+  let seenText = false;
+  let seenReasoning = false;
   let emittedExtraWarnings = extraWarnings.length === 0;
   let recordedSummary = false;
   const collectedToolCalls: LanguageModelV4ToolCall[] = [];
@@ -209,6 +216,33 @@ export async function wrapStream({
     });
   };
 
+  const trackVisibleOutput = (part: LanguageModelV4StreamPart) => {
+    if (part.type === "text-delta" && part.delta.trim() !== "") {
+      seenText = true;
+    } else if (part.type === "reasoning-delta" && part.delta.trim() !== "") {
+      seenReasoning = true;
+    }
+  };
+
+  // Stream warnings can only ride on stream-start, so an empty response is
+  // reported through onError and the finish part's providerMetadata.
+  const flagEmptyStreamFinish = (
+    part: Extract<LanguageModelV4StreamPart, { type: "finish" }>
+  ) => {
+    if (tools.length === 0 || seenToolCall || seenText) {
+      return part;
+    }
+    const empty = {
+      finishReason: finishReasonName(part.finishReason),
+      reasoning: seenReasoning,
+    };
+    onErrorOptions?.onError?.(EMPTY_RESPONSE_DIAGNOSTIC, { ...empty });
+    return {
+      ...part,
+      providerMetadata: withEmptyResponseMetadata(part.providerMetadata, empty),
+    };
+  };
+
   const normalizePart = (
     part: LanguageModelV4StreamPart
   ): LanguageModelV4StreamPart => {
@@ -227,21 +261,23 @@ export async function wrapStream({
       return normalized;
     }
 
+    trackVisibleOutput(part);
     if (part.type !== "finish") {
       return part;
     }
 
     finalizeSummary();
+    const finish = flagEmptyStreamFinish(part);
     if (
       seenToolCall &&
-      shouldRewriteFinishReasonToToolCalls(part.finishReason)
+      shouldRewriteFinishReasonToToolCalls(finish.finishReason)
     ) {
       return {
-        ...part,
-        finishReason: normalizeToolCallsFinishReason(part.finishReason),
+        ...finish,
+        finishReason: normalizeToolCallsFinishReason(finish.finishReason),
       };
     }
-    return part;
+    return finish;
   };
 
   const outputStream = coreStream.pipeThrough(

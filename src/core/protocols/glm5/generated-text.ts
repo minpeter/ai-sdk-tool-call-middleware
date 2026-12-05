@@ -139,15 +139,25 @@ export function parseGlm5GeneratedText(options: {
     const bodyEnd = close?.start ?? options.text.length;
     const rawEnd = close?.end ?? options.text.length;
     const raw = options.text.slice(open.start, rawEnd);
+    const body = options.text.slice(open.end, bodyEnd);
     const parsed =
-      selected === null
+      (selected === null
         ? parseGlm5CallBody({
-            body: options.text.slice(open.end, bodyEnd),
+            body,
             complete: true,
             protocolOptions: options.protocolOptions,
             tools: options.tools,
           })
-        : selected.parsed;
+        : selected.parsed) ??
+      (complete && options.protocolOptions.surfaceUndeclaredToolCalls
+        ? parseGlm5CallBody({
+            allowUndeclaredTool: true,
+            body,
+            complete: true,
+            protocolOptions: options.protocolOptions,
+            tools: options.tools,
+          })
+        : null);
     if (parsed) {
       try {
         const input = stringifyGlm5CallInput(parsed, options.tools);

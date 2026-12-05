@@ -68,6 +68,13 @@ function findClosingTagEnd(
       if (gtIdx === -1) {
         break;
       }
+      // A bare `<` in a YAML value (`a < b`) is not a tag. Jumping to the next
+      // `>` would land inside our own `</toolName>` and skip it.
+      const nextLt = text.indexOf("<", ltIdx + 1);
+      if (name === "" || (nextLt !== -1 && nextLt < gtIdx)) {
+        pos = ltIdx + 1;
+        continue;
+      }
 
       let r = gtIdx - 1;
       while (r >= nameStart && WHITESPACE_REGEX.test(text[r])) {
