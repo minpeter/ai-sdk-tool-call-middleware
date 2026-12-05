@@ -197,6 +197,10 @@ describe("default-heuristics", () => {
       );
       expect(escapeInvalidLt("<café>1</café>")).toBe("<café>1</café>");
       expect(escapeInvalidLt("<도시>서울</도시>")).toBe("<도시>서울</도시>");
+      // Letters outside the BMP are matched by code point, not UTF-16 halves.
+      expect(escapeInvalidLt("<𐐀>x</𐐀>")).toBe("<𐐀>x</𐐀>");
+      // Index tags are ASCII digits only, closing ones included.
+      expect(escapeInvalidLt("a </١> b")).toBe("a &lt;/١> b");
       // Still text when the tag is not complete.
       expect(escapeInvalidLt("a <b.c d</js>")).toBe("a &lt;b.c d</js>");
       expect(escapeInvalidLt("a <é) b</js>")).toBe("a &lt;é) b</js>");
@@ -248,6 +252,15 @@ describe("default-heuristics", () => {
   });
 
   describe("balanceTags utility", () => {
+    it("closes and normalizes names with `.` or letters outside ASCII", () => {
+      expect(balanceTags("<user.id>u1")).toBe("<user.id>u1</user.id>");
+      expect(balanceTags("<도시>서울")).toBe("<도시>서울</도시>");
+      expect(balanceTags("<𐐀>x")).toBe("<𐐀>x</𐐀>");
+      expect(balanceTags("<user.id>u1</ user.id>")).toBe(
+        "<user.id>u1</user.id>"
+      );
+    });
+
     it("closes unclosed tags", () => {
       expect(balanceTags("<tag>content")).toBe("<tag>content</tag>");
     });

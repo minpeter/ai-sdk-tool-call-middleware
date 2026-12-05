@@ -13,16 +13,17 @@ import type {
   ToolCallHeuristic,
 } from "./engine";
 
-const MALFORMED_CLOSE_RE_G = /<\/\s+([A-Za-z0-9_:-]+)\s*>/g;
-const MALFORMED_CLOSE_RE = /<\/\s+([A-Za-z0-9_:-]+)\s*>/;
+const MALFORMED_CLOSE_RE_G = /<\/\s+([\p{L}\p{M}\p{N}_:.-]+)\s*>/gu;
+const MALFORMED_CLOSE_RE = /<\/\s+([\p{L}\p{M}\p{N}_:.-]+)\s*>/u;
 const STATUS_TO_STEP_BOUNDARY_RE = /<\/status>\s*<step>/g;
 const WHITESPACE_REGEX = /\s/;
-const NAME_CHAR_RE = /[A-Za-z0-9_:-]/;
 // Tag names as the morph-xml formatter writes them: any property name made of
 // letters (any script), digits, `_`, `:`, `.` or `-`, such as `user.id` or
 // `café`. The rxml tokenizer reads these names too. Digits cannot start one.
-const TAG_NAME_START_RE = /[\p{L}_:]/u;
-const TAG_NAME_CHAR_RE = /[\p{L}\p{M}\p{N}_:.-]/u;
+// The `u` flag matches by code point, so letters outside the BMP count too.
+const TAG_NAME_AT_RE = /[\p{L}_:][\p{L}\p{M}\p{N}_:.-]*/uy;
+// The balancer reads whatever name follows `<` or `</`, without a start rule.
+const TAG_NAME_CHARS_AT_RE = /[\p{L}\p{M}\p{N}_:.-]*/uy;
 const STEP_TAG_RE = /<step>([\s\S]*?)<\/step>/i;
 const STATUS_TAG_RE = /<status>([\s\S]*?)<\/status>/i;
 
@@ -138,12 +139,18 @@ function forwardFinder(xml: string, needle: string) {
   };
 }
 
-const CLOSE_TAG_AT_RE = /<\/[\p{L}\p{N}_:][\p{L}\p{M}\p{N}_:.-]*\s*>/uy;
+// Only ASCII digits start a name, for index tags such as `</0>`.
+const CLOSE_TAG_AT_RE = /<\/[\p{L}0-9_:][\p{L}\p{M}\p{N}_:.-]*\s*>/uy;
 const DECLARATION_AT_RE = /<![A-Z]/y;
 
 function matchesAt(re: RegExp, xml: string, position: number): boolean {
   re.lastIndex = position;
   return re.test(xml);
+}
+
+/** End of the sticky match of `re` at `position`, or -1. */
+function matchEndAt(re: RegExp, xml: string, position: number): number {
+  return matchesAt(re, xml, position) ? re.lastIndex : -1;
 }
 
 /**
@@ -159,16 +166,12 @@ function escapeInvalidLt(xml: string): string {
   const nextCommentEnd = forwardFinder(xml, "-->");
   const nextCdataEnd = forwardFinder(xml, "]]>");
 
-  const isOpenTagAt = (at: number): boolean => {
-    let p = at + 1;
-    while (p < len && TAG_NAME_CHAR_RE.test(xml[p])) {
-      p += 1;
-    }
-    const after = xml[p] ?? "";
+  const isOpenTagAt = (at: number, nameEnd: number): boolean => {
+    const after = xml[nameEnd] ?? "";
     if (!(after === ">" || after === "/" || WHITESPACE_REGEX.test(after))) {
       return false;
     }
-    const gt = nextGt(p);
+    const gt = nextGt(nameEnd);
     const lt = nextLt(at + 1);
     return gt !== -1 && (lt === -1 || lt > gt);
   };
@@ -190,8 +193,9 @@ function escapeInvalidLt(xml: string): string {
       }
       return matchesAt(DECLARATION_AT_RE, xml, at);
     }
-    if (TAG_NAME_START_RE.test(next)) {
-      return isOpenTagAt(at);
+    const nameEnd = matchEndAt(TAG_NAME_AT_RE, xml, at + 1);
+    if (nameEnd !== -1) {
+      return isOpenTagAt(at, nameEnd);
     }
     return isIndexTagAt(xml, at);
   };
@@ -282,17 +286,10 @@ function skipWs(s: string, p: number, len: number): number {
   return idx;
 }
 
-function parseTagNameAt(
-  s: string,
-  p: number,
-  len: number
-): { name: string; pos: number } {
-  let idx = p;
-  const start = idx;
-  while (idx < len && NAME_CHAR_RE.test(s[idx])) {
-    idx += 1;
-  }
-  return { name: s.slice(start, idx), pos: idx };
+function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
+  const end = matchEndAt(TAG_NAME_CHARS_AT_RE, s, p);
+  const pos = end === -1 ? p : end;
+  return { name: s.slice(p, pos), pos };
 }
 
 function handleSpecialTagSegment(
@@ -317,7 +314,7 @@ function handleClosingTagSegment(
 ): number {
   const len = src.length;
   let p = skipWs(src, lt + 2, len);
-  const { name, pos } = parseTagNameAt(src, p, len);
+  const { name, pos } = parseTagNameAt(src, p);
   p = pos;
   const gt = src.indexOf(">", p);
   const closingText = gt === -1 ? src.slice(lt) : src.slice(lt, gt + 1);
@@ -342,7 +339,7 @@ function handleOpeningTagSegment(
   const len = src.length;
   let p = skipWs(src, lt + 1, len);
   const nameStart = p;
-  const parsed = parseTagNameAt(src, p, len);
+  const parsed = parseTagNameAt(src, p);
   p = parsed.pos;
   const name = src.slice(nameStart, p);
   const q = src.indexOf(">", p);

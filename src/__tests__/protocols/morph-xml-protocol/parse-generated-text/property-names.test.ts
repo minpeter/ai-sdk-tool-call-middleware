@@ -25,7 +25,7 @@ function inputsOf(parts: ReadonlyArray<{ type: string; input?: unknown }>) {
 describe("morphXmlProtocol property names its formatter writes", () => {
   // Names the rxml tokenizer accepts but a narrow ASCII name rule did not:
   // `.` and letters outside ASCII, at the start or after it.
-  const keys = ["user.id", "file.path", "café", "도시", "ville_é.code"];
+  const keys = ["user.id", "file.path", "café", "도시", "ville_é.code", "𐐀"];
 
   for (const key of keys) {
     const input = { [key]: "u1", x: "1" };
