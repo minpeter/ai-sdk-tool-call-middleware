@@ -372,3 +372,44 @@ describe("glm5Protocol XML-escaped values, stream deltas", () => {
     }
   );
 });
+
+describe("glm5Protocol XML-escaped values in non-streamable string schemas", () => {
+  // `enum`/`const` strings are not streamed piece by piece; holding back a
+  // tentatively closed value must not drop it from the progress input, or
+  // the final input no longer extends the emitted deltas.
+  const enumTools = [
+    {
+      type: "function" as const,
+      name: "pick",
+      inputSchema: {
+        type: "object",
+        properties: {
+          mode: { type: "string", enum: ["a & b", "c"] },
+          tag: { type: "string", const: "x < y" },
+          note: { type: "string" },
+        },
+      },
+    },
+  ];
+
+  it("keeps the decoded value and consistent deltas at every chunk size", async () => {
+    const text =
+      "<tool_call>pick<arg_key>mode</arg_key><arg_value>a &amp; b</arg_value><arg_key>tag</arg_key><arg_value>x &lt; y</arg_value><arg_key>note</arg_key><arg_value>ok</arg_value></tool_call>";
+    for (let size = 1; size <= text.length; size += 1) {
+      const output = await runProtocolTextDeltaStream({
+        protocol: glm5Protocol(),
+        tools: enumTools,
+        chunks: chunkText(text, size),
+      });
+      const call = findToolCall(output);
+      expect(JSON.parse(call.input), `size=${size}`).toEqual({
+        mode: "a & b",
+        tag: "x < y",
+        note: "ok",
+      });
+      expect(extractToolInputDeltas(output).join(""), `size=${size}`).toBe(
+        call.input
+      );
+    }
+  }, 20_000);
+});
