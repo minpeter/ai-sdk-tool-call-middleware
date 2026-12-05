@@ -1,7 +1,5 @@
-import {
-  NAME_CHAR_RE,
-  WHITESPACE_REGEX,
-} from "../../utils/primitives/regex-constants";
+import { xmlNameCharsEndAt } from "../../../shared/xml-name";
+import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 
 export type XmlScannerToken =
   | { kind: "eof"; nextPos: number }
@@ -46,9 +44,7 @@ function consumeOpenTag(
     p += 1;
   }
   const nameStart = p;
-  while (p < text.length && NAME_CHAR_RE.test(text.charAt(p))) {
-    p += 1;
-  }
+  p = xmlNameCharsEndAt(text, p);
   const name = text.slice(nameStart, p);
   const q = text.indexOf(">", p);
   if (q === -1) {
@@ -79,9 +75,7 @@ export function nextTagToken(text: string, fromPos: number): XmlScannerToken {
       p += 1;
     }
     const nameStart = p;
-    while (p < text.length && NAME_CHAR_RE.test(text.charAt(p))) {
-      p += 1;
-    }
+    p = xmlNameCharsEndAt(text, p);
     const name = text.slice(nameStart, p);
     return { kind: "close", name, nextPos: closing.endPos };
   }

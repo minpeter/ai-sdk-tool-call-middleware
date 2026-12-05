@@ -5,13 +5,13 @@
 
 import type { Readable, TransformCallback } from "node:stream";
 import { Transform } from "node:stream";
-
+import { XML_NAME_SOURCE } from "../../shared/xml-name";
 import { RXMLStreamError } from "../errors/types";
 import { XMLTokenizer } from "./tokenizer";
 import type { ParseOptions, RXMLNode } from "./types";
 
 // Regex patterns used at module level for performance
-const TAG_NAME_REGEX = /^([a-zA-Z_][\w.-]*)/;
+const TAG_NAME_REGEX = new RegExp(`^(${XML_NAME_SOURCE})`, "u");
 const WHITESPACE_REGEX = /\s/;
 
 /**

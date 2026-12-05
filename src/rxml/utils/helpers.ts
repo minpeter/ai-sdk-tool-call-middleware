@@ -8,10 +8,14 @@ import {
   escapeXmlMinimalText as sharedEscapeXmlMinimalText,
   unescapeXml as sharedUnescapeXml,
 } from "../../shared/xml-escape";
+import {
+  XML_NAME_CHAR_SOURCE,
+  XML_NAME_START_SOURCE,
+} from "../../shared/xml-name";
 import { NAME_SPACER } from "../core/types";
 
-const NAME_START_CHAR_REGEX = /[A-Za-z_:]/;
-const NAME_CHAR_REGEX = /[A-Za-z0-9_.:-]/;
+const NAME_START_CHAR_REGEX = new RegExp(XML_NAME_START_SOURCE, "u");
+const NAME_CHAR_REGEX = new RegExp(XML_NAME_CHAR_SOURCE, "u");
 
 /**
  * Check if a character is a valid XML name start character

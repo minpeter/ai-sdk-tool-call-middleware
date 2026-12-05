@@ -1,10 +1,8 @@
 import { unwrapJsonSchema } from "../../../schema-coerce";
 import { escapeRegExp } from "../../../shared/regex";
 import { unescapeXml } from "../../../shared/xml-escape";
-import {
-  NAME_CHAR_RE,
-  WHITESPACE_REGEX,
-} from "../../utils/primitives/regex-constants";
+import { XML_NAME_SOURCE, xmlNameCharsEndAt } from "../../../shared/xml-name";
+import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 import {
   getObjectSchemaPropertyNames,
   getSchemaObjectProperty,
@@ -61,14 +59,7 @@ function parseXmlTagName(rawTagBody: string): string {
   ) {
     index += 1;
   }
-  const nameStart = index;
-  while (
-    index < rawTagBody.length &&
-    NAME_CHAR_RE.test(rawTagBody.charAt(index))
-  ) {
-    index += 1;
-  }
-  return rawTagBody.slice(nameStart, index);
+  return rawTagBody.slice(index, xmlNameCharsEndAt(rawTagBody, index));
 }
 
 type XmlSpecialConsumeResult =
@@ -360,13 +351,18 @@ const restoreProtectedXmlText = (
   return restored;
 };
 
+const XML_TAG_RE_G = new RegExp(
+  String.raw`</?${XML_NAME_SOURCE}(?:\s[^>]*)?\s*/?>`,
+  "gu"
+);
+
 function stripXmlTagsFromTextBody(text: string): string {
   const [protectedSource, protectedTexts] = protectCdataText(text);
   const stripped = protectedSource
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<\?[\s\S]*?\?>/g, "")
     .replace(/<![^>]*>/g, "")
-    .replace(/<\/?[a-z_][a-z0-9._:-]*(?:\s[^>]*)?\s*\/?>/gi, "");
+    .replace(XML_TAG_RE_G, "");
   return restoreProtectedXmlText(stripped, protectedTexts);
 }
 

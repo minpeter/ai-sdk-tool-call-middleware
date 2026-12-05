@@ -5,6 +5,11 @@
 
 import { unwrapJsonSchema } from "../../schema-coerce";
 import { escapeRegExp } from "../../shared/regex";
+import {
+  XML_NAME_CHAR_SOURCE,
+  XML_NAME_SOURCE,
+  xmlNameCharsEndAt,
+} from "../../shared/xml-name";
 import { parse } from "../core/parser";
 import type {
   HeuristicResult,
@@ -13,17 +18,13 @@ import type {
   ToolCallHeuristic,
 } from "./engine";
 
-const MALFORMED_CLOSE_RE_G = /<\/\s+([\p{L}\p{M}\p{N}_:.-]+)\s*>/gu;
-const MALFORMED_CLOSE_RE = /<\/\s+([\p{L}\p{M}\p{N}_:.-]+)\s*>/u;
+const MALFORMED_CLOSE_SOURCE = `</\\s+(${XML_NAME_CHAR_SOURCE}+)\\s*>`;
+const MALFORMED_CLOSE_RE_G = new RegExp(MALFORMED_CLOSE_SOURCE, "gu");
+const MALFORMED_CLOSE_RE = new RegExp(MALFORMED_CLOSE_SOURCE, "u");
 const STATUS_TO_STEP_BOUNDARY_RE = /<\/status>\s*<step>/g;
 const WHITESPACE_REGEX = /\s/;
-// Tag names as the morph-xml formatter writes them: any property name made of
-// letters (any script), digits, `_`, `:`, `.` or `-`, such as `user.id` or
-// `café`. The rxml tokenizer reads these names too. Digits cannot start one.
-// The `u` flag matches by code point, so letters outside the BMP count too.
-const TAG_NAME_AT_RE = /[\p{L}_:][\p{L}\p{M}\p{N}_:.-]*/uy;
-// The balancer reads whatever name follows `<` or `</`, without a start rule.
-const TAG_NAME_CHARS_AT_RE = /[\p{L}\p{M}\p{N}_:.-]*/uy;
+// Tag names follow the shared rxml name rule (`user.id`, `café`, `도시`, ...).
+const TAG_NAME_AT_RE = new RegExp(XML_NAME_SOURCE, "uy");
 const STEP_TAG_RE = /<step>([\s\S]*?)<\/step>/i;
 const STATUS_TAG_RE = /<status>([\s\S]*?)<\/status>/i;
 
@@ -140,7 +141,10 @@ function forwardFinder(xml: string, needle: string) {
 }
 
 // Only ASCII digits start a name, for index tags such as `</0>`.
-const CLOSE_TAG_AT_RE = /<\/[\p{L}0-9_:][\p{L}\p{M}\p{N}_:.-]*\s*>/uy;
+const CLOSE_TAG_AT_RE = new RegExp(
+  String.raw`<\/[\p{L}0-9_:]${XML_NAME_CHAR_SOURCE}*\s*>`,
+  "uy"
+);
 const DECLARATION_AT_RE = /<![A-Z]/y;
 
 function matchesAt(re: RegExp, xml: string, position: number): boolean {
@@ -286,9 +290,9 @@ function skipWs(s: string, p: number, len: number): number {
   return idx;
 }
 
+/** The balancer reads whatever name follows `<` or `</`, without a start rule. */
 function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
-  // The pattern can match empty, so it always matches at `p` (<= s.length).
-  const pos = matchEndAt(TAG_NAME_CHARS_AT_RE, s, p);
+  const pos = xmlNameCharsEndAt(s, p);
   return { name: s.slice(p, pos), pos };
 }
 

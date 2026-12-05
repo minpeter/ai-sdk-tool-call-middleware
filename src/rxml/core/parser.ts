@@ -3,6 +3,7 @@
  */
 
 import { getSchemaType, unwrapJsonSchema } from "../../schema-coerce";
+import { XML_NAME_SOURCE } from "../../shared/xml-name";
 import {
   RXMLCoercionError,
   RXMLDuplicateStringTagError,
@@ -50,7 +51,7 @@ function extractPartialXmlResults(
   options: ParseOptions
 ): (RXMLNode | string)[] {
   const partialResults: (RXMLNode | string)[] = [];
-  const xmlPattern = /<([a-zA-Z_][\w.-]*)[^>]*>.*?<\/\1>/gs;
+  const xmlPattern = new RegExp(`<(${XML_NAME_SOURCE})[^>]*>.*?</\\1>`, "gsu");
   let match = xmlPattern.exec(xmlString);
 
   while (match !== null) {

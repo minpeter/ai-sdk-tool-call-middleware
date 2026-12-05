@@ -1,7 +1,5 @@
-import {
-  NAME_CHAR_RE,
-  WHITESPACE_REGEX,
-} from "../../utils/primitives/regex-constants";
+import { xmlNameCharsEndAt } from "../../../shared/xml-name";
+import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 import { findNextToolTag } from "../../utils/xml/xml-tool-tag-scanner";
 
 export interface ToolCallMatch {
@@ -57,9 +55,7 @@ function findClosingTagEnd(
         p += 1;
       }
       const nameStart = p;
-      while (p < gtIdx && NAME_CHAR_RE.test(text.charAt(p))) {
-        p += 1;
-      }
+      p = Math.min(xmlNameCharsEndAt(text, p), gtIdx);
       if (text.slice(nameStart, p) === toolName) {
         depth -= 1;
         if (depth === 0) {
@@ -73,10 +69,7 @@ function findClosingTagEnd(
       // A start tag has its name right after `<`; `x < weather and y > 3` is
       // a comparison, not a nested <weather>.
       const nameStart = ltIdx + 1;
-      let p = nameStart;
-      while (p < gtIdx && NAME_CHAR_RE.test(text.charAt(p))) {
-        p += 1;
-      }
+      const p = Math.min(xmlNameCharsEndAt(text, nameStart), gtIdx);
       const name = text.slice(nameStart, p);
       if (name === "") {
         pos = ltIdx + 1;
