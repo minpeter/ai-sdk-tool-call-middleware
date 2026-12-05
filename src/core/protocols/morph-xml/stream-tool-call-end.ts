@@ -8,6 +8,12 @@ export interface ToolCallEndScanState {
    * chunk; everything before it is decided.
    */
   scanCarry: string;
+  /**
+   * Elements named like the tool opened inside the call and not yet closed
+   * (array items wrapped in `<edit>` inside tool `edit`): their closing tags
+   * do not end the call, as in the generate path.
+   */
+  scanDepth: number;
   /** Whether the scan stopped inside a CDATA section. */
   scanInCdata: boolean;
 }
@@ -16,6 +22,7 @@ export interface ToolCallEndScanState {
 // xml-tool-tag-scanner.ts. The keyspace is bounded by the set of tool names
 // seen by the process, so eviction is unnecessary.
 const endTagPatternCache = new Map<string, RegExp>();
+const openTagPatternCache = new Map<string, RegExp>();
 
 /** Sticky `</\s*toolName\s*>`, matched at a known `<` position. */
 function getEndTagPattern(toolName: string): RegExp {
@@ -27,7 +34,21 @@ function getEndTagPattern(toolName: string): RegExp {
   return pattern;
 }
 
+/** Sticky `<\s*toolName ...>` (not self-closing is checked by the caller). */
+function getOpenTagPattern(toolName: string): RegExp {
+  let pattern = openTagPatternCache.get(toolName);
+  if (!pattern) {
+    pattern = new RegExp(
+      `<\\s*${escapeRegExp(toolName)}(?=[\\s/>])[^<>]*>`,
+      "y"
+    );
+    openTagPatternCache.set(toolName, pattern);
+  }
+  return pattern;
+}
+
 const END_TAG_WS_RE = /\s/;
+const SELF_CLOSING_END_RE = /\/\s*>$/;
 const CDATA_OPEN = "<![CDATA[";
 const CDATA_CLOSE = "]]>";
 
@@ -71,6 +92,38 @@ function couldBeEndTagPrefix(suffix: string, toolName: string): boolean {
   return i >= suffix.length;
 }
 
+/**
+ * True when `suffix` (which starts with `<`) could still grow into an opening
+ * tag of the tool's name, which would nest one level deeper.
+ */
+function couldBeOpenTagPrefix(suffix: string, toolName: string): boolean {
+  let i = 1; // suffix[0] === "<"
+  while (i < suffix.length && END_TAG_WS_RE.test(suffix[i])) {
+    i += 1;
+  }
+  let j = 0;
+  while (
+    i < suffix.length &&
+    j < toolName.length &&
+    suffix[i] === toolName[j]
+  ) {
+    i += 1;
+    j += 1;
+  }
+  if (i >= suffix.length) {
+    return true; // partial (or empty) name so far
+  }
+  if (j < toolName.length) {
+    return false;
+  }
+  const rest = suffix.slice(i);
+  return (
+    (END_TAG_WS_RE.test(rest[0]) || rest[0] === "/") &&
+    !rest.includes("<") &&
+    !rest.includes(">")
+  );
+}
+
 /** Length of the longest suffix of `text` that is a proper prefix of `token`. */
 function partialTokenSuffixLength(text: string, token: string): number {
   for (let length = Math.min(text.length, token.length - 1); length > 0; ) {
@@ -82,18 +135,61 @@ function partialTokenSuffixLength(text: string, token: string): number {
   return 0;
 }
 
+type TagScanStep =
+  | { kind: "end"; length: number }
+  | { kind: "next"; pos: number }
+  | { kind: "carry" };
+
+/** The tag (or tag prefix) at `lt`, outside CDATA sections. */
+function scanTagAt(
+  region: string,
+  lt: number,
+  toolName: string,
+  state: ToolCallEndScanState
+): TagScanStep {
+  if (region.startsWith(CDATA_OPEN, lt)) {
+    state.scanInCdata = true;
+    return { kind: "next", pos: lt + CDATA_OPEN.length };
+  }
+  const endTag = getEndTagPattern(toolName);
+  endTag.lastIndex = lt;
+  const close = endTag.exec(region);
+  if (close) {
+    if (state.scanDepth === 0) {
+      return { kind: "end", length: close[0].length };
+    }
+    state.scanDepth -= 1;
+    return { kind: "next", pos: lt + close[0].length };
+  }
+  const openTag = getOpenTagPattern(toolName);
+  openTag.lastIndex = lt;
+  const open = openTag.exec(region);
+  if (open) {
+    if (!SELF_CLOSING_END_RE.test(open[0])) {
+      state.scanDepth += 1;
+    }
+    return { kind: "next", pos: lt + open[0].length };
+  }
+  const suffix = region.slice(lt);
+  const couldGrow =
+    couldBeEndTagPrefix(suffix, toolName) ||
+    couldBeOpenTagPrefix(suffix, toolName) ||
+    (suffix.length < CDATA_OPEN.length && CDATA_OPEN.startsWith(suffix));
+  return couldGrow ? { kind: "carry" } : { kind: "next", pos: lt + 1 };
+}
+
 /**
  * Finds the tool call's closing tag in `region` (the previous carry plus
- * newly appended text). A closing tag inside a CDATA section is part of a
- * value, as in the generate path. Updates the CDATA state and the carry: the
- * suffix that could still grow into a closing tag or a CDATA marker.
+ * newly appended text). As in the generate path, a closing tag inside a CDATA
+ * section is part of a value, and one that closes a nested element of the
+ * tool's name does not end the call. Updates the scan state and the carry:
+ * the suffix that could still grow into one of those tags or a CDATA marker.
  */
 export function scanForToolCallEnd(
   region: string,
   toolName: string,
   state: ToolCallEndScanState
 ): { index: number; length: number } | null {
-  const endTag = getEndTagPattern(toolName);
   let i = 0;
   while (i < region.length) {
     if (state.scanInCdata) {
@@ -113,25 +209,15 @@ export function scanForToolCallEnd(
     if (lt === -1) {
       break;
     }
-    if (region.startsWith(CDATA_OPEN, lt)) {
-      state.scanInCdata = true;
-      i = lt + CDATA_OPEN.length;
-      continue;
+    const step = scanTagAt(region, lt, toolName, state);
+    if (step.kind === "end") {
+      return { index: lt, length: step.length };
     }
-    endTag.lastIndex = lt;
-    const match = endTag.exec(region);
-    if (match) {
-      return { index: lt, length: match[0].length };
-    }
-    const suffix = region.slice(lt);
-    if (
-      couldBeEndTagPrefix(suffix, toolName) ||
-      (suffix.length < CDATA_OPEN.length && CDATA_OPEN.startsWith(suffix))
-    ) {
-      state.scanCarry = suffix;
+    if (step.kind === "carry") {
+      state.scanCarry = region.slice(lt);
       return null;
     }
-    i = lt + 1;
+    i = step.pos;
   }
   state.scanCarry = "";
   return null;

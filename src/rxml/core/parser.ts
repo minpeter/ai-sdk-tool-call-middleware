@@ -12,7 +12,7 @@ import {
 import {
   extractJsonContainerProperties,
   fillEmptyContainers,
-  readItemWrappedArray,
+  readWrappedArrayItems,
 } from "../schema/array-items";
 import {
   coerceDomBySchema,
@@ -140,11 +140,15 @@ function unwrapObjectNodeValue(
   propSchema: unknown,
   textNodeName: string
 ): unknown {
+  if (getSchemaType(propSchema) === "array") {
+    const items = readWrappedArrayItems(obj, propSchema, textNodeName);
+    if (items !== undefined) {
+      return items;
+    }
+  }
   const keys = Object.keys(obj);
   if (keys.length === 1 && keys[0] === "item") {
-    return getSchemaType(propSchema) === "array"
-      ? readItemWrappedArray(obj.item, propSchema, textNodeName)
-      : processItemWrapper(obj.item, textNodeName);
+    return processItemWrapper(obj.item, textNodeName);
   }
   if (keys.length > 0 && keys.every((key) => DIGIT_KEY_REGEX.test(key))) {
     const indices = keys

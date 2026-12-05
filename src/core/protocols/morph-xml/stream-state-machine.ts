@@ -47,6 +47,7 @@ export interface StreamingToolCallState {
    */
   scanCarry: string;
   /** Whether the closing-tag scan stopped inside a CDATA section. */
+  scanDepth: number;
   scanInCdata: boolean;
   /**
    * Live-streaming state for the trailing unclosed string property value.

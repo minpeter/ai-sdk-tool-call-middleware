@@ -92,6 +92,7 @@ export function createMorphXmlStreamParser({
       lastProgressTrailingStringTag: null,
       pendingToolInputParts: [],
       scanCarry: "",
+      scanDepth: 0,
       scanInCdata: false,
       streamingValue: "",
       streamingValueArgsBase: null,

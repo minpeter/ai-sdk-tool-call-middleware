@@ -36,17 +36,66 @@ function readItem(
   return item;
 }
 
+/** Property names an object item schema declares. */
+function declaredItemProperties(itemSchema: unknown): Set<string> {
+  const properties = asRecord(
+    asRecord(unwrapJsonSchema(itemSchema))?.properties
+  );
+  return new Set(properties ? Object.keys(properties) : []);
+}
+
 /**
- * Items of an array property written with `<item>` wrappers. A single
- * `<item>` is still a one-item array.
+ * The key of `value` when it is a wrapper around array items: its only key
+ * is `item`, or a name the item schema does not declare (`<edit>`,
+ * `<object>`, `<array>`) while the item schema is primitive or declares its
+ * properties. A single key the items could hold is an item, not a wrapper.
  */
-export function readItemWrappedArray(
-  wrapped: unknown,
+function itemWrapperKey(
+  value: unknown,
+  itemSchema: unknown
+): string | undefined {
+  const record = asRecord(value);
+  const keys = record ? Object.keys(record) : [];
+  if (keys.length !== 1) {
+    return;
+  }
+  const [key] = keys;
+  if (key === "item") {
+    return key;
+  }
+  const itemType = getSchemaType(itemSchema);
+  if (itemType === "object") {
+    const declared = declaredItemProperties(itemSchema);
+    return declared.size > 0 && !declared.has(key) ? key : undefined;
+  }
+  return itemType === undefined ? undefined : key;
+}
+
+/**
+ * Items of an array property whose element wraps them in one repeated child
+ * element (`<item>`, `<edit>`, `<object>`, or nested wrappers such as
+ * `<array><object>…</object></array>`), or undefined when `value` is not
+ * such a wrapper. A single wrapped item is still a one-item array.
+ */
+export function readWrappedArrayItems(
+  value: unknown,
   arraySchema: unknown,
   textNodeName: string
-): unknown[] {
+): unknown[] | undefined {
   const itemSchema = getArrayItemSchema(arraySchema);
-  const items = Array.isArray(wrapped) ? wrapped : [wrapped];
+  let current = value;
+  let key = itemWrapperKey(current, itemSchema);
+  if (key === undefined) {
+    return;
+  }
+  while (key !== undefined) {
+    current = (current as Record<string, unknown>)[key];
+    if (Array.isArray(current)) {
+      break;
+    }
+    key = itemWrapperKey(current, itemSchema);
+  }
+  const items = Array.isArray(current) ? current : [current];
   return items.map((item) => readItem(item, itemSchema, textNodeName));
 }
 
