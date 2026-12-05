@@ -117,6 +117,79 @@ export function findForeignBlockHoldStart(buffer: string): number | null {
   return findForeignPartialToolCallSuffixStart(lower);
 }
 
+export interface ForeignBlockFinder {
+  /** The next `</tool_call>` at or after `from`, or null. */
+  closeAfter(from: number): { index: number; length: number } | null;
+  /**
+   * The first open foreign block at or after `from` and before `before`
+   * (see `findForeignBlockHoldStart`), or null. `from` should not decrease.
+   */
+  holdStartBetween(from: number, before: number): number | null;
+}
+
+/**
+ * Foreign-block search over a whole generated text, for a caller that walks
+ * it left to right: markers are matched in place (no lowercased copy of the
+ * rest of the text per lookup), and the last close found is reused, so a
+ * full pass stays linear.
+ */
+export function createForeignBlockFinder(text: string): ForeignBlockFinder {
+  const openRe = new RegExp(FOREIGN_TOOL_CALL_OPEN_MARKER, "gi");
+  const closeRe = new RegExp(FOREIGN_TOOL_CALL_CLOSE_RE.source, "gi");
+  let openFrom = -1;
+  let openAt: number | null = null;
+  let closeFrom = -1;
+  let closeAt: { index: number; length: number } | null = null;
+
+  const nextOpenMarker = (from: number): number | null => {
+    if (
+      openFrom >= 0 &&
+      from >= openFrom &&
+      (openAt === null || from <= openAt)
+    ) {
+      return openAt;
+    }
+    openRe.lastIndex = from;
+    openAt = openRe.exec(text)?.index ?? null;
+    openFrom = from;
+    return openAt;
+  };
+
+  return {
+    holdStartBetween(from, before) {
+      let cursor = from;
+      while (cursor < before) {
+        const start = nextOpenMarker(cursor);
+        if (start === null || start >= before) {
+          return null;
+        }
+        // Marker letters are ASCII, and the checks after it only read
+        // `>`, blanks, `{` and `[`, so the original text works as `lower`.
+        const hold = getForeignToolCallOpenHoldStart(text, text, start);
+        if (hold !== null) {
+          return hold;
+        }
+        cursor = start + FOREIGN_TOOL_CALL_OPEN_MARKER.length;
+      }
+      return null;
+    },
+    closeAfter(from) {
+      if (
+        closeFrom >= 0 &&
+        from >= closeFrom &&
+        (closeAt === null || from <= closeAt.index)
+      ) {
+        return closeAt;
+      }
+      closeRe.lastIndex = from;
+      const match = closeRe.exec(text);
+      closeAt = match ? { index: match.index, length: match[0].length } : null;
+      closeFrom = from;
+      return closeAt;
+    },
+  };
+}
+
 /**
  * Runs the shared JSON recovery over a foreign block and applies the
  * strictness gate: at least one call must resolve and any leftover text must

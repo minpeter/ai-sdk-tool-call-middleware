@@ -1,6 +1,7 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { convertReadableStreamToArray } from "@ai-sdk/provider-utils/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { YamlBodyScanner } from "../../../../core/protocols/yaml-xml/body-scanner";
 import { yamlXmlProtocol } from "../../../../core/protocols/yaml-xml/protocol";
 import {
   createChunkedStream,
@@ -283,6 +284,39 @@ content:${contentWithTrailingSpaces}
           .join("")
       ).toBe("İstanbul İ:  done");
     }
+  });
+
+  it("reads past many foreign blocks holding tool tags without rereading the rest", () => {
+    // Each block's JSON string mentions `<write_file>`. Once a block is
+    // recovered, the search goes on after it; no later call body is read
+    // again, so the body scans grow with the calls, not their square.
+    const block =
+      '<tool_call>{"name":"write_file","arguments":{"path":"a","content":"see <write_file> here"}}</tool_call>\n';
+    const count = 200;
+    const text = `${block.repeat(count)}<write_file>\npath: b\ncontent: last\n</write_file>`;
+    const scan = vi.spyOn(YamlBodyScanner.prototype, "scan");
+    let out: ReturnType<
+      ReturnType<typeof yamlXmlProtocol>["parseGeneratedText"]
+    >;
+    let scans: number;
+    try {
+      out = yamlXmlProtocol().parseGeneratedText({
+        text,
+        tools: writeFileTools,
+      });
+      scans = scan.mock.calls.length;
+    } finally {
+      scan.mockRestore();
+    }
+    const calls = out.filter((part) => part.type === "tool-call");
+    expect(calls).toHaveLength(count + 1);
+    expect(JSON.parse((calls.at(-1) as { input: string }).input)).toEqual({
+      path: "b",
+      content: "last",
+    });
+    // Only the last, real call is read (the tag in the first block is
+    // checked against its block before its body is scanned).
+    expect(scans).toBe(1);
   });
 
   it("keeps ordinary prose mentioning tool_call as plain text", async () => {
