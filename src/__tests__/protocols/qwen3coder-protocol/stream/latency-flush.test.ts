@@ -62,6 +62,19 @@ describe("qwen3CoderProtocol stream text flushing", () => {
       .join("");
     expect(text).toBe("Use <toolbar> and <invoker> tags.");
   });
+
+  it("streams prose after a closed CDATA section without waiting for finish", async () => {
+    const out = await collectWhileOpen(
+      ["Quote <![CDATA[<function=x>]]> here.", " More text."],
+      3
+    );
+
+    const text = out
+      .filter((p) => p.type === "text-delta")
+      .map((p) => (p as { delta: string }).delta)
+      .join("");
+    expect(text).toBe("Quote <![CDATA[<function=x>]]> here. More text.");
+  });
 });
 
 describe("qwen3CoderProtocol trailing partial after invalid full occurrence", () => {

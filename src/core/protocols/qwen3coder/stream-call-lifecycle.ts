@@ -23,6 +23,15 @@ import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import { normalizeXmlTextValue } from "./param-tag-primitives";
 import { parseCallContent } from "./stream-call-content";
 import type { StreamController, StreamingCallState } from "./stream-types";
+import type {
+  Qwen3CoderParamValueKindOf,
+  Qwen3CoderPartialProgressModeOf,
+} from "./value-decoding";
+import {
+  createQwen3CoderParamValueKindOf,
+  createQwen3CoderPartialProgressModeOf,
+  untypedParamValueKind,
+} from "./value-decoding";
 
 type FlushText = (controller: StreamController, text?: string) => void;
 
@@ -49,6 +58,53 @@ export function createQwenStreamCallLifecycle({
       schemaParamNameCache.set(toolName, cached);
     }
     return cached;
+  };
+
+  const valueKindOfCache = new Map<string, Qwen3CoderParamValueKindOf>();
+  const getValueKindOf = (
+    toolName: string | null
+  ): Qwen3CoderParamValueKindOf => {
+    if (!toolName) {
+      return untypedParamValueKind;
+    }
+    let cached = valueKindOfCache.get(toolName);
+    if (cached === undefined) {
+      cached = createQwen3CoderParamValueKindOf(toolName, tools);
+      valueKindOfCache.set(toolName, cached);
+    }
+    return cached;
+  };
+
+  const partialProgressModeCache = new Map<
+    string,
+    Qwen3CoderPartialProgressModeOf
+  >();
+  const getPartialProgressModeOf = (
+    toolName: string
+  ): Qwen3CoderPartialProgressModeOf => {
+    let cached = partialProgressModeCache.get(toolName);
+    if (cached === undefined) {
+      cached = createQwen3CoderPartialProgressModeOf(toolName, tools);
+      partialProgressModeCache.set(toolName, cached);
+    }
+    return cached;
+  };
+
+  const filterPartialParamForProgress = (
+    toolName: string,
+    partial: { name: string; value: string } | null
+  ): { name: string; value: string } | null => {
+    if (!partial) {
+      return null;
+    }
+    const mode = getPartialProgressModeOf(toolName)(partial.name);
+    if (mode === "defer") {
+      return null;
+    }
+    if (mode === "nullable-string" && "null".startsWith(partial.value.trim())) {
+      return null;
+    }
+    return partial;
   };
 
   const getProgressHoldbackTags = (callState: StreamingCallState): string[] => {
@@ -94,9 +150,12 @@ export function createQwenStreamCallLifecycle({
     }
     const argsForProgress = mergeArgsWithPartialParam(
       callState.args,
-      sanitizePartialParamValueForProgress(
-        callState.partialParam,
-        getProgressHoldbackTags(callState)
+      filterPartialParamForProgress(
+        toolName,
+        sanitizePartialParamValueForProgress(
+          callState.partialParam,
+          getProgressHoldbackTags(callState)
+        )
       )
     );
     let fullInput: string;
@@ -122,6 +181,22 @@ export function createQwenStreamCallLifecycle({
     });
   };
 
+  /**
+   * Whether a failed call's original text reaches the output: the fallback
+   * option is on, the text is not hidden, and it holds no prototype-sensitive
+   * key (emitFailedBufferedToolInputLifecycle redacts those). onError uses
+   * this so its message says what was emitted.
+   */
+  const emitsRawTextOnError = (
+    rawToolCallText: string | null,
+    hidden = false
+  ): boolean =>
+    !hidden &&
+    shouldEmitRawToolCallTextOnError(options) &&
+    typeof rawToolCallText === "string" &&
+    rawToolCallText.length > 0 &&
+    !toolCallTextHasPrototypeSensitiveKey(rawToolCallText);
+
   const failUnresolvedStreamingCall = (params: {
     callState: StreamingCallState;
     controller: StreamController;
@@ -142,7 +217,7 @@ export function createQwenStreamCallLifecycle({
       },
     });
     options?.onError?.(
-      shouldEmitRaw && rawToolCallText
+      emitsRawTextOnError(rawToolCallText)
         ? "Could not resolve qwen3CoderProtocol tool name for tool call; emitting original text."
         : "Could not resolve qwen3CoderProtocol tool name for tool call",
       {
@@ -178,10 +253,9 @@ export function createQwenStreamCallLifecycle({
         flushText(controller, rawText);
       },
     });
+    // The buffered input and the raw text are always hidden here.
     options?.onError?.(
-      shouldEmitRaw
-        ? "Could not process streaming qwen3CoderProtocol XML tool call; emitting original text."
-        : "Could not process streaming qwen3CoderProtocol XML tool call.",
+      "Could not process streaming qwen3CoderProtocol XML tool call.",
       {
         toolCallId: callState.toolCallId,
         toolCall: safeToolCallMetadataText(rawToolCallText),
@@ -234,21 +308,21 @@ export function createQwenStreamCallLifecycle({
         args: callState.args,
       });
     } catch (error) {
-      const shouldEmitRaw = shouldEmitRawToolCallTextOnError(options);
+      const hidden = isPrototypeSensitiveToolCallInputError(error);
       emitFailedBufferedToolInputLifecycle({
         bufferedParts: callState.pendingToolInputParts,
         controller,
         id: callState.toolCallId,
-        emitRawToolCallTextOnError: shouldEmitRaw,
+        emitRawToolCallTextOnError: shouldEmitRawToolCallTextOnError(options),
         endInputOnError: callState.hasEmittedStart,
-        hideBufferedInputOnError: isPrototypeSensitiveToolCallInputError(error),
+        hideBufferedInputOnError: hidden,
         rawToolCallText,
         emitRawText: (rawText) => {
           flushText(controller, rawText);
         },
       });
       options?.onError?.(
-        shouldEmitRaw && rawToolCallText
+        emitsRawTextOnError(rawToolCallText, hidden)
           ? "Could not process streaming qwen3CoderProtocol XML tool call; emitting original text."
           : "Could not process streaming qwen3CoderProtocol XML tool call.",
         {
@@ -273,22 +347,58 @@ export function createQwenStreamCallLifecycle({
     return true;
   };
 
+  /**
+   * Drops a call the output ends inside of (cut inside a parameter) instead
+   * of running it with a partial value. Generate drops it too.
+   */
+  const failTruncatedStreamingCall = (
+    controller: StreamController,
+    callState: StreamingCallState,
+    rawToolCallText: string
+  ): void => {
+    emitFailedBufferedToolInputLifecycle({
+      bufferedParts: callState.pendingToolInputParts,
+      controller,
+      id: callState.toolCallId,
+      emitRawToolCallTextOnError: shouldEmitRawToolCallTextOnError(options),
+      endInputOnError: callState.hasEmittedStart,
+      rawToolCallText,
+      emitRawText: (rawText) => {
+        flushText(controller, rawText);
+      },
+    });
+    options?.onError?.(
+      emitsRawTextOnError(rawToolCallText)
+        ? "Dropped a streaming qwen3CoderProtocol tool call cut off inside a parameter at finish; emitting original text."
+        : "Dropped a streaming qwen3CoderProtocol tool call cut off inside a parameter at finish.",
+      {
+        toolCallId: callState.toolCallId,
+        toolCall: safeToolCallMetadataText(rawToolCallText),
+        ...(callState.toolName ? { toolName: callState.toolName } : {}),
+        dropReason: "unfinished-tool-call",
+      }
+    );
+  };
+
   const parseStreamingCallContent = (
     controller: StreamController,
     callState: StreamingCallState,
     content: string,
-    allowEndOfString: boolean
+    allowEndOfString: boolean,
+    atEnd = false
   ): string =>
     parseCallContent({
       callState,
       content,
       allowEndOfString,
+      atEnd,
       nameTagRe: QWEN3CODER_TOOL_PARSER_STREAM_NAME_TAG_RE,
       normalizeXmlTextValue,
       parseParamTagAt: (text, lowerText, startIndex, parseOptions) =>
         parseQwen3CoderToolParserParamTagAt(text, lowerText, startIndex, {
           ...parseOptions,
           schemaParamNames: getSchemaParamNames(callState.toolName),
+          valueKindOf: getValueKindOf(callState.toolName),
         }),
       mergeParamValue,
       maybeEmitToolInputStart: () => {
@@ -300,6 +410,7 @@ export function createQwenStreamCallLifecycle({
     });
 
   return {
+    failTruncatedStreamingCall,
     finalizeCall,
     maybeEmitToolInputStart,
     parseStreamingCallContent,

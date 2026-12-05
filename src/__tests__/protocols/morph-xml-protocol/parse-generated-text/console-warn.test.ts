@@ -9,8 +9,9 @@ describe("morphXmlProtocol parseGeneratedText without onError", () => {
     });
 
     const p = morphXmlProtocol();
-    // Use malformed XML that will cause parsing to fail
-    const text = "<a><x>1</x>"; // Missing closing </a> tag
+    // A call cut off inside its argument value is dropped (only a missing
+    // closing tool tag, as in "<a><x>1</x>", still makes a call).
+    const text = "<a><x>1"; // Cut off before </x> and </a>
     const result = p.parseGeneratedText({
       text,
       tools: [{ name: "a" } as any] as any,

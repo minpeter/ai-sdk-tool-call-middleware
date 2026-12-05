@@ -1,7 +1,5 @@
-import {
-  NAME_CHAR_RE,
-  WHITESPACE_REGEX,
-} from "../../utils/primitives/regex-constants";
+import { xmlNameCharsEndAt } from "../../../shared/xml-name";
+import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 
 export type XmlScannerToken =
   | { kind: "eof"; nextPos: number }
@@ -17,7 +15,16 @@ export function consumeWhitespace(text: string, index: number): number {
   return i;
 }
 
+const CDATA_OPEN = "<![CDATA[";
+const CDATA_CLOSE = "]]>";
+
 function skipSpecialSegment(text: string, lt: number): number | null {
+  if (text.startsWith(CDATA_OPEN, lt)) {
+    // A CDATA section is value text up to `]]>`, even when it holds `>` or
+    // tags; one that never closes runs to the end of the text.
+    const close = text.indexOf(CDATA_CLOSE, lt + CDATA_OPEN.length);
+    return close === -1 ? text.length : close + CDATA_CLOSE.length;
+  }
   const next = text[lt + 1];
   if (next === "!" || next === "?") {
     const gt = text.indexOf(">", lt + 1);
@@ -40,19 +47,25 @@ function consumeClosingTag(
 function consumeOpenTag(
   text: string,
   lt: number
-): { name: string; selfClosing: boolean; nextPos: number } | null {
+): { name: string; selfClosing: boolean; nextPos: number } | "text" | null {
   let p = lt + 1;
   while (p < text.length && WHITESPACE_REGEX.test(text[p])) {
     p += 1;
   }
   const nameStart = p;
-  while (p < text.length && NAME_CHAR_RE.test(text.charAt(p))) {
-    p += 1;
-  }
+  p = xmlNameCharsEndAt(text, p);
   const name = text.slice(nameStart, p);
-  const q = text.indexOf(">", p);
-  if (q === -1) {
+  // `i <3 ? a : b` is text: a tag cannot hold another `<` before its `>`.
+  // Scanning only up to the next `<` keeps long code values linear.
+  let q = p;
+  while (q < text.length && text[q] !== ">" && text[q] !== "<") {
+    q += 1;
+  }
+  if (q >= text.length) {
     return null;
+  }
+  if (text[q] === "<") {
+    return "text";
   }
   let r = q - 1;
   while (r >= nameStart && WHITESPACE_REGEX.test(text[r])) {
@@ -79,15 +92,16 @@ export function nextTagToken(text: string, fromPos: number): XmlScannerToken {
       p += 1;
     }
     const nameStart = p;
-    while (p < text.length && NAME_CHAR_RE.test(text.charAt(p))) {
-      p += 1;
-    }
+    p = xmlNameCharsEndAt(text, p);
     const name = text.slice(nameStart, p);
     return { kind: "close", name, nextPos: closing.endPos };
   }
   const open = consumeOpenTag(text, lt);
   if (open === null) {
     return { kind: "eof", nextPos: text.length };
+  }
+  if (open === "text") {
+    return { kind: "special", nextPos: lt + 1 };
   }
   return {
     kind: "open",

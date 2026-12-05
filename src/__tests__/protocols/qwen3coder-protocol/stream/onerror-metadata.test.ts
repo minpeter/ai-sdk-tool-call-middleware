@@ -67,7 +67,7 @@ describe("qwen3CoderProtocol streaming onError metadata", () => {
   });
 
   it.each(prototypeSensitiveParameterNames)(
-    "drops wrapperless partial prototype-sensitive arg trailing text for %s",
+    "drops a wrapperless call cut inside a prototype-sensitive parameter tag for %s",
     async (parameterName) => {
       const onError = vi.fn();
       const protocol = qwen3CoderProtocol();
@@ -95,11 +95,9 @@ describe("qwen3CoderProtocol streaming onError metadata", () => {
         pipeWithTransformer(rs, transformer)
       );
 
-      expect(out.find((part) => part.type === "tool-call")).toMatchObject({
-        type: "tool-call",
-        toolName: "book_flight",
-        input: "{}",
-      });
+      // The output ends inside a <parameter=…> tag, so the call is cut off
+      // and dropped (not run as `{}`); its sensitive markup stays hidden.
+      expect(out.find((part) => part.type === "tool-call")).toBeUndefined();
       expect(
         out
           .filter((part) => part.type === "text-delta")
@@ -107,12 +105,54 @@ describe("qwen3CoderProtocol streaming onError metadata", () => {
           .join("")
       ).toBe("");
       expect(onError).toHaveBeenCalled();
+      // The fallback is on, but redacted text is not emitted, so onError
+      // must not say it was.
+      for (const [message] of onError.mock.calls) {
+        expect(String(message)).not.toContain("emitting original text");
+      }
       const metadataText = JSON.stringify(onError.mock.calls);
+      expect(metadataText).toContain("unfinished-tool-call");
       expect(metadataText).toContain("[redacted sensitive tool call]");
       expect(metadataText).not.toContain(parameterName);
       expect(metadataText).not.toContain("<parameter=");
     }
   );
+
+  it("says it emits a cut-off call's original text when it does", async () => {
+    const onError = vi.fn();
+    const transformer = qwen3CoderProtocol().createStreamParser({
+      tools: [bookFlightTool],
+      options: { emitRawToolCallTextOnError: true, onError },
+    });
+    const raw = "<function=book_flight><parameter=cabin>econ";
+    const rs = new ReadableStream<LanguageModelV4StreamPart>({
+      start(ctrl) {
+        ctrl.enqueue({ type: "text-delta", id: "1", delta: raw });
+        ctrl.enqueue({
+          type: "finish",
+          finishReason: stopFinishReason,
+          usage: zeroUsage,
+        });
+        ctrl.close();
+      },
+    });
+
+    const out = await convertReadableStreamToArray(
+      pipeWithTransformer(rs, transformer)
+    );
+
+    expect(out.find((part) => part.type === "tool-call")).toBeUndefined();
+    expect(
+      out
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.delta)
+        .join("")
+    ).toBe(raw);
+    expect(onError).toHaveBeenCalledWith(
+      expect.stringContaining("emitting original text"),
+      expect.objectContaining({ dropReason: "unfinished-tool-call" })
+    );
+  });
 
   it("redacts prototype-sensitive streaming stringify errors in metadata", async () => {
     const onError = vi.fn();
@@ -138,13 +178,20 @@ describe("qwen3CoderProtocol streaming onError metadata", () => {
       },
     });
 
-    await convertReadableStreamToArray(pipeWithTransformer(rs, transformer));
+    const out = await convertReadableStreamToArray(
+      pipeWithTransformer(rs, transformer)
+    );
 
     expect(onError).toHaveBeenCalled();
     const metadata = onError.mock.calls[0]?.[1] as
       | { error?: unknown }
       | undefined;
     expect(metadata?.error).toBe("[redacted sensitive tool call]");
+    // The sensitive call is hidden, not emitted, whatever the fallback says.
+    expect(out.some((part) => part.type === "text-delta")).toBe(false);
+    expect(String(onError.mock.calls[0]?.[0])).not.toContain(
+      "emitting original text"
+    );
   });
 
   it.each(prototypeSensitiveParameterNames)(

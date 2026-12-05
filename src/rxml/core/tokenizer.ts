@@ -5,6 +5,7 @@
 
 import { RXMLParseError } from "../errors/types";
 import { getLineColumn, parseName, parseString } from "../utils/helpers";
+import { recordElementText } from "./element-text";
 import type { ParseOptions, RXMLNode } from "./types";
 import { CharCodes, DEFAULT_NO_CHILD_NODES } from "./types";
 
@@ -336,9 +337,27 @@ export class XMLTokenizer {
       (tagName[0] === "?" &&
         this.xmlString.charCodeAt(this.pos - 1) === CharCodes.QUESTION);
 
+    const contentStart = this.pos + 1;
     const children = this.parseNodeChildren(tagName, isSelfClosing);
+    const node: RXMLNode = { tagName, attributes, children };
+    if (
+      !isSelfClosing &&
+      children.length === 1 &&
+      typeof children[0] === "string" &&
+      this.contentIsOneTextRun(contentStart)
+    ) {
+      recordElementText(node, children[0], this.options.literalLtMarker);
+    }
+    return node;
+  }
 
-    return { tagName, attributes, children };
+  /**
+   * Whether the content starting at `contentStart` is a single run of text up
+   * to a closing tag: no CDATA section, comment or other markup before it.
+   */
+  private contentIsOneTextRun(contentStart: number): boolean {
+    const lt = this.xmlString.indexOf("<", contentStart);
+    return lt !== -1 && this.xmlString.charCodeAt(lt + 1) === CharCodes.SLASH;
   }
 
   /**

@@ -1,0 +1,40 @@
+{
+  "raw": "<edit>\n  <path>src/escape.js</path>\n  <edits>\n    [{\"oldText\":\"function escapeHtml(value) {\\n  // TODO: only handles \\\"&\\\" so far\\n  return String(value).replace(/&/g, \\\"&amp;\\\");\\n}\",\"newText\":\"function escapeHtml(value) {\\n  return String(value).replace(/[&<>\\\"']/g, (character) => ({\\n    \\\"&\\\": \\\"&amp;\\\",\\n    \\\"<\\\": \\\"&lt;\\\",\\n    \\\">\\\": \\\"&gt;\\\",\\n    \\\"\\\\\\\"\\\": \\\"&quot;\\\",\\n    \\\"'\\\": \\\"&#39;\\\"\\n  })[character]);\\n}\"}]\n  </edits>\n</edit>\n\n\n<edit>\n  <path>src/template.js</path>\n  <edits>\n    [{\"oldText\":\"function renderTemplate(template, data) {\\n  throw new Error(\\\"renderTemplate: not implemented\\\");\\n}\",\"newText\":\"function renderTemplate(template, data) {\\n  return template.replace(\\n    /\\\\{\\\\{\\\\{\\\\s*([^{}]+?)\\\\s*\\\\}\\\\}\\\\}|\\\\{\\\\{\\\\s*([^{}]+?)\\\\s*\\\\}\\\\}/g,\\n    (match, rawPath, escapedPath) => {\\n      const path = (rawPath === undefined ? escapedPath : rawPath).trim();\\n      const value = path.split(\\\".\\\").reduce((current, key) => {\\n        return current == null ? undefined : current[key];\\n      }, data);\\n\\n      if (value == null) return \\\"\\\";\\n      return rawPath === undefined ? escapeHtml(value) : String(value);\\n    }\\n  );\\n}\"},{\"oldText\":\"function renderList(items) {\\n  throw new Error(\\\"renderList: not implemented\\\");\\n}\",\"newText\":\"function renderList(items) {\\n  if (items.length === 0) return '<ul class=\\\"list\\\"></ul>';\\n\\n  const listItems = items\\n    .map((item) => `  <li>${escapeHtml(item)}</li>`)\\n    .join(\\\"\\\\n\\\");\\n  return `<ul class=\\\"list\\\">\\\\n${listItems}\\\\n</ul>`;\\n}\"}]\n  </edits>\n</edit>\n\n\n<edit>\n  <path>src/xml.js</path>\n  <edits>\n    [{\"oldText\":\"function cdata(text) {\\n  return `<![CDATA[${text}]]>`;\\n}\",\"newText\":\"function cdata(text) {\\n  return `<![CDATA[${text.replace(/\\\\]\\\\]>/g, \\\"]]]]><![CDATA[>\\\")}]]>`;\\n}\"},{\"oldText\":\"function stripTags(html) {\\n  throw new Error(\\\"stripTags: not implemented\\\");\\n}\",\"newText\":\"function stripTags(html) {\\n  return html\\n    .replace(/<!--[\\\\s\\\\S]*?-->/g, \\\"\\\")\\n    .replace(/<\\\\/?[A-Za-z][^>]*>/g, \\\"\\\");\\n}\"}]\n  </edits>\n</edit>",
+  "expected": [
+    {
+      "path": "src/escape.js",
+      "edits": [
+        {
+          "oldText": "function escapeHtml(value) {\n  // TODO: only handles \"&\" so far\n  return String(value).replace(/&/g, \"&amp;\");\n}",
+          "newText": "function escapeHtml(value) {\n  return String(value).replace(/[&<>\"']/g, (character) => ({\n    \"&\": \"&amp;\",\n    \"<\": \"&lt;\",\n    \">\": \"&gt;\",\n    \"\\\"\": \"&quot;\",\n    \"'\": \"&#39;\"\n  })[character]);\n}"
+        }
+      ]
+    },
+    {
+      "path": "src/template.js",
+      "edits": [
+        {
+          "oldText": "function renderTemplate(template, data) {\n  throw new Error(\"renderTemplate: not implemented\");\n}",
+          "newText": "function renderTemplate(template, data) {\n  return template.replace(\n    /\\{\\{\\{\\s*([^{}]+?)\\s*\\}\\}\\}|\\{\\{\\s*([^{}]+?)\\s*\\}\\}/g,\n    (match, rawPath, escapedPath) => {\n      const path = (rawPath === undefined ? escapedPath : rawPath).trim();\n      const value = path.split(\".\").reduce((current, key) => {\n        return current == null ? undefined : current[key];\n      }, data);\n\n      if (value == null) return \"\";\n      return rawPath === undefined ? escapeHtml(value) : String(value);\n    }\n  );\n}"
+        },
+        {
+          "oldText": "function renderList(items) {\n  throw new Error(\"renderList: not implemented\");\n}",
+          "newText": "function renderList(items) {\n  if (items.length === 0) return '<ul class=\"list\"></ul>';\n\n  const listItems = items\n    .map((item) => `  <li>${escapeHtml(item)}</li>`)\n    .join(\"\\n\");\n  return `<ul class=\"list\">\\n${listItems}\\n</ul>`;\n}"
+        }
+      ]
+    },
+    {
+      "path": "src/xml.js",
+      "edits": [
+        {
+          "oldText": "function cdata(text) {\n  return `<![CDATA[${text}]]>`;\n}",
+          "newText": "function cdata(text) {\n  return `<![CDATA[${text.replace(/\\]\\]>/g, \"]]]]><![CDATA[>\")}]]>`;\n}"
+        },
+        {
+          "oldText": "function stripTags(html) {\n  throw new Error(\"stripTags: not implemented\");\n}",
+          "newText": "function stripTags(html) {\n  return html\n    .replace(/<!--[\\s\\S]*?-->/g, \"\")\n    .replace(/<\\/?[A-Za-z][^>]*>/g, \"\");\n}"
+        }
+      ]
+    }
+  ]
+}

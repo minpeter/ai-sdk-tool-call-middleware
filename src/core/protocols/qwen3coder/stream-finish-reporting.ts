@@ -128,7 +128,10 @@ export function createQwenStreamFinishReporting({
     if (trySalvageForeignFormatCalls(controller, rawToolCall)) {
       return;
     }
-    const shouldEmitRaw = shouldEmitRawToolCallTextOnError(options);
+    // Text with a prototype-sensitive key is never emitted.
+    const shouldEmitRaw =
+      shouldEmitRawToolCallTextOnError(options) &&
+      !toolCallTextHasPrototypeSensitiveKey(rawToolCall);
     const toolName =
       metadata.toolName ?? extractShorthandToolNameFromRaw(rawToolCall);
     options?.onError?.(
@@ -142,7 +145,7 @@ export function createQwenStreamFinishReporting({
         dropReason: "unfinished-tool-call",
       }
     );
-    if (shouldEmitRaw && !toolCallTextHasPrototypeSensitiveKey(rawToolCall)) {
+    if (shouldEmitRaw) {
       flushText(controller, rawToolCall);
     }
   };
@@ -152,7 +155,9 @@ export function createQwenStreamFinishReporting({
     rawCallText: string,
     callState: StreamingCallState
   ) => {
-    const shouldEmitRaw = shouldEmitRawToolCallTextOnError(options);
+    const shouldEmitRaw =
+      shouldEmitRawToolCallTextOnError(options) &&
+      !toolCallTextHasPrototypeSensitiveKey(rawCallText);
     options?.onError?.(
       shouldEmitRaw
         ? "Could not complete streaming qwen3CoderProtocol call block at finish; emitting original text."
@@ -164,7 +169,7 @@ export function createQwenStreamFinishReporting({
         dropReason: "unfinished-tool-call",
       }
     );
-    if (shouldEmitRaw && !toolCallTextHasPrototypeSensitiveKey(rawCallText)) {
+    if (shouldEmitRaw) {
       flushText(controller, rawCallText);
     }
   };

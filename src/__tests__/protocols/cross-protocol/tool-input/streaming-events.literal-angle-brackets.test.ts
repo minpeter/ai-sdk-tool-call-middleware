@@ -94,13 +94,9 @@ describe("cross-protocol tool-input streaming events: literal angle-bracket arg 
     {
       name: "morph-xml",
       protocol: morphXmlProtocol(),
+      // morph-xml keeps entities as written (no decoding); see
+      // morph-xml-protocol/parse-generated-text/raw-values.test.ts.
       variants: [
-        {
-          variantName: "entity-escaped input",
-          rawModelOutput:
-            "<send_keys><value>&lt;Ctrl+C&gt;ahi, my name is pi&lt;Esc&gt;&lt;Enter&gt;</value></send_keys>",
-          deltaJoinExpectation: "equal",
-        },
         {
           variantName: "raw-angle input",
           rawModelOutput:
@@ -132,10 +128,11 @@ describe("cross-protocol tool-input streaming events: literal angle-bracket arg 
       protocol: qwen3CoderProtocol(),
       variants: [
         {
-          variantName: "entity-escaped input",
+          // Values are raw (no entity decoding); CDATA is unwrapped.
+          variantName: "CDATA input",
           rawModelOutput:
-            "<tool_call><function=send_keys><parameter=value>&lt;Ctrl+C&gt;ahi, my name is pi&lt;Esc&gt;&lt;Enter&gt;</parameter></function></tool_call>",
-          deltaJoinExpectation: "diverges",
+            "<tool_call><function=send_keys><parameter=value><![CDATA[<Ctrl+C>ahi, my name is pi<Esc><Enter>]]></parameter></function></tool_call>",
+          deltaJoinExpectation: "equal",
         },
         {
           variantName: "raw-angle input",
@@ -152,10 +149,11 @@ describe("cross-protocol tool-input streaming events: literal angle-bracket arg 
       protocol: qwen3CoderProtocol(),
       variants: [
         {
-          variantName: "entity-escaped input",
+          // Values are raw (no entity decoding); CDATA is unwrapped.
+          variantName: "CDATA input",
           rawModelOutput:
-            "<tool_call><function=send_keys><parameter=value>&lt;Ctrl+C&gt;ahi, my name is pi&lt;Esc&gt;&lt;Enter&gt;</parameter></function></tool_call>",
-          deltaJoinExpectation: "diverges",
+            "<tool_call><function=send_keys><parameter=value><![CDATA[<Ctrl+C>ahi, my name is pi<Esc><Enter>]]></parameter></function></tool_call>",
+          deltaJoinExpectation: "equal",
         },
         {
           variantName: "raw-angle input",
@@ -244,143 +242,5 @@ describe("cross-protocol tool-input streaming events: literal angle-bracket arg 
         expect(joined.startsWith('{"value":"')).toBe(true);
       });
     }
-  }
-});
-
-describe("cross-protocol tool-input streaming events: double-escaped entity literals", () => {
-  const entityLiteralValue =
-    "&lt;Ctrl+C&gt;ahi, my name is pi&lt;Esc&gt;&lt;Enter&gt;";
-
-  const tools: LanguageModelV4FunctionTool[] = [
-    {
-      type: "function",
-      name: "send_keys",
-      description: "Send terminal key sequence",
-      inputSchema: {
-        type: "object",
-        properties: {
-          value: { type: "string" },
-        },
-        required: ["value"],
-      },
-    },
-  ];
-
-  function toCharacterChunks(text: string): string[] {
-    return text.split("");
-  }
-
-  function assertEntityLiteralValue(value: string): void {
-    assertIncludesAll(
-      value,
-      ["&lt;Ctrl+C&gt;", "&lt;Esc&gt;", "&lt;Enter&gt;"],
-      "entity-literal value"
-    );
-    assertExcludesAll(
-      value,
-      ["<Ctrl+C>", "<Esc>", "<Enter>", "&amp;"],
-      "entity-literal value"
-    );
-  }
-
-  const scenarios: Array<{
-    name: string;
-    protocol: TCMProtocol;
-    rawModelOutput: string;
-    deltaJoinExpectation: DeltaJoinExpectation;
-  }> = [
-    {
-      name: "morph-xml",
-      protocol: morphXmlProtocol(),
-      rawModelOutput:
-        "<send_keys><value>&amp;lt;Ctrl+C&amp;gt;ahi, my name is pi&amp;lt;Esc&amp;gt;&amp;lt;Enter&amp;gt;</value></send_keys>",
-      deltaJoinExpectation: "equal",
-    },
-    {
-      name: "qwen3coder",
-      protocol: qwen3CoderProtocol(),
-      rawModelOutput:
-        "<tool_call><function=send_keys><parameter=value>&amp;lt;Ctrl+C&amp;gt;ahi, my name is pi&amp;lt;Esc&amp;gt;&amp;lt;Enter&amp;gt;</parameter></function></tool_call>",
-      deltaJoinExpectation: "diverges",
-    },
-    {
-      name: "ui-tars-xml-alias-coverage",
-      protocol: qwen3CoderProtocol(),
-      rawModelOutput:
-        "<tool_call><function=send_keys><parameter=value>&amp;lt;Ctrl+C&amp;gt;ahi, my name is pi&amp;lt;Esc&amp;gt;&amp;lt;Enter&amp;gt;</parameter></function></tool_call>",
-      deltaJoinExpectation: "diverges",
-    },
-  ];
-
-  for (const scenario of scenarios) {
-    it(`${scenario.name} parseGeneratedText turns '&amp;lt;' into literal '&lt;' text`, () => {
-      const parsed = scenario.protocol.parseGeneratedText({
-        text: scenario.rawModelOutput,
-        tools,
-      });
-
-      const toolCall = parsed.find(
-        (
-          part
-        ): part is Extract<LanguageModelV4Content, { type: "tool-call" }> =>
-          part.type === "tool-call" && part.toolName === "send_keys"
-      );
-
-      expect(toolCall).toBeTruthy();
-      if (!toolCall) {
-        throw new Error("Expected parsed send_keys tool-call");
-      }
-
-      const input = JSON.parse(toolCall.input) as { value: string };
-      expect(input).toEqual({ value: entityLiteralValue });
-      assertEntityLiteralValue(input.value);
-    });
-
-    it(`${scenario.name} stream parser turns '&amp;lt;' into literal '&lt;' text`, async () => {
-      const out = await runProtocolTextDeltaStream({
-        protocol: scenario.protocol,
-        tools,
-        chunks: toCharacterChunks(scenario.rawModelOutput),
-      });
-
-      const toolCall = out.find(
-        (
-          part
-        ): part is Extract<LanguageModelV4StreamPart, { type: "tool-call" }> =>
-          part.type === "tool-call" && part.toolName === "send_keys"
-      );
-
-      expect(toolCall).toBeTruthy();
-      if (!toolCall) {
-        throw new Error("Expected streamed send_keys tool-call");
-      }
-
-      const input = JSON.parse(toolCall.input) as { value: string };
-      expect(input).toEqual({ value: entityLiteralValue });
-      assertEntityLiteralValue(input.value);
-
-      const deltas = out.filter(
-        (
-          part
-        ): part is Extract<
-          LanguageModelV4StreamPart,
-          { type: "tool-input-delta" }
-        > => part.type === "tool-input-delta" && part.id === toolCall.toolCallId
-      );
-
-      expect(deltas.length).toBeGreaterThan(0);
-
-      const joined = deltas.map((part) => part.delta).join("");
-      if (scenario.deltaJoinExpectation === "equal") {
-        expect(joined).toBe(toolCall.input);
-        const deltaInput = JSON.parse(joined) as { value: string };
-        expect(deltaInput).toEqual({ value: entityLiteralValue });
-        assertEntityLiteralValue(deltaInput.value);
-        return;
-      }
-
-      expect(joined).not.toBe(toolCall.input);
-      expect(joined.startsWith('{"value":"')).toBe(true);
-    });
   }
 });

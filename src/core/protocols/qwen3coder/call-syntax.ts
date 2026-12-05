@@ -12,8 +12,14 @@ export const TOOL_CALL_BLOCK_RE =
 export const LEADING_CALL_CLOSE_TAG_RE =
   /^\s*<\s*\/\s*(?:tool_call|function|call|tool|invoke)\s*>/i;
 
+/**
+ * A closed call block. Its body may not contain another call opener: a model
+ * that omits `</function>` starts the next call there, so the unclosed call
+ * ends at that opener (parsed as an implicit block), as in the stream
+ * parser, instead of absorbing the next call's parameters.
+ */
 export const CALL_BLOCK_RE =
-  /<(call|function|tool|invoke)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  /<(call|function|tool|invoke)\b[^>]*>(?:(?!<\s*(?:call|function|tool|invoke)\b[^>]*>)[\s\S])*?<\/\1\s*>/gi;
 
 export const QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES = new Set([
   "parameter",
@@ -86,10 +92,22 @@ export function buildSchemaParamNameMap(
   if (!properties || typeof properties !== "object") {
     return null;
   }
-  const map = new Map<string, string>();
+  const byFold = new Map<string, string[]>();
   for (const key of Object.keys(properties)) {
-    const lower = key.toLowerCase();
+    // Same fold as the scanned text, so the tag name read there finds it.
+    const lower = toLowerCaseSameLength(key);
     if (!QWEN3CODER_RESERVED_TAG_NAMES.has(lower)) {
+      byFold.set(lower, [...(byFold.get(lower) ?? []), key]);
+    }
+  }
+  const map = new Map<string, string>();
+  for (const [lower, keys] of byFold) {
+    // Several properties can fold to one bare tag name (`Path`/`path`,
+    // `İ`/`i`). Prefer the one already spelled in the folded form; if none
+    // is, a bare tag can't say which it means, so it maps to none. The
+    // canonical `<parameter=…>` form still names each property exactly.
+    const key = keys.length === 1 ? keys[0] : keys.find((k) => k === lower);
+    if (key !== undefined) {
       map.set(lower, key);
     }
   }
@@ -237,6 +255,7 @@ const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "<param=",
   "<argument=",
   "<arg=",
+  "<![cdata[",
 ];
 
 /**
@@ -266,8 +285,9 @@ function trailingPotentialTagStartIndex(
 /**
  * Streaming progress deltas must only contain value text that is certain to
  * survive final parsing: a trailing run that could still turn into a closing
- * tag (`</parameter…`) and boundary whitespace (trimmed by
- * normalizeXmlTextValue on the final pass) are held back until resolved.
+ * tag (`</parameter…`), a CDATA section whose terminator has not arrived
+ * (unwrapped on the final pass), and trailing whitespace (the final layout
+ * newline is removed) are held back until resolved.
  */
 export function sanitizePartialParamValueForProgress(
   partial: { name: string; value: string } | null,
@@ -277,7 +297,13 @@ export function sanitizePartialParamValueForProgress(
     return null;
   }
   let { value } = partial;
-  const cut = trailingPotentialTagStartIndex(value.toLowerCase(), [
+  // Complete sections are already unwrapped, so an opener left in the value
+  // is unterminated (or literal CDATA content, where holding back is safe).
+  const cdataOpen = value.indexOf("<![CDATA[");
+  if (cdataOpen !== -1) {
+    value = value.slice(0, cdataOpen);
+  }
+  const cut = trailingPotentialTagStartIndex(toLowerCaseSameLength(value), [
     ...QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES,
     ...extraHoldbackTags,
   ]);
@@ -292,6 +318,21 @@ export function sanitizePartialParamValueForProgress(
     value = value.slice(0, -1);
   }
   return value === partial.value ? partial : { name: partial.name, value };
+}
+
+/**
+ * `text.toLowerCase()` with exactly `text`'s length, so an index found in
+ * the lowered copy slices the original. The one code point whose lowercase
+ * is longer, U+0130 `İ` (lowercase `i` + U+0307, two UTF-16 units), would
+ * shift every index after it; it takes its simple lowercase `i` instead.
+ */
+export function toLowerCaseSameLength(text: string): string {
+  const lower = text.toLowerCase();
+  if (lower.length === text.length) {
+    return lower;
+  }
+  // `I` is cased like `İ`, so context rules (final sigma) are unchanged.
+  return text.replaceAll("İ", "I").toLowerCase();
 }
 
 export function isAsciiWhitespace(ch: string): boolean {

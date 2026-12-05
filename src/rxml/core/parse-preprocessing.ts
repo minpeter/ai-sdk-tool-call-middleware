@@ -1,12 +1,11 @@
-import { getSchemaType, unwrapJsonSchema } from "../../schema-coerce";
+import { unwrapJsonSchema } from "../../schema-coerce";
 import { RXMLDuplicateStringTagError } from "../errors/types";
-import { getPropertySchema } from "../schema/coercion";
+import { isStringValueSchema } from "../schema/coercion";
 import {
   countTagOccurrences,
   findAllInnerRanges,
   findFirstTopLevelRange,
 } from "../schema/extraction";
-import { unescapeXml } from "../utils/helpers";
 import type { ParseOptions } from "./types";
 
 const WHITESPACE_REGEX = /\s/;
@@ -21,7 +20,7 @@ export function getTopLevelStringProps(s: unknown): Set<string> {
       | undefined;
     if (props && typeof props === "object") {
       for (const [k, v] of Object.entries(props)) {
-        if (getSchemaType(v) === "string") {
+        if (isStringValueSchema(v)) {
           set.add(k);
         }
       }
@@ -44,7 +43,7 @@ function tryConvertToNumber(val: unknown): unknown {
   return trimmed;
 }
 
-function processItemValue(item: unknown, textNodeName: string): unknown {
+export function processItemValue(item: unknown, textNodeName: string): unknown {
   let currentVal: unknown = item;
   if (item && typeof item === "object" && Object.hasOwn(item, textNodeName)) {
     currentVal = (item as Record<string, unknown>)[textNodeName];
@@ -63,44 +62,6 @@ export function processItemWrapper(
   }
   const trimmed = typeof itemValue === "string" ? itemValue.trim() : itemValue;
   return tryConvertToNumber(trimmed);
-}
-
-export function deepDecodeStringsBySchema(
-  input: unknown,
-  schema: unknown
-): unknown {
-  if (input == null || schema == null) {
-    return input;
-  }
-
-  const type = getSchemaType(schema);
-
-  if (type === "string" && typeof input === "string") {
-    return unescapeXml(input);
-  }
-
-  if (type === "array" && Array.isArray(input)) {
-    const unwrapped = unwrapJsonSchema(schema) as
-      | { items?: unknown }
-      | undefined;
-    const itemSchema = unwrapped?.items ?? {};
-    return input.map((item) => deepDecodeStringsBySchema(item, itemSchema));
-  }
-
-  if (type === "object" && input && typeof input === "object") {
-    const obj = input as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(obj)) {
-      const childSchema = getPropertySchema(schema, key);
-      out[key] = deepDecodeStringsBySchema(obj[key], childSchema);
-    }
-    return out;
-  }
-
-  if (typeof input === "string") {
-    return unescapeXml(input);
-  }
-  return input;
 }
 
 function skipXmlPrologConstruct(s: string, lt: number): number | null {

@@ -3,6 +3,7 @@ import type {
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
+import { readRawStringValuePrefix } from "../../../rxml/utils/raw-text";
 import { generateToolCallId } from "../../utils/primitives/id";
 import {
   createFlushTextHandler,
@@ -23,7 +24,6 @@ import {
   findPotentialLinePrefixedToolCallStart,
   findStreamingLinePrefixedToolCall,
 } from "./line-prefixed-tool-call";
-import { hasNonWhitespaceTopLevelText } from "./progress-analysis";
 import { parseXmlContentForStreamProgressWithMeta } from "./stream-progress";
 import {
   emitMorphToolInputProgressDelta,
@@ -43,6 +43,10 @@ import {
   createProcessBufferHandler,
   getToolCallContent,
 } from "./stream-state-machine";
+import {
+  unclosedToolBodyEnding,
+  withoutPartialClosingTag,
+} from "./tool-body-ending";
 import { findPotentialToolTagStart } from "./tool-call-finder";
 
 export function createMorphXmlStreamParser({
@@ -91,6 +95,8 @@ export function createMorphXmlStreamParser({
       lastProgressTrailingStringTag: null,
       pendingToolInputParts: [],
       scanCarry: "",
+      scanDepth: 0,
+      scanSkipUntil: null,
       streamingValue: "",
       streamingValueArgsBase: null,
       streamingValueBodyStart: null,
@@ -193,7 +199,12 @@ export function createMorphXmlStreamParser({
         toolName: toolCall.name,
         args: {
           ...toolCall.streamingValueArgsBase,
-          [toolCall.lastProgressTrailingStringTag]: toolCall.streamingValue,
+          // Only the part the final value is sure to start with: text from
+          // the first entity on waits until the value is known to be raw
+          // (or fully escaped) or ends.
+          [toolCall.lastProgressTrailingStringTag]: readRawStringValuePrefix(
+            toolCall.streamingValue
+          ),
         },
         tools,
       });
@@ -301,13 +312,43 @@ export function createMorphXmlStreamParser({
 
     const toolSchema = getMorphToolSchema(tools, currentToolCall.name);
     flushText(controller);
+    // Same rule as the generate path: keep the call only when every argument
+    // element was closed and only the tool's closing tag is missing; a value
+    // cut off at finish never becomes a call.
+    const ending = unclosedToolBodyEnding(
+      unclosedContent,
+      currentToolCall.name,
+      toolSchema
+    );
+    if (ending === "text") {
+      // Text around the tag: prose mentioning the tool, not a call. As in
+      // generate, it stays text and nothing is reported.
+      emitFailedBufferedToolInputLifecycle({
+        bufferedParts: currentToolCall.pendingToolInputParts,
+        controller,
+        id: currentToolCall.toolCallId,
+        emitRawToolCallTextOnError: true,
+        endInputOnError: currentToolCall.hasEmittedStart,
+        rawToolCallText: `<${currentToolCall.name}>${unclosedContent}`,
+        emitRawText: (rawText) => {
+          flushText(controller, rawText);
+        },
+      });
+      buffer = "";
+      currentToolCall = null;
+      return;
+    }
     try {
-      if (hasNonWhitespaceTopLevelText(unclosedContent)) {
+      if (ending !== "complete") {
         throw new Error(
-          "Cannot reconcile unclosed XML tool call with top-level plain text."
+          "XML tool call ended before its last argument was closed."
         );
       }
-      const parsedResult = parse(unclosedContent, toolSchema, parseConfig);
+      const parsedResult = parse(
+        withoutPartialClosingTag(unclosedContent, currentToolCall.name),
+        toolSchema,
+        parseConfig
+      );
       const finalInput = stringifyToolInputWithSchema({
         toolName: currentToolCall.name,
         args: parsedResult,

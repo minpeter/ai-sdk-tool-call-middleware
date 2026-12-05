@@ -4,6 +4,7 @@ import {
   getSchemaType,
   unwrapJsonSchema,
 } from "../../../schema-coerce";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import {
   hasPrototypeSensitiveStructuralKey,
@@ -109,7 +110,13 @@ export function safeAssignGlm5Arg(
 }
 
 type ParsedGlm5Value =
-  | { ok: true; recovery?: "recovered-opaque-object-reference"; value: unknown }
+  | {
+      /** The value is a string that was decoded from XML-escaped text. */
+      decoded?: boolean;
+      ok: true;
+      recovery?: "recovered-opaque-object-reference";
+      value: unknown;
+    }
   | { ok: false };
 
 function parseStructuredGlm5Value(
@@ -130,6 +137,25 @@ function parseStructuredGlm5Value(
   }
 }
 
+function checkedGlm5TextValue(
+  value: unknown,
+  decoded: boolean,
+  propertySchema: unknown
+): ParsedGlm5Value {
+  if (
+    toolCallInputHasSchemaAwarePrototypeSensitiveValue(value, propertySchema)
+  ) {
+    return { ok: false };
+  }
+  return decoded ? { decoded, ok: true, value } : { ok: true, value };
+}
+
+/**
+ * A complete `<arg_value>`. A value that is not JSON is the model's text,
+ * kept raw like the GLM chat template writes it, except that a value the
+ * model XML-escaped as a whole (`i &lt;= 10`) is decoded; see
+ * `decodeIfFullyXmlEscaped`. JSON values are never decoded.
+ */
 export function parseCompletedGlm5Value(
   rawValue: string,
   propertySchema: unknown,
@@ -143,13 +169,12 @@ export function parseCompletedGlm5Value(
   });
   const schemaType = getSchemaType(propertySchema);
   if (schemaType === "string") {
-    const value = coerceBySchema(normalized, propertySchema);
-    return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
-      value,
+    const decoded = decodeIfFullyXmlEscaped(normalized);
+    return checkedGlm5TextValue(
+      coerceBySchema(decoded, propertySchema),
+      decoded !== normalized,
       propertySchema
-    )
-      ? { ok: false }
-      : { ok: true, value };
+    );
   }
   if (
     schemaType === "array" ||
@@ -183,11 +208,12 @@ export function parseCompletedGlm5Value(
   ) {
     return parseStructuredGlm5Value(trimmed, propertySchema);
   }
-  const value = coerceBySchema(normalized, propertySchema);
-  return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
-    value,
-    propertySchema
-  )
-    ? { ok: false }
-    : { ok: true, value };
+  // With no single declared type, the value is a string unless it reads as
+  // a number or a boolean; only a string is decoded.
+  const coerced = coerceBySchema(normalized, propertySchema);
+  if (typeof coerced !== "string") {
+    return checkedGlm5TextValue(coerced, false, propertySchema);
+  }
+  const decoded = decodeIfFullyXmlEscaped(coerced);
+  return checkedGlm5TextValue(decoded, decoded !== coerced, propertySchema);
 }

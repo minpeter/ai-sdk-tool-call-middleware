@@ -6,12 +6,14 @@ import {
 } from "./structured-text-escapes";
 
 const PROTOTYPE_SENSITIVE_ARGUMENT_KEYS = PROTOTYPE_SENSITIVE_KEYS;
+const PROTOTYPE_SENSITIVE_WORD_REGEX = /__proto__|constructor|prototype/i;
 const PROTOTYPE_SENSITIVE_JSON_KEY_TEXT_REGEX =
   /\\?["'](?:__proto__|constructor|prototype)\\?["']\s*:|[{,]\s*(?:__proto__|constructor|prototype)\s*:/;
 const PROTOTYPE_SENSITIVE_TEXT_REGEX =
   /\\?["'](?:__proto__|constructor|prototype)\\?["']\s*:|[{,]\s*(?:__proto__|constructor|prototype)\s*:|<\s*(?:__proto__|constructor|prototype)(?:\s|>|\/|$)|<\s*(?:parameter|param|argument|arg)\s*=\s*["']?(?:__proto__|constructor|prototype)(?:["']?\s|["']?\s*\/?>|$)|<\s*(?:parameter|param|argument|arg)\b(?=[^>]*\bname\s*=\s*(?:"\s*(?:__proto__|constructor|prototype)\s*"|'\s*(?:__proto__|constructor|prototype)\s*'|(?:__proto__|constructor|prototype)(?=[\s/>]|$)))|<\s*(?:parameter|param|argument|arg)\s*>\s*(?:__proto__|constructor|prototype)\s*<\s*\/\s*(?:parameter|param|argument|arg)\s*>/i;
-const PROTOTYPE_SENSITIVE_XML_TEXT_KEY_REGEX =
-  /<\s*[A-Za-z_][\w.:-]*\b[^>]*>\s*(?:<!\[CDATA\[)?\s*(?:__proto__\s*:|(?:constructor|prototype)\s*:\s*(?:$|\r?\n|[[{"']|[^\r\n<]*\r?\n\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:))/i;
+const PROTOTYPE_SENSITIVE_XML_OPEN_HEAD_REGEX = /<\s*[A-Za-z_][\w.:-]*\b/;
+const PROTOTYPE_SENSITIVE_XML_TEXT_KEY_AFTER_GT_REGEX =
+  />\s*(?:<!\[CDATA\[)?\s*(?:__proto__\s*:|(?:constructor|prototype)\s*:\s*(?:$|\r?\n|[[{"']|[^\r\n<]*\r?\n\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:))/gi;
 const PROTOTYPE_SENSITIVE_YAML_KEY_TEXT_REGEX =
   /(?:^|\n)\s*(?:__proto__|constructor|prototype)\s*:/i;
 const PROTO_PROPERTY_YAML_KEY_TEXT_REGEX = /(?:^|\n)\s*__proto__\s*:/i;
@@ -123,11 +125,39 @@ export function isPrototypeSensitiveArgumentKey(key: string): boolean {
   return PROTOTYPE_SENSITIVE_ARGUMENT_KEYS.has(key);
 }
 
+/**
+ * Linear-time equivalent of matching `<\s*[A-Za-z_][\w.:-]*\b[^>]*>` followed
+ * by a prototype-sensitive structured key: anchors on `>` so repeated `<tag`
+ * prefixes before a shared `>` cannot trigger quadratic backtracking, while
+ * still covering malformed opening tags containing `<` before `>`.
+ */
+function hasPrototypeSensitiveXmlTextKey(text: string): boolean {
+  PROTOTYPE_SENSITIVE_XML_TEXT_KEY_AFTER_GT_REGEX.lastIndex = 0;
+  let match = PROTOTYPE_SENSITIVE_XML_TEXT_KEY_AFTER_GT_REGEX.exec(text);
+  while (match !== null) {
+    const gtIndex = match.index;
+    const prevGt = text.lastIndexOf(">", gtIndex - 1);
+    if (
+      PROTOTYPE_SENSITIVE_XML_OPEN_HEAD_REGEX.test(
+        text.slice(prevGt + 1, gtIndex)
+      )
+    ) {
+      return true;
+    }
+    PROTOTYPE_SENSITIVE_XML_TEXT_KEY_AFTER_GT_REGEX.lastIndex = gtIndex + 1;
+    match = PROTOTYPE_SENSITIVE_XML_TEXT_KEY_AFTER_GT_REGEX.exec(text);
+  }
+  return false;
+}
+
 export function toolCallTextHasPrototypeSensitiveKey(text: string): boolean {
   const decoded = decodeStructuredTextEscapes(text);
+  if (!PROTOTYPE_SENSITIVE_WORD_REGEX.test(decoded)) {
+    return false;
+  }
   return (
     PROTOTYPE_SENSITIVE_TEXT_REGEX.test(decoded) ||
-    PROTOTYPE_SENSITIVE_XML_TEXT_KEY_REGEX.test(decoded) ||
+    hasPrototypeSensitiveXmlTextKey(decoded) ||
     hasPrototypeSensitiveYamlKeyText(decoded)
   );
 }

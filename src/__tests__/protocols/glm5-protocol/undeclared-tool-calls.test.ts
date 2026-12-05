@@ -91,6 +91,18 @@ describe("glm5Protocol surfaceUndeclaredToolCalls", () => {
       "an unterminated call",
       "<tool_call>search_flights<arg_key>q</arg_key><arg_value>a</arg_value>",
     ],
+    [
+      "a missing </arg_key>",
+      "<tool_call>search_flights<arg_key>to<arg_value>ICN</arg_value></tool_call>",
+    ],
+    [
+      "a missing </arg_value>",
+      "<tool_call>search_flights<arg_key>to</arg_key><arg_value>ICN</tool_call>",
+    ],
+    [
+      "a JSON arguments body",
+      '<tool_call>search_flights {"to":"ICN"}</tool_call>',
+    ],
   ])("keeps failing closed for %s", async (_name, text) => {
     const { generated, streamed } = await both(text);
     // No undeclared call may come out, nested or outer.

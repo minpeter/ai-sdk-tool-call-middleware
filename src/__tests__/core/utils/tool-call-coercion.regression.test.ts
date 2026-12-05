@@ -1135,5 +1135,24 @@ describe("tool-call coercion regression coverage", () => {
       )
     ).toBe(true);
     expect(toolCallTextHasPrototypeSensitiveKey("<prototype")).toBe(true);
+    // Malformed XML opening tags with `<` before `>` must still match.
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        '<tool attr="1<2">__proto__: 1</tool>'
+      )
+    ).toBe(true);
+    expect(
+      toolCallTextHasPrototypeSensitiveKey("<tool <123>__proto__: 1</tool>")
+    ).toBe(true);
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        `${"<tool_call ".repeat(2000)}>${" ".repeat(2000)}not json constructor`
+      )
+    ).toBe(false);
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        `${"<tool_call ".repeat(2000)}>__proto__: 1`
+      )
+    ).toBe(true);
   });
 });

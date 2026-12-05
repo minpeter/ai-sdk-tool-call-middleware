@@ -10,23 +10,6 @@ import {
 } from "../../shared/xml-escape";
 import { NAME_SPACER } from "../core/types";
 
-const NAME_START_CHAR_REGEX = /[A-Za-z_:]/;
-const NAME_CHAR_REGEX = /[A-Za-z0-9_.:-]/;
-
-/**
- * Check if a character is a valid XML name start character
- */
-export function isNameStartChar(ch: string): boolean {
-  return NAME_START_CHAR_REGEX.test(ch);
-}
-
-/**
- * Check if a character is a valid XML name character
- */
-export function isNameChar(ch: string): boolean {
-  return NAME_CHAR_REGEX.test(ch);
-}
-
 /**
  * Skip over quoted string content in XML
  */

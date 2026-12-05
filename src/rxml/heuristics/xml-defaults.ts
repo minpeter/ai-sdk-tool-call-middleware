@@ -5,6 +5,11 @@
 
 import { unwrapJsonSchema } from "../../schema-coerce";
 import { escapeRegExp } from "../../shared/regex";
+import {
+  XML_NAME_CHAR_SOURCE,
+  XML_NAME_SOURCE,
+  xmlNameEndAt,
+} from "../../shared/xml-name";
 import { parse } from "../core/parser";
 import type {
   HeuristicResult,
@@ -13,13 +18,13 @@ import type {
   ToolCallHeuristic,
 } from "./engine";
 
-const MALFORMED_CLOSE_RE_G = /<\/\s+([A-Za-z0-9_:-]+)\s*>/g;
-const MALFORMED_CLOSE_RE = /<\/\s+([A-Za-z0-9_:-]+)\s*>/;
+const MALFORMED_CLOSE_SOURCE = `</\\s+(${XML_NAME_CHAR_SOURCE}+)\\s*>`;
+const MALFORMED_CLOSE_RE_G = new RegExp(MALFORMED_CLOSE_SOURCE, "gu");
+const MALFORMED_CLOSE_RE = new RegExp(MALFORMED_CLOSE_SOURCE, "u");
 const STATUS_TO_STEP_BOUNDARY_RE = /<\/status>\s*<step>/g;
 const WHITESPACE_REGEX = /\s/;
-const NAME_CHAR_RE = /[A-Za-z0-9_:-]/;
-// NameStartChar per XML 1.0 spec: letter, underscore, or colon (digits NOT allowed as first char)
-const NAME_START_CHAR_RE = /[A-Za-z_:]/;
+// Tag names follow the shared rxml name rule (`user.id`, `café`, `도시`, ...).
+const TAG_NAME_AT_RE = new RegExp(XML_NAME_SOURCE, "uy");
 const STEP_TAG_RE = /<step>([\s\S]*?)<\/step>/i;
 const STATUS_TAG_RE = /<status>([\s\S]*?)<\/status>/i;
 
@@ -36,12 +41,22 @@ export const normalizeCloseTagsHeuristic: ToolCallHeuristic = {
   },
 };
 
+/**
+ * What a literal `<` becomes while repairs reparse the text: the marker the
+ * caller put in `ctx.meta.literalLtMarker` (restored to `<` after parsing, so
+ * values stay as written), or `&lt;` without one.
+ */
+function literalLtMarkerOf(ctx: IntermediateCall): string {
+  const marker = ctx.meta?.literalLtMarker;
+  return typeof marker === "string" && marker.length > 0 ? marker : "&lt;";
+}
+
 export const escapeInvalidLtHeuristic: ToolCallHeuristic = {
   id: "escape-invalid-lt",
   phase: "pre-parse",
   applies: () => true,
   run: (ctx: IntermediateCall): HeuristicResult => {
-    const escaped = escapeInvalidLt(ctx.rawSegment);
+    const escaped = escapeInvalidLt(ctx.rawSegment, literalLtMarkerOf(ctx));
     if (escaped !== ctx.rawSegment) {
       return { rawSegment: escaped };
     }
@@ -70,7 +85,7 @@ export const balanceTagsHeuristic: ToolCallHeuristic = {
   run: (ctx: IntermediateCall): HeuristicResult => {
     const original = (ctx.meta?.originalContent as string) || ctx.rawSegment;
     const balanced = balanceTags(original);
-    const escaped = escapeInvalidLt(balanced);
+    const escaped = escapeInvalidLt(balanced, literalLtMarkerOf(ctx));
     return { rawSegment: escaped, reparse: true };
   },
 };
@@ -135,7 +150,11 @@ function forwardFinder(xml: string, needle: string) {
   };
 }
 
-const CLOSE_TAG_AT_RE = /<\/[A-Za-z0-9_:][A-Za-z0-9_:.-]*\s*>/y;
+// Only ASCII digits start a name, for index tags such as `</0>`.
+const CLOSE_TAG_AT_RE = new RegExp(
+  String.raw`<\/[\p{L}0-9_:]${XML_NAME_CHAR_SOURCE}*\s*>`,
+  "uy"
+);
 const DECLARATION_AT_RE = /<![A-Z]/y;
 
 function matchesAt(re: RegExp, xml: string, position: number): boolean {
@@ -143,12 +162,18 @@ function matchesAt(re: RegExp, xml: string, position: number): boolean {
   return re.test(xml);
 }
 
+/** End of the sticky match of `re` at `position`, or -1. */
+function matchEndAt(re: RegExp, xml: string, position: number): number {
+  return matchesAt(re, xml, position) ? re.lastIndex : -1;
+}
+
 /**
  * Escapes every `<` that does not start real markup, so code and prose in
  * string values (`a <b`, `"</"`, `<?php` without `?>`, `<!b`) parse as text
- * instead of becoming unclosed elements that later repairs corrupt.
+ * instead of becoming unclosed elements that later repairs corrupt. Each such
+ * `<` becomes `marker` (`&lt;` by default).
  */
-function escapeInvalidLt(xml: string): string {
+function escapeInvalidLt(xml: string, marker = "&lt;"): string {
   const len = xml.length;
   const nextGt = forwardFinder(xml, ">");
   const nextLt = forwardFinder(xml, "<");
@@ -156,16 +181,12 @@ function escapeInvalidLt(xml: string): string {
   const nextCommentEnd = forwardFinder(xml, "-->");
   const nextCdataEnd = forwardFinder(xml, "]]>");
 
-  const isOpenTagAt = (at: number): boolean => {
-    let p = at + 1;
-    while (p < len && NAME_CHAR_RE.test(xml[p])) {
-      p += 1;
-    }
-    const after = xml[p] ?? "";
+  const isOpenTagAt = (at: number, nameEnd: number): boolean => {
+    const after = xml[nameEnd] ?? "";
     if (!(after === ">" || after === "/" || WHITESPACE_REGEX.test(after))) {
       return false;
     }
-    const gt = nextGt(p);
+    const gt = nextGt(nameEnd);
     const lt = nextLt(at + 1);
     return gt !== -1 && (lt === -1 || lt > gt);
   };
@@ -187,8 +208,9 @@ function escapeInvalidLt(xml: string): string {
       }
       return matchesAt(DECLARATION_AT_RE, xml, at);
     }
-    if (NAME_START_CHAR_RE.test(next)) {
-      return isOpenTagAt(at);
+    const nameEnd = matchEndAt(TAG_NAME_AT_RE, xml, at + 1);
+    if (nameEnd !== -1) {
+      return isOpenTagAt(at, nameEnd);
     }
     return isIndexTagAt(xml, at);
   };
@@ -218,7 +240,7 @@ function escapeInvalidLt(xml: string): string {
       continue;
     }
     if (!isMarkupAt(i)) {
-      out += "&lt;";
+      out += marker;
       i += 1;
       continue;
     }
@@ -279,17 +301,28 @@ function skipWs(s: string, p: number, len: number): number {
   return idx;
 }
 
-function parseTagNameAt(
-  s: string,
-  p: number,
-  len: number
-): { name: string; pos: number } {
-  let idx = p;
-  const start = idx;
-  while (idx < len && NAME_CHAR_RE.test(s[idx])) {
-    idx += 1;
+const INDEX_NAME_AT_RE = /\d+/y;
+
+/**
+ * The element name at `p` (right after `<` or `</`): an XML name, which
+ * cannot start with a digit or whitespace, or an all-digit index name
+ * (`<0>`). Empty when no name starts there, so code such as `i < n`, `<3` or
+ * `<|tag|>` stays text instead of opening an element.
+ */
+function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
+  const nameEnd = xmlNameEndAt(s, p);
+  if (nameEnd > p) {
+    return { name: s.slice(p, nameEnd), pos: nameEnd };
   }
-  return { name: s.slice(start, idx), pos: idx };
+  INDEX_NAME_AT_RE.lastIndex = p;
+  if (INDEX_NAME_AT_RE.test(s)) {
+    const indexEnd = INDEX_NAME_AT_RE.lastIndex;
+    const after = s[indexEnd];
+    if (after === ">" || (after === "/" && s[indexEnd + 1] === ">")) {
+      return { name: s.slice(p, indexEnd), pos: indexEnd };
+    }
+  }
+  return { name: "", pos: p };
 }
 
 function handleSpecialTagSegment(
@@ -313,11 +346,14 @@ function handleClosingTagSegment(
   stack: string[]
 ): number {
   const len = src.length;
-  let p = skipWs(src, lt + 2, len);
-  const { name, pos } = parseTagNameAt(src, p, len);
-  p = pos;
-  const gt = src.indexOf(">", p);
-  const closingText = gt === -1 ? src.slice(lt) : src.slice(lt, gt + 1);
+  const { name, pos } = parseTagNameAt(src, lt + 2);
+  const p = skipWs(src, pos, len);
+  if (!name || src[p] !== ">") {
+    // Not a closing tag (`</` in code): text, kept as written.
+    out.push("<");
+    return lt + 1;
+  }
+  const closingText = src.slice(lt, p + 1);
   const idx = stack.lastIndexOf(name);
   if (idx !== -1) {
     for (let k = stack.length - 1; k > idx; k -= 1) {
@@ -327,7 +363,27 @@ function handleClosingTagSegment(
     out.push(closingText);
     stack.pop();
   }
-  return gt === -1 ? len : gt + 1;
+  return p + 1;
+}
+
+const TAG_NAME_END_CHARS = new Set([">", "/"]);
+
+/**
+ * Index of the `>` ending a tag whose name ends at `from`, or -1 when a `<`
+ * or the end of the text comes first (the `<` was text). Stopping at the
+ * next `<` keeps the balancer linear on code full of `<`.
+ */
+function tagEndBeforeNextLt(src: string, from: number): number {
+  for (let i = from; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === ">") {
+      return i;
+    }
+    if (ch === "<") {
+      return -1;
+    }
+  }
+  return -1;
 }
 
 function handleOpeningTagSegment(
@@ -336,24 +392,27 @@ function handleOpeningTagSegment(
   out: string[],
   stack: string[]
 ): number {
-  const len = src.length;
-  let p = skipWs(src, lt + 1, len);
-  const nameStart = p;
-  const parsed = parseTagNameAt(src, p, len);
-  p = parsed.pos;
-  const name = src.slice(nameStart, p);
-  const q = src.indexOf(">", p);
-  if (q === -1) {
-    out.push(src.slice(lt));
-    return len;
+  const { name, pos } = parseTagNameAt(src, lt + 1);
+  const after = src[pos] ?? "";
+  const q = name ? tagEndBeforeNextLt(src, pos) : -1;
+  if (
+    !(
+      name &&
+      (TAG_NAME_END_CHARS.has(after) || WHITESPACE_REGEX.test(after))
+    ) ||
+    q === -1
+  ) {
+    // Not an element start (`a < b`, `<3`, `<|tag|>`, `Array<T` ...): text.
+    out.push("<");
+    return lt + 1;
   }
   let r = q - 1;
-  while (r >= nameStart && WHITESPACE_REGEX.test(src[r])) {
+  while (r > pos && WHITESPACE_REGEX.test(src[r])) {
     r -= 1;
   }
   const selfClosing = src[r] === "/";
   out.push(src.slice(lt, q + 1));
-  if (!selfClosing && name) {
+  if (!selfClosing) {
     stack.push(name);
   }
   return q + 1;

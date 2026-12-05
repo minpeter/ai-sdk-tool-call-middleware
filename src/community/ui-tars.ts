@@ -4,11 +4,8 @@ import {
   renderInputExamplesSection,
   safeStringifyInputExample,
 } from "../core/prompts/shared/input-examples";
+import { renderQwen3CoderToolCall } from "../core/utils/codecs/qwen3coder-call-markup";
 import { createToolMiddleware, qwen3CoderProtocol } from "../index";
-import {
-  escapeXmlMinimalAttr,
-  escapeXmlMinimalText,
-} from "../shared/xml-escape";
 
 /**
  * UI-TARS middleware using a custom protocol that handles <function=name> syntax (qwen3CoderProtocol)
@@ -151,33 +148,29 @@ function renderUiTarsInputExamples(
 }
 
 function renderUiTarsInputExample(toolName: string, input: unknown): string {
-  const parameterBlocks = renderUiTarsParameters(input);
-  return `<tool_call>\n<function=${escapeXmlMinimalAttr(toolName, '"')}>${parameterBlocks}\n</function>\n</tool_call>`;
+  return renderQwen3CoderToolCall(toolName, toUiTarsExampleParameters(input));
 }
 
-function renderUiTarsParameters(input: unknown): string {
+/**
+ * Example values are written raw, the way the model should write them:
+ * strings as-is, other values as JSON. The parser decodes a value only when
+ * it looks XML-escaped as a whole, so such a value is shown in CDATA (see
+ * renderQwen3CoderParamValueText).
+ */
+function toUiTarsExampleParameters(input: unknown): [string, string][] {
   if (isRecord(input)) {
-    const lines = Object.entries(input).map(([key, value]) => {
-      const content = renderUiTarsParameterValue(value);
-      return `<parameter=${escapeXmlMinimalAttr(key, '"')}>\n${content}\n</parameter>`;
-    });
-
-    if (lines.length > 0) {
-      return `\n${lines.join("\n")}`;
+    const entries = Object.entries(input).map(
+      ([key, value]): [string, string] => [key, toExampleValueText(value)]
+    );
+    if (entries.length > 0) {
+      return entries;
     }
   }
-
-  const fallback = renderUiTarsParameterValue(input);
-  return `\n<parameter=input>\n${fallback}\n</parameter>`;
+  return [["input", toExampleValueText(input)]];
 }
 
-function renderUiTarsParameterValue(value: unknown): string {
-  if (typeof value === "string") {
-    return escapeXmlMinimalText(value);
-  }
-
-  const serialized = safeStringifyInputExample(value);
-  return escapeXmlMinimalText(serialized);
+function toExampleValueText(value: unknown): string {
+  return typeof value === "string" ? value : safeStringifyInputExample(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

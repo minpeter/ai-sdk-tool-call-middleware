@@ -1,0 +1,11 @@
+<run_script>
+<코드>let sum = 0;
+for (let i = 1; i &lt;= 10; i++) {
+  if (i === 5) {
+    continue;
+  }
+  sum += i;
+}
+console.log(sum);</코드>
+<언어>javascript</언어>
+</run_script>

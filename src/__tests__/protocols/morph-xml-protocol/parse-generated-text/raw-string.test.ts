@@ -110,7 +110,7 @@ describe("morphXmlProtocol raw string handling by schema", () => {
     expect(args.content).toBe(html);
   });
 
-  it("decodes entity-escaped HTML inside string-typed <content>", () => {
+  it("decodes HTML the model XML-escaped inside string-typed <content>", () => {
     const protocol = morphXmlProtocol();
     const tools: LanguageModelV4FunctionTool[] = [
       {
@@ -128,8 +128,8 @@ describe("morphXmlProtocol raw string handling by schema", () => {
       },
     ];
 
-    const htmlRaw = `<!DOCTYPE html>\n<html lang="ko"><head><title>테스트 페이지</title></head><body><h1>안녕</h1></body></html>`;
     const htmlEscaped = `&lt;!DOCTYPE html&gt;\n&lt;html lang="ko"&gt;&lt;head&gt;&lt;title&gt;테스트 페이지&lt;/title&gt;&lt;/head&gt;&lt;body&gt;&lt;h1&gt;안녕&lt;/h1&gt;&lt;/body&gt;&lt;/html&gt;`;
+    const htmlRaw = `<!DOCTYPE html>\n<html lang="ko"><head><title>테스트 페이지</title></head><body><h1>안녕</h1></body></html>`;
     const text =
       "<file_write>" +
       "<path>index.html</path>" +
@@ -142,7 +142,7 @@ describe("morphXmlProtocol raw string handling by schema", () => {
     const args =
       typeof tc?.input === "string" ? JSON.parse(tc.input) : tc?.input;
     expect(args.path).toBe("index.html");
-    // Ensure entities are decoded back to raw HTML
+    // The model escaped the whole value (entities, no bare `<` or `&`).
     expect(args.content).toBe(htmlRaw);
   });
 
@@ -452,7 +452,7 @@ describe("morphXmlProtocol raw string handling by schema", () => {
     expect(only?.text).toBe(text);
   });
 
-  it("preserves CDATA blocks inside string-typed tag as raw content", () => {
+  it("unwraps CDATA blocks inside string-typed tag, keeping their content verbatim", () => {
     const protocol = morphXmlProtocol();
     const tools: LanguageModelV4FunctionTool[] = [
       {
@@ -470,7 +470,8 @@ describe("morphXmlProtocol raw string handling by schema", () => {
       },
     ];
 
-    const inner = "<![CDATA[<encoding>not-sibling</encoding>]]>";
+    const cdataContent = "<encoding>not-sibling</encoding>";
+    const inner = `<![CDATA[${cdataContent}]]>`;
     const text =
       "<write_file>" +
       "<file_path>/tmp/file.txt</file_path>" +
@@ -481,7 +482,7 @@ describe("morphXmlProtocol raw string handling by schema", () => {
     const tc = out.find(isToolCall);
     const args =
       typeof tc?.input === "string" ? JSON.parse(tc.input) : tc?.input;
-    expect(args.content).toBe(inner);
+    expect(args.content).toBe(cdataContent);
   });
 
   it("emits onError and returns original text when duplicate string tags are present", () => {

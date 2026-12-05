@@ -75,9 +75,8 @@ const expectedAlarmInput = {
   time: "07:30",
   days: ["mon", "tue", "wed", "thu", "fri"],
   volume: 0.8,
-  // Nullable strings intentionally preserve the model's literal "null";
-  // converting that spelling to null would be a separate coercion policy.
-  label: "null",
+  // A literal `null` for a nullable field is null, not the string "null".
+  label: null,
 };
 
 function findToolCall(parts: LanguageModelV4StreamPart[]) {
@@ -233,9 +232,16 @@ describe("qwen3CoderProtocol nameless parameter salvage", () => {
     });
   });
 
-  it("preserves an escaped closing-tag literal while removing only the structural trailing close", () => {
-    const p = qwen3CoderProtocol();
-    const text = `<tool_call>
+  it.each([
+    // Values are raw: a CDATA section carries a literal closing tag.
+    ["<![CDATA[literal </parameter>]]>", "literal </parameter>"],
+    // A fully escaped value is decoded, so it carries one too.
+    ["literal &lt;/parameter&gt;", "literal </parameter>"],
+  ])(
+    "preserves a closing-tag literal (%s) while removing only the structural trailing close",
+    (written, expected) => {
+      const p = qwen3CoderProtocol();
+      const text = `<tool_call>
 <function=set_alarm>
 <parameter>time</parameter>
 07:30
@@ -247,18 +253,19 @@ describe("qwen3CoderProtocol nameless parameter salvage", () => {
 0.8
 </parameter>
 <parameter>label</parameter>
-literal &lt;/parameter&gt;
+${written}
 </parameter>
 </function>
 </tool_call>`;
-    const out = p.parseGeneratedText({ text, tools: alarmTools });
-    const call = out.find((part) => part.type === "tool-call");
-    if (call?.type !== "tool-call") {
-      throw new Error("Expected tool-call part");
-    }
+      const out = p.parseGeneratedText({ text, tools: alarmTools });
+      const call = out.find((part) => part.type === "tool-call");
+      if (call?.type !== "tool-call") {
+        throw new Error("Expected tool-call part");
+      }
 
-    expect(JSON.parse(call.input).label).toBe("literal </parameter>");
-  });
+      expect(JSON.parse(call.input).label).toBe(expected);
+    }
+  );
 
   it("does not apply the redundant-close heuristic without a matching schema property", () => {
     const p = qwen3CoderProtocol();

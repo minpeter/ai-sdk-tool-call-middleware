@@ -1,0 +1,70 @@
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import { describe, expect, it } from "vitest";
+import { runGenerate, runStream, STREAM_CHUNK_SIZES } from "../parity-helpers";
+
+/**
+ * A nullable string reads a literal `null` as JSON null (formatToolCall
+ * writes null that way). While its value streams in, the progress input
+ * must not open a string for it until the text can no longer be `null`, or
+ * the final input does not extend the emitted deltas.
+ */
+
+const S = { type: "string" };
+
+const noteTool: LanguageModelV4FunctionTool = {
+  type: "function",
+  name: "note",
+  inputSchema: {
+    type: "object",
+    properties: {
+      title: S,
+      body: { anyOf: [S, { type: "null" }] },
+      tag: { type: ["string", "null"] },
+      after: S,
+    },
+  },
+};
+
+describe("morph-xml stream: progress for nullable strings", () => {
+  it.each([
+    [
+      "null in an anyOf nullable",
+      "<note><title>t</title><body>null</body><after>x</after></note>",
+      { title: "t", body: null, after: "x" },
+    ],
+    [
+      "padded null in a type-array nullable",
+      "<note><title>t</title><tag> null </tag></note>",
+      { title: "t", tag: null },
+    ],
+    [
+      "a string that starts like null",
+      "<note><title>t</title><body>nu ll</body></note>",
+      { title: "t", body: "nu ll" },
+    ],
+    [
+      "an empty string",
+      "<note><title>t</title><body></body></note>",
+      { title: "t", body: "" },
+    ],
+    [
+      "a longer string",
+      "<note><title>t</title><body>nullable text</body></note>",
+      { title: "t", body: "nullable text" },
+    ],
+  ])(
+    "%s: deltas are a prefix of the final input",
+    async (_label, raw, expected) => {
+      expect(runGenerate(raw, [noteTool]).calls).toEqual([
+        { toolName: "note", input: expected },
+      ]);
+      for (const chunkSize of STREAM_CHUNK_SIZES) {
+        const streamed = await runStream(raw, [noteTool], chunkSize);
+        expect(streamed.calls).toEqual([{ toolName: "note", input: expected }]);
+        expect(streamed.errors).toEqual([]);
+        const [id] = Object.keys(streamed.inputs);
+        expect(streamed.deltas[id]).toBe(streamed.inputs[id]);
+      }
+    }
+  );
+});

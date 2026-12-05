@@ -1,4 +1,5 @@
-import { isNameChar, isNameStartChar, skipQuoted } from "../utils/helpers";
+import { xmlNameEndAt } from "../../shared/xml-name";
+import { skipQuoted } from "../utils/helpers";
 
 function skipDoctype(xmlContent: string, i: number, len: number): number {
   const gt = xmlContent.indexOf(">", i + 1);
@@ -64,13 +65,7 @@ export function parseTagName(
   i: number,
   len: number
 ): { name: string; pos: number } {
-  let j = i;
-  if (j < len && isNameStartChar(xmlContent[j])) {
-    j += 1;
-    while (j < len && isNameChar(xmlContent[j])) {
-      j += 1;
-    }
-  }
+  const j = Math.min(xmlNameEndAt(xmlContent, i), len);
   return { name: xmlContent.slice(i, j), pos: j };
 }
 

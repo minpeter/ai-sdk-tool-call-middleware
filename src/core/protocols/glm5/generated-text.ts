@@ -17,13 +17,19 @@ import {
 import { shouldEmitRawToolCallTextOnError } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
 import { parseGlm5AnchoredBareToolCall } from "./bare-tool-call";
-import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
+import type {
+  Glm5CallSnapshot,
+  ResolvedGlm5ProtocolOptions,
+} from "./call-parsing";
 import { parseGlm5CallBody, stringifyGlm5CallInput } from "./call-parsing";
 import { isDefinitelyPlainGlm5Text } from "./plain-text-fast-path";
 import {
   findGlm5ToolCallOpen,
+  hasUnclosedGlm5NestedToolCall,
   selectClosedGlm5Call,
 } from "./segment-selection";
+import type { UnclosedGlm5Call } from "./unclosed-call";
+import { parseUnclosedGlm5CallBody } from "./unclosed-call";
 
 function reportRecovery(
   options: ParserOptions | undefined,
@@ -44,10 +50,11 @@ function reportRecovery(
 function reportFailure(
   options: ParserOptions | undefined,
   raw: string,
-  error?: unknown
+  error?: unknown,
+  dropReason = "malformed-glm5-tool-call"
 ): void {
   options?.onError?.("Could not parse GLM-5.2 tool call.", {
-    dropReason: "malformed-glm5-tool-call",
+    dropReason,
     ...(error === undefined
       ? {}
       : { error: safeToolCallMetadataError(error, raw) }),
@@ -66,6 +73,12 @@ function appendRawFallback(
   ) {
     addTextSegment(raw, output);
   }
+}
+
+function unclosedCallSnapshot(
+  unclosed: UnclosedGlm5Call
+): Glm5CallSnapshot | null {
+  return unclosed.kind === "call" ? unclosed.parsed : null;
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: candidate selection, fail-closed recovery, and text preservation require explicit branches.
@@ -122,7 +135,7 @@ export function parseGlm5GeneratedText(options: {
       continue;
     }
     const nestedOpenWithoutClose =
-      !complete && findGlm5ToolCallOpen(options.text, open.end) !== null;
+      !complete && hasUnclosedGlm5NestedToolCall(options.text, open.end);
     if (nestedOpenWithoutClose) {
       const raw = options.text.slice(open.start);
       reportFailure(options.parserOptions, raw);
@@ -140,15 +153,18 @@ export function parseGlm5GeneratedText(options: {
     const rawEnd = close?.end ?? options.text.length;
     const raw = options.text.slice(open.start, rawEnd);
     const body = options.text.slice(open.end, bodyEnd);
-    const parsed =
-      (selected === null
-        ? parseGlm5CallBody({
+    const unclosed =
+      selected === null
+        ? parseUnclosedGlm5CallBody({
             body,
-            complete: true,
             protocolOptions: options.protocolOptions,
             tools: options.tools,
           })
-        : selected.parsed) ??
+        : null;
+    const parsed =
+      (unclosed
+        ? unclosedCallSnapshot(unclosed)
+        : (selected?.parsed ?? null)) ??
       (complete && options.protocolOptions.surfaceUndeclaredToolCalls
         ? parseGlm5CallBody({
             allowUndeclaredTool: true,
@@ -176,7 +192,12 @@ export function parseGlm5GeneratedText(options: {
         appendRawFallback(output, raw, options.parserOptions);
       }
     } else {
-      reportFailure(options.parserOptions, raw);
+      reportFailure(
+        options.parserOptions,
+        raw,
+        undefined,
+        unclosed?.kind === "truncated" ? "unfinished-tool-call" : undefined
+      );
       appendRawFallback(output, raw, options.parserOptions);
     }
     cursor = rawEnd;

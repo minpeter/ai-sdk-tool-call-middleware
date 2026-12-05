@@ -1,5 +1,5 @@
 import type { LanguageModelV4ToolCall } from "@ai-sdk/provider";
-import { stringify } from "../../../rxml";
+import { formatMorphXmlToolCall } from "../../../rxml/builders/format-tool-call";
 import { formatToolsWithPromptTemplate } from "../../utils/primitives/protocol-utils";
 import type { TCMProtocol } from "../protocol-interface";
 import {
@@ -41,11 +41,7 @@ export const morphXmlProtocol = (
           args = toolCall.input;
         }
       }
-      return stringify(toolCall.toolName, args, {
-        suppressEmptyNode: false,
-        format: true,
-        minimalEscaping: true,
-      });
+      return formatMorphXmlToolCall(toolCall.toolName, args);
     },
 
     parseGeneratedText({ text, tools, options }) {

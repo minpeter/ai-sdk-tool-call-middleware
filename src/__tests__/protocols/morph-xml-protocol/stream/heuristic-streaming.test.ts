@@ -298,9 +298,11 @@ describe("XML Protocol Heuristic Streaming", () => {
       const toolCalls = chunks.filter((chunk) => chunk.type === "tool-call");
       const textChunks = chunks.filter((chunk) => chunk.type === "text-delta");
 
-      // The parser may force-complete parseable content at finish,
-      // or preserve incomplete input as text when parsing fails.
-      expect(toolCalls.length > 0 || textChunks.length > 0).toBe(true);
+      // The output ends inside the last argument (`<item>partial`), so no
+      // call is emitted, as in generate; the stream's malformed-call policy
+      // keeps the markup out of the text unless emitRawToolCallTextOnError.
+      expect(toolCalls).toHaveLength(0);
+      expect(textChunks.map((chunk) => chunk.delta).join("")).toBe("");
     });
 
     it("should handle streaming with very small chunks", async () => {

@@ -1,6 +1,7 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { convertReadableStreamToArray } from "@ai-sdk/provider-utils/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { YamlBodyScanner } from "../../../../core/protocols/yaml-xml/body-scanner";
 import { yamlXmlProtocol } from "../../../../core/protocols/yaml-xml/protocol";
 import {
   createChunkedStream,
@@ -249,6 +250,74 @@ content:${contentWithTrailingSpaces}
       expect(textOut).not.toContain("<tool_call>");
     });
   }
+
+  it("salvages a foreign block after text whose lowercase form is longer (İ)", async () => {
+    // "İ".toLowerCase() is two code units; marker offsets must still point
+    // into the original text.
+    const text = `İstanbul İ: <TOOL_CALL>{"name":"write_file","arguments":{"path":"a.txt","content":"x"}}</TOOL_CALL> done`;
+    const expected = { path: "a.txt", content: "x" };
+    const generated = yamlXmlProtocol().parseGeneratedText({
+      text,
+      tools: writeFileTools,
+    });
+    expect(
+      generated
+        .filter((part) => part.type === "tool-call")
+        .map((part) => JSON.parse((part as { input: string }).input))
+    ).toEqual([expected]);
+    for (const chunkSize of [1, 7, text.length]) {
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          yamlXmlProtocol().createStreamParser({ tools: writeFileTools })
+        )
+      );
+      expect(
+        out
+          .filter((part) => part.type === "tool-call")
+          .map((part) => JSON.parse((part as { input: string }).input))
+      ).toEqual([expected]);
+      expect(
+        out
+          .filter((part) => part.type === "text-delta")
+          .map((part) => (part as { delta: string }).delta)
+          .join("")
+      ).toBe("İstanbul İ:  done");
+    }
+  });
+
+  it("reads past many foreign blocks holding tool tags without rereading the rest", () => {
+    // Each block's JSON string mentions `<write_file>`. Once a block is
+    // recovered, the search goes on after it; no later call body is read
+    // again, so the body scans grow with the calls, not their square.
+    const block =
+      '<tool_call>{"name":"write_file","arguments":{"path":"a","content":"see <write_file> here"}}</tool_call>\n';
+    const count = 200;
+    const text = `${block.repeat(count)}<write_file>\npath: b\ncontent: last\n</write_file>`;
+    const scan = vi.spyOn(YamlBodyScanner.prototype, "scan");
+    let out: ReturnType<
+      ReturnType<typeof yamlXmlProtocol>["parseGeneratedText"]
+    >;
+    let scans: number;
+    try {
+      out = yamlXmlProtocol().parseGeneratedText({
+        text,
+        tools: writeFileTools,
+      });
+      scans = scan.mock.calls.length;
+    } finally {
+      scan.mockRestore();
+    }
+    const calls = out.filter((part) => part.type === "tool-call");
+    expect(calls).toHaveLength(count + 1);
+    expect(JSON.parse((calls.at(-1) as { input: string }).input)).toEqual({
+      path: "b",
+      content: "last",
+    });
+    // Only the last, real call is read (the tag in the first block is
+    // checked against its block before its body is scanned).
+    expect(scans).toBe(1);
+  });
 
   it("keeps ordinary prose mentioning tool_call as plain text", async () => {
     const p = yamlXmlProtocol();

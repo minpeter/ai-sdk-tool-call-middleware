@@ -11,7 +11,17 @@ export interface Glm5ProtocolOptions {
    * `responseData` without evaluating or completing arbitrary expressions.
    */
   recoverOpaqueObjectReferences?: boolean;
-  /** Remove only newline-based XML layout indentation from string values. */
+  /**
+   * `preserve` (default) keeps string values exactly as the model wrote them,
+   * as the GLM chat template writes them (`<arg_value>{{ v }}</arg_value>`).
+   * `layout` also removes a leading line break plus indentation and a
+   * trailing line break plus indentation, for models that lay values out on
+   * their own lines.
+   *
+   * In either mode, a string value the model XML-escaped as a whole (an
+   * entity and no bare `<` or `&`, as in `i &lt;= 10`) is then decoded;
+   * values parsed as JSON never are.
+   */
   stringBoundaryNormalization?: Glm5StringBoundaryNormalization;
   /**
    * Emit a closed, well-formed call whose name matches no declared tool as a
@@ -60,7 +70,38 @@ export function resolveGlm5ProtocolOptions(
     recoverIncompleteToolCalls: options?.recoverIncompleteToolCalls !== false,
     recoverNames: options?.recoverNames !== false,
     stringBoundaryNormalization:
-      options?.stringBoundaryNormalization ?? "layout",
+      options?.stringBoundaryNormalization ?? "preserve",
     surfaceUndeclaredToolCalls: options?.surfaceUndeclaredToolCalls === true,
   };
+}
+
+export const VALUE_CLOSED_BY_ARG_KEY_RECOVERY =
+  "recovered-arg-value-closed-by-arg-key-close";
+const UNCLOSED_TAG_RECOVERIES: ReadonlySet<string> = new Set([
+  "recovered-missing-arg-key-close",
+  "recovered-missing-arg-value-close",
+]);
+
+/**
+ * How far to trust a `</tool_call>` candidate whose body parsed as `call`.
+ * - `final`: the body is well formed, so this candidate closes the call.
+ * - `unclosed-tag`: a tag was left open, so the `</tool_call>` may be value
+ *   text; a later candidate that parses cleanly wins.
+ * - `arg-key-close`: the last value ended at a `</arg_key>` right before this
+ *   candidate. That is usually the mistyped close, but the two tags may also
+ *   be value text. The next tool-call tag decides: another `</tool_call>`
+ *   means the value goes on, so the later candidate is tried; a `<tool_call>`
+ *   (the next parallel call), or no tag at all, means this one closes it.
+ */
+export function classifyGlm5CloseCandidate(
+  call: ParsedGlm5Call,
+  bodyEndsWithArgKeyClose: boolean
+): "arg-key-close" | "final" | "unclosed-tag" {
+  if (call.recoveries.some((code) => UNCLOSED_TAG_RECOVERIES.has(code))) {
+    return "unclosed-tag";
+  }
+  return bodyEndsWithArgKeyClose &&
+    call.recoveries.includes(VALUE_CLOSED_BY_ARG_KEY_RECOVERY)
+    ? "arg-key-close"
+    : "final";
 }

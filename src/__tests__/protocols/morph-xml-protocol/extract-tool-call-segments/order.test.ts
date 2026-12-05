@@ -41,3 +41,38 @@ describe("morphXmlProtocol.extractToolCallSegments ordering", () => {
     ]);
   });
 });
+
+describe("morphXmlProtocol.extractToolCallSegments at the end of the text", () => {
+  const tools = [
+    {
+      type: "function" as const,
+      name: "write_file",
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" }, content: { type: "string" } },
+      },
+    },
+  ];
+
+  function segments(text: string): string[] {
+    const p = morphXmlProtocol();
+    if (!p.extractToolCallSegments) {
+      throw new Error("extractToolCallSegments is not defined");
+    }
+    return p.extractToolCallSegments({ text, tools });
+  }
+
+  it("keeps the segment of a call only missing its closing tag, which parses to a call", () => {
+    const call = "<write_file><path>a</path><content>x</content>";
+    expect(segments(`ok ${call}`)).toEqual([call]);
+    expect(
+      morphXmlProtocol()
+        .parseGeneratedText({ text: `ok ${call}`, tools })
+        .filter((part) => part.type === "tool-call")
+    ).toHaveLength(1);
+  });
+
+  it("drops the segment of a call cut inside a value, which parses to no call", () => {
+    expect(segments("ok <write_file><path>a</path><content>x")).toEqual([]);
+  });
+});

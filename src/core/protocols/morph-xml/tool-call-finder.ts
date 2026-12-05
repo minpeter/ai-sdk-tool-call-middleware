@@ -6,6 +6,16 @@ import { findNextToolTag } from "../../utils/xml/xml-tool-tag-scanner";
 import { findLinePrefixedToolCalls } from "./line-prefixed-tool-call";
 import { consumeWhitespace, nextTagToken } from "./xml-tag-token-scanner";
 
+export interface FoundXmlToolCall {
+  content: string;
+  endIndex: number;
+  segment: string;
+  startIndex: number;
+  toolName: string;
+  /** Set when the text ends before the call's closing tag. */
+  unclosed?: boolean;
+}
+
 function updateDepthWithToken(
   tok:
     | { kind: "special"; nextPos: number }
@@ -67,13 +77,7 @@ function findLastCloseTagStart(segment: string, toolName: string): number {
 }
 
 function pushSelfClosingToolCall(
-  toolCalls: Array<{
-    toolName: string;
-    startIndex: number;
-    endIndex: number;
-    content: string;
-    segment: string;
-  }>,
+  toolCalls: FoundXmlToolCall[],
   toolName: string,
   text: string,
   tagStart: number,
@@ -91,13 +95,7 @@ function pushSelfClosingToolCall(
 }
 
 function appendOpenToolCallIfComplete(
-  toolCalls: Array<{
-    toolName: string;
-    startIndex: number;
-    endIndex: number;
-    content: string;
-    segment: string;
-  }>,
+  toolCalls: FoundXmlToolCall[],
   text: string,
   toolName: string,
   tagStart: number,
@@ -105,7 +103,20 @@ function appendOpenToolCallIfComplete(
 ): number {
   const contentStart = tagStart + startTag.length;
   const fullTagEnd = findClosingTagEndFlexible(text, contentStart, toolName);
-  if (fullTagEnd === -1 || fullTagEnd <= contentStart) {
+  if (fullTagEnd === -1) {
+    // The text ends inside the call; whether it still makes a call is
+    // decided from its body (see parseMorphXmlGeneratedText).
+    toolCalls.push({
+      toolName,
+      startIndex: tagStart,
+      endIndex: text.length,
+      content: text.slice(contentStart),
+      segment: text.slice(tagStart),
+      unclosed: true,
+    });
+    return contentStart;
+  }
+  if (fullTagEnd <= contentStart) {
     return contentStart;
   }
   const segment = text.slice(tagStart, fullTagEnd);
@@ -127,20 +138,8 @@ function appendOpenToolCallIfComplete(
 function findToolCallsForName(
   text: string,
   toolName: string
-): Array<{
-  toolName: string;
-  startIndex: number;
-  endIndex: number;
-  content: string;
-  segment: string;
-}> {
-  const toolCalls: Array<{
-    toolName: string;
-    startIndex: number;
-    endIndex: number;
-    content: string;
-    segment: string;
-  }> = [];
+): FoundXmlToolCall[] {
+  const toolCalls: FoundXmlToolCall[] = [];
   const startTag = `<${toolName}>`;
   let searchIndex = 0;
 
@@ -171,30 +170,45 @@ function findToolCallsForName(
   return toolCalls;
 }
 
+/**
+ * Keeps a call cut off by the end of the text only when no other call
+ * starts inside it: it runs to the end, so it must be the last call, and it
+ * cannot start inside a complete one.
+ */
+function keepUnclosedCallsOnlyAtEnd(
+  sorted: FoundXmlToolCall[]
+): FoundXmlToolCall[] {
+  return sorted.filter((call, index) => {
+    if (!call.unclosed) {
+      return true;
+    }
+    const isLast = index === sorted.length - 1;
+    return (
+      isLast &&
+      sorted.every(
+        (other) =>
+          other === call ||
+          other.endIndex <= call.startIndex ||
+          other.startIndex >= call.endIndex
+      )
+    );
+  });
+}
+
 export function findToolCalls(
   text: string,
   toolNames: string[]
-): Array<{
-  toolName: string;
-  startIndex: number;
-  endIndex: number;
-  content: string;
-  segment: string;
-}> {
-  const toolCalls: Array<{
-    toolName: string;
-    startIndex: number;
-    endIndex: number;
-    content: string;
-    segment: string;
-  }> = [];
+): FoundXmlToolCall[] {
+  const toolCalls: FoundXmlToolCall[] = [];
 
   for (const toolName of toolNames) {
     const calls = findToolCallsForName(text, toolName);
     toolCalls.push(...calls);
   }
 
-  return toolCalls.sort((a, b) => a.startIndex - b.startIndex);
+  return keepUnclosedCallsOnlyAtEnd(
+    toolCalls.sort((a, b) => a.startIndex - b.startIndex)
+  );
 }
 
 function isOpenTagPrefix(suffix: string, toolName: string): boolean {
@@ -302,9 +316,14 @@ export function findToolCallsWithFallbacks(
   const linePrefixedCalls = findLinePrefixedToolCalls(parseText, tools);
 
   if (linePrefixedCalls.length > 0) {
-    const candidates = [...toolCalls, ...linePrefixedCalls].sort(
+    // A call cut off by the end of the text runs to the end; it only fills
+    // what complete calls leave free.
+    const candidates: FoundXmlToolCall[] = [...toolCalls, ...linePrefixedCalls];
+    candidates.sort(
       (left, right) =>
-        left.startIndex - right.startIndex || right.endIndex - left.endIndex
+        Number(Boolean(left.unclosed)) - Number(Boolean(right.unclosed)) ||
+        left.startIndex - right.startIndex ||
+        right.endIndex - left.endIndex
     );
     toolCalls = [];
     for (const candidate of candidates) {
@@ -318,13 +337,14 @@ export function findToolCallsWithFallbacks(
         toolCalls.push(candidate);
       }
     }
+    toolCalls.sort((left, right) => left.startIndex - right.startIndex);
   }
 
-  if (toolCalls.length === 0) {
+  if (toolCalls.every((call) => call.unclosed)) {
     const repaired = tryRepairXmlSelfClosingRootWithBody(parseText, toolNames);
     if (repaired) {
       const repairedCalls = findToolCalls(repaired, toolNames);
-      if (repairedCalls.length > 0) {
+      if (repairedCalls.some((call) => !call.unclosed)) {
         parseText = repaired;
         toolCalls = repairedCalls;
       }

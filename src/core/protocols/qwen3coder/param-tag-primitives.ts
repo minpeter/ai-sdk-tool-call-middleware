@@ -1,5 +1,6 @@
 import { escapeRegExp } from "../../../shared/regex";
 import { unescapeXml } from "../../../shared/xml-escape";
+import { QWEN3CODER_VALUE_ELEMENT_WRAPPER_RE as VALUE_ELEMENT_WRAPPER_RE } from "../../utils/codecs/qwen3coder-call-markup";
 import {
   CALL_SHORTHAND_VALUE_RE,
   isAsciiWhitespace,
@@ -8,8 +9,13 @@ import {
   QWEN3CODER_TOOL_PARSER_CALL_TAG_NAMES,
   skipAsciiWhitespace,
 } from "./call-syntax";
+import { unwrapCdataSections } from "./cdata";
+import type { Qwen3CoderParamValueKind } from "./value-decoding";
+import {
+  decodeQwen3CoderParamValueText,
+  stableQwen3CoderParamValuePrefix,
+} from "./value-decoding";
 
-const VALUE_ELEMENT_WRAPPER_RE = /^<value\s*>([\s\S]*)<\/value\s*>$/i;
 const attrValueRegExpCache = new Map<string, RegExp>();
 
 export function findTagEndIndex(
@@ -74,20 +80,6 @@ export function parseShorthandValue(
   return value.length > 0 ? value : null;
 }
 
-function getCdataSectionNextIndex(
-  textLower: string,
-  startIndex: number
-): number | null {
-  if (!textLower.startsWith("<![cdata[", startIndex)) {
-    return startIndex;
-  }
-  const cdataEnd = textLower.indexOf("]]>", startIndex + "<![cdata[".length);
-  if (cdataEnd === -1) {
-    return null;
-  }
-  return cdataEnd + 3;
-}
-
 function parseMatchingTagHeader(
   textLower: string,
   lt: number,
@@ -126,6 +118,11 @@ function isSelfClosingXmlTag(
     .endsWith("/>");
 }
 
+/**
+ * Finds the close tag matching an already-open `tagNameLower` element.
+ * `textLower` must be a CDATA-masked lowercase copy (see cdataMaskedLower),
+ * so markup inside CDATA sections is never matched.
+ */
 export function findClosingTagEnd(
   textLower: string,
   startIndex: number,
@@ -137,15 +134,6 @@ export function findClosingTagEnd(
     const lt = textLower.indexOf("<", index);
     if (lt === -1) {
       return null;
-    }
-
-    const cdataNextIndex = getCdataSectionNextIndex(textLower, lt);
-    if (cdataNextIndex == null) {
-      return null;
-    }
-    if (cdataNextIndex !== lt) {
-      index = cdataNextIndex;
-      continue;
     }
 
     const header = parseMatchingTagHeader(textLower, lt, tagNameLower);
@@ -216,10 +204,17 @@ export function toSupportedCallEndTagName(
     : null;
 }
 
+/**
+ * Index of `<tagNameLower` followed by a tag-name boundary. A match at the
+ * very end of the text has no boundary character yet; it counts only with
+ * `allowEndOfString` (the text is final), since a stream chunk may still
+ * turn `<tool` into `<toolbar>`.
+ */
 function indexOfTagOpenWithBoundary(
   lowerText: string,
   fromIndex: number,
-  tagNameLower: string
+  tagNameLower: string,
+  allowEndOfString: boolean
 ): number {
   const needle = `<${tagNameLower}`;
   let from = fromIndex;
@@ -228,7 +223,11 @@ function indexOfTagOpenWithBoundary(
     if (index === -1) {
       return -1;
     }
-    if (isTagNameBoundaryChar(lowerText[index + needle.length])) {
+    const next = lowerText[index + needle.length];
+    if (
+      (next !== undefined || allowEndOfString) &&
+      isTagNameBoundaryChar(next)
+    ) {
       return index;
     }
     from = index + 1;
@@ -258,10 +257,25 @@ export function findUnclosedParamBoundaryIndex(
       );
 
   const indices = [
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "parameter"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "param"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "argument"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "arg"),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "parameter",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "param",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "argument",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(lowerText, valueStart, "arg", allowEndOfString),
     callCloseIndex,
     findClosingTagStartWithBoundary(
       lowerText,
@@ -269,10 +283,20 @@ export function findUnclosedParamBoundaryIndex(
       "tool_call",
       allowEndOfString
     ),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "function"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "call"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "tool"),
-    indexOfTagOpenWithBoundary(lowerText, valueStart, "invoke"),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "function",
+      allowEndOfString
+    ),
+    indexOfTagOpenWithBoundary(lowerText, valueStart, "call", allowEndOfString),
+    indexOfTagOpenWithBoundary(lowerText, valueStart, "tool", allowEndOfString),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "invoke",
+      allowEndOfString
+    ),
   ].filter((index) => index !== -1);
 
   if (schemaParamNames) {
@@ -280,7 +304,8 @@ export function findUnclosedParamBoundaryIndex(
       const index = indexOfTagOpenWithBoundary(
         lowerText,
         valueStart,
-        nameLower
+        nameLower,
+        allowEndOfString
       );
       if (index !== -1) {
         indices.push(index);
@@ -294,6 +319,95 @@ export function findUnclosedParamBoundaryIndex(
   return Math.min(...indices);
 }
 
+const VALUE_WRAPPER_OPEN_PREFIX = "<value";
+const VALUE_WRAPPER_OPEN_RE = /^<value\s*(?:>|$)/i;
+
+/**
+ * Whether `value` may still turn out to be wrapped in `<value>…</value>` (or
+ * has no non-whitespace content yet to tell), so emitting its current text
+ * would not be a prefix of the unwrapped final value.
+ */
+function mayHaveValueElementWrapper(value: string): boolean {
+  const trimmedStart = value.trimStart();
+  if (trimmedStart.length === 0) {
+    return true;
+  }
+  if (trimmedStart.length < VALUE_WRAPPER_OPEN_PREFIX.length) {
+    return VALUE_WRAPPER_OPEN_PREFIX.startsWith(trimmedStart.toLowerCase());
+  }
+  return VALUE_WRAPPER_OPEN_RE.test(trimmedStart);
+}
+
+function stripLayoutNewlines(raw: string): string {
+  const afterOpen = raw.startsWith("\n") ? raw.slice(1) : raw;
+  return afterOpen.endsWith("\n") ? afterOpen.slice(0, -1) : afterOpen;
+}
+
+/**
+ * Normalizes a completed parameter value. Values are raw text, as the model
+ * wrote them (the native Qwen3-Coder format writes values raw), with one
+ * exception: a string value the model XML-escaped as a whole (`i &lt;= 10`)
+ * is decoded (see decodeQwen3CoderParamValueText; text parsed as JSON stays
+ * raw). Otherwise CDATA sections are unwrapped to their literal content. A
+ * value holding a CDATA section holds a `<`, so it is never decoded, and
+ * decoded text is not unwrapped again.
+ *
+ * Whitespace follows the Qwen3-Coder convention (vLLM's qwen3_coder parser):
+ * exactly one newline right after the open tag and one right before the
+ * close tag are layout and are removed; every other character is kept, so a
+ * first-line indent and a trailing newline survive. Schema coercion trims
+ * non-string types. A `<value>…</value>` wrapper around the whole value
+ * (seen live) is removed.
+ */
+export function normalizeParamValue(
+  raw: string,
+  kind: Qwen3CoderParamValueKind
+): string {
+  const value = stripLayoutNewlines(raw);
+  const valueWrapper = VALUE_ELEMENT_WRAPPER_RE.exec(value.trim());
+  const text = valueWrapper ? (valueWrapper[1] ?? "").trim() : value;
+  if (kind !== "json") {
+    // Holds no `<` when it differs from `text`, so there is no CDATA section
+    // in it to unwrap.
+    const decoded = decodeQwen3CoderParamValueText(kind, text);
+    if (decoded !== text) {
+      return decoded;
+    }
+  }
+  return unwrapCdataSections(text);
+}
+
+/**
+ * For a parameter value still streaming in, returns the prefix the final
+ * string value is sure to start with, or `null` when progress must wait
+ * (empty/whitespace so far, a potential `<value>…</value>` wrapper, or a
+ * parameter whose final JSON representation may not be a string).
+ */
+export function normalizePartialParamValue(
+  raw: string,
+  kind: Qwen3CoderParamValueKind
+): string | null {
+  const value = stripLayoutNewlines(raw);
+  if (mayHaveValueElementWrapper(value)) {
+    return null;
+  }
+  const prefix = stableQwen3CoderParamValuePrefix(value, kind);
+  if (prefix === null) {
+    return null;
+  }
+  const lastCdataOpen = prefix.lastIndexOf("<![CDATA[");
+  const settled =
+    lastCdataOpen !== -1 &&
+    prefix.indexOf("]]>", lastCdataOpen + "<![CDATA[".length) === -1
+      ? prefix.slice(0, lastCdataOpen)
+      : prefix;
+  return unwrapCdataSections(settled);
+}
+
+/**
+ * Normalizes markup text that names something (a tool or parameter name
+ * written as element text): trimmed, CDATA-unwrapped and entity-decoded.
+ */
 export function normalizeXmlTextValue(raw: string): string {
   let out = raw.trim();
   if (out.startsWith("<![CDATA[") && out.endsWith("]]>")) {

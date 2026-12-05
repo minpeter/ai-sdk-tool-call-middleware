@@ -11,9 +11,12 @@ const ARG_TAG_RE = /<\s*(\/?)[ \t\r\n]*(arg_key|arg_value)[ \t\r\n]*>/gi;
 const LINE_BREAK_RE = /[\r\n]/;
 const POTENTIAL_VALUE_TAGS = [
   "</arg_value>",
+  "</arg_key>",
   "<arg_key>",
   "</tool_call>",
 ] as const;
+/** A `</arg_key>` (and blanks) ending a partial value: maybe its close. */
+const TRAILING_ARG_KEY_CLOSE_RE = /<\s*\/[ \t\r\n]*arg_key[ \t\r\n]*>\s*$/i;
 const MAX_GLM5_ARGUMENT_TAGS = 2048;
 
 export function scanGlm5StructuralTags(
@@ -79,6 +82,13 @@ export function hasExplicitlyClosedGlm5TaggedBody(body: string): boolean {
   return body.slice(consumedUntil).trim().length === 0;
 }
 
+/** True when the body ends with a `</arg_key>` (and blanks). */
+export function endsWithGlm5ArgKeyClose(body: string): boolean {
+  const trimmed = body.trimEnd();
+  const start = trimmed.lastIndexOf("<");
+  return start >= 0 && TRAILING_ARG_KEY_CLOSE_RE.test(trimmed.slice(start));
+}
+
 export function findGlm5Tag(
   tags: Glm5StructuralTag[],
   from: number,
@@ -94,14 +104,23 @@ export function findGlm5Tag(
   return -1;
 }
 
+/**
+ * The tag that closes the value opened before `from`: a `</arg_value>`
+ * followed only by whitespace and then the next `<arg_key>` or the end of the
+ * body. Models also close a value with `</arg_key>` by mistake
+ * (`<arg_value>Paris</arg_key><arg_key>unit…`); that counts only when the
+ * next `<arg_key>` follows, or when `closedBody` says the body ends at the
+ * call's `</tool_call>`.
+ */
 export function findGlm5StructuralValueClose(
   body: string,
   tags: Glm5StructuralTag[],
-  from: number
+  from: number,
+  closedBody: boolean
 ): number {
   for (let index = from; index < tags.length; index += 1) {
     const tag = tags[index];
-    if (!(tag?.name === "arg_value" && tag.closing)) {
+    if (!tag?.closing) {
       continue;
     }
     const next = tags[index + 1];
@@ -109,14 +128,27 @@ export function findGlm5StructuralValueClose(
     if (gap.trim().length > 0) {
       continue;
     }
-    if (!next || (next.name === "arg_key" && !next.closing)) {
+    const nextIsKeyOpen = next?.name === "arg_key" && !next.closing;
+    if (tag.name === "arg_value" && (!next || nextIsKeyOpen)) {
+      return index;
+    }
+    if (tag.name === "arg_key" && (nextIsKeyOpen || (!next && closedBody))) {
       return index;
     }
   }
   return -1;
 }
 
+/**
+ * How many trailing characters of a partial value may still turn into a
+ * structural tag (or, for a complete `</arg_key>`, into the value's close),
+ * so they are held back from streamed deltas.
+ */
 export function glm5PartialTagOverlap(value: string): number {
+  const keyClose = TRAILING_ARG_KEY_CLOSE_RE.exec(value);
+  if (keyClose) {
+    return keyClose[0].length;
+  }
   const lower = value.toLowerCase();
   let best = 0;
   for (const tag of POTENTIAL_VALUE_TAGS) {

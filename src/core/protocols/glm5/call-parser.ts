@@ -23,12 +23,18 @@ interface Glm5CallBodyOptions {
    */
   allowUndeclaredTool?: boolean;
   body: string;
+  /**
+   * The body ends at the call's `</tool_call>`. Defaults to `complete`; a
+   * final parse of a call that was never closed passes false.
+   */
+  closedBody?: boolean;
   complete: boolean;
   protocolOptions: ResolvedGlm5ProtocolOptions;
   tools: LanguageModelV4FunctionTool[];
 }
 
 const UNDECLARED_TOOL_NAME_RE = /^[A-Za-z_][\w.:-]{0,127}$/;
+const UNDECLARED_TOOL_RECOVERY = "undeclared-tool-name";
 // Same tolerance as the nested-call checks in call-validation/segment-selection.
 const NESTED_TOOL_CALL_OPEN_RE = /<\s*tool_call\s*>/i;
 
@@ -45,11 +51,24 @@ function isPrototypeSensitiveToolName(name: string): boolean {
   return name === "prototype" || name in Object.prototype;
 }
 
+/** An undeclared call is only surfaced exactly as written: any repair (a
+ * missing `</arg_key>` or `</arg_value>`, a JSON arguments body, ...) means it
+ * was not a well-formed call, so it fails closed like any other unknown name. */
+function isRepairedUndeclaredCall(
+  resolution: { undeclared: boolean },
+  recoveries: string[]
+): boolean {
+  return (
+    resolution.undeclared &&
+    recoveries.some((code) => code !== UNDECLARED_TOOL_RECOVERY)
+  );
+}
+
 /** The tool name to use and the recovery codes that choosing it implies. */
 function resolveCallName(
   rawName: string,
   options: Glm5CallBodyOptions
-): { recoveries: string[]; toolName: string } | null {
+): { recoveries: string[]; toolName: string; undeclared: boolean } | null {
   const declared = resolveGlm5ToolName(
     rawName,
     options.tools,
@@ -59,6 +78,7 @@ function resolveCallName(
     return {
       recoveries: declared.recovered ? ["recovered-tool-name"] : [],
       toolName: declared.value,
+      undeclared: false,
     };
   }
   if (
@@ -69,9 +89,17 @@ function resolveCallName(
     // Nothing to resolve against: any nested call is structurally ambiguous.
     !NESTED_TOOL_CALL_OPEN_RE.test(options.body)
   ) {
-    return { recoveries: ["undeclared-tool-name"], toolName: rawName };
+    return {
+      recoveries: [UNDECLARED_TOOL_RECOVERY],
+      toolName: rawName,
+      undeclared: true,
+    };
   }
   return null;
+}
+
+function endsAtToolCallClose(options: Glm5CallBodyOptions): boolean {
+  return options.closedBody ?? options.complete;
 }
 
 export function parseGlm5CallBody(
@@ -113,6 +141,7 @@ export function parseGlm5CallBody(
     args,
     argsStart: extractedName.argsStart,
     body: options.body,
+    closedBody: endsAtToolCallClose(options),
     complete: options.complete,
     protocolOptions: options.protocolOptions,
     recoveries,
@@ -162,6 +191,9 @@ export function parseGlm5CallBody(
   }
 
   if (options.complete && options.body.slice(consumedUntil).trim().length > 0) {
+    return null;
+  }
+  if (isRepairedUndeclaredCall(resolution, recoveries)) {
     return null;
   }
 

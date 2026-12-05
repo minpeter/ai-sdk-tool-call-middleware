@@ -10,17 +10,30 @@ import {
   findTagEndIndex,
   findUnclosedParamBoundaryIndex,
   getAttributeValue,
+  normalizeParamValue,
+  normalizePartialParamValue,
   normalizeXmlTextValue,
   parseShorthandValue,
 } from "./param-tag-primitives";
+import type { Qwen3CoderParamValueKindOf } from "./value-decoding";
+import { untypedParamValueKind } from "./value-decoding";
 
-type Qwen3CoderToolParserParamTagParseResult =
+/**
+ * Parse result for one parameter tag. With `allowEndOfString`, `truncated`
+ * marks a parameter the text ends inside of: its value runs to the end with
+ * no close tag and no structural boundary, its open tag never ends, or (for
+ * a nameless `<parameter>NAME</parameter>value` tag) its name never closes.
+ * Callers that know the text is the end of the model output drop such calls.
+ * `lowerText` must be a CDATA-masked lowercase copy of `text`.
+ */
+export type Qwen3CoderToolParserParamTagParseResult =
   | {
       kind: "match";
       start: number;
       end: number;
       name: string;
       value: string;
+      truncated?: true;
     }
   | {
       kind: "partial";
@@ -28,6 +41,7 @@ type Qwen3CoderToolParserParamTagParseResult =
       openEnd: number | null;
       name?: string;
       value?: string;
+      truncated?: true;
     }
   | {
       kind: "skip";
@@ -91,6 +105,7 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
   allowEndOfString: boolean;
   callEndTagNameLower?: string | null;
   schemaParamNames?: Map<string, string> | null;
+  valueKindOf: Qwen3CoderParamValueKindOf;
 }): Qwen3CoderToolParserParamTagParseResult {
   const valueStart = options.openEnd + 1;
   const boundaryIndex = findUnclosedParamBoundaryIndex(
@@ -103,12 +118,19 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
   if (boundaryIndex == null) {
     if (!options.allowEndOfString) {
       const rawProgressValue = options.text.slice(valueStart);
+      const partialValue = rawProgressValue
+        ? normalizePartialParamValue(
+            rawProgressValue,
+            options.valueKindOf(options.paramName)
+          )
+        : null;
       return {
         kind: "partial",
         start: options.startIndex,
         openEnd: options.openEnd,
-        name: options.paramName,
-        value: rawProgressValue ? normalizeXmlTextValue(rawProgressValue) : "",
+        ...(partialValue === null
+          ? {}
+          : { name: options.paramName, value: partialValue }),
       };
     }
 
@@ -118,7 +140,10 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
       start: options.startIndex,
       end: options.text.length,
       name: options.paramName,
-      value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+      value: rawValue
+        ? normalizeParamValue(rawValue, options.valueKindOf(options.paramName))
+        : "",
+      truncated: true,
     };
   }
 
@@ -128,7 +153,9 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
     start: options.startIndex,
     end: boundaryIndex,
     name: options.paramName,
-    value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+    value: rawValue
+      ? normalizeParamValue(rawValue, options.valueKindOf(options.paramName))
+      : "",
   };
 }
 
@@ -143,6 +170,7 @@ function parseQwen3CoderToolParserSchemaParamTag(options: {
   allowEndOfString: boolean;
   callEndTagNameLower?: string | null;
   schemaParamNames?: Map<string, string> | null;
+  valueKindOf: Qwen3CoderParamValueKindOf;
 }): Qwen3CoderToolParserParamTagParseResult {
   const { text, lowerText, startIndex, openEnd, tagNameLower, paramName } =
     options;
@@ -166,7 +194,9 @@ function parseQwen3CoderToolParserSchemaParamTag(options: {
       start: startIndex,
       end: close.end,
       name: paramName,
-      value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+      value: rawValue
+        ? normalizeParamValue(rawValue, options.valueKindOf(paramName))
+        : "",
     };
   }
 
@@ -179,6 +209,7 @@ function parseQwen3CoderToolParserSchemaParamTag(options: {
     allowEndOfString: options.allowEndOfString,
     callEndTagNameLower: options.callEndTagNameLower,
     schemaParamNames: options.schemaParamNames,
+    valueKindOf: options.valueKindOf,
   });
 }
 
@@ -220,6 +251,36 @@ function isSchemaBackedNamelessParam(
   return schemaParamNames?.has(paramName.toLowerCase()) === true;
 }
 
+/**
+ * A nameless `<parameter>` whose `</parameter>` never comes. In final text
+ * with nothing structural after it, the text ends inside this parameter
+ * (`<parameter>cont`), like an unclosed value; otherwise it is a stray tag
+ * and is ignored.
+ */
+function parseUnclosedNamelessParamName(options: {
+  lowerText: string;
+  startIndex: number;
+  openEnd: number;
+  allowEndOfString: boolean;
+  callEndTagNameLower?: string | null;
+  schemaParamNames?: Map<string, string> | null;
+}): Qwen3CoderToolParserParamTagParseResult | null {
+  const { startIndex, openEnd } = options;
+  if (!options.allowEndOfString) {
+    return { kind: "partial", start: startIndex, openEnd };
+  }
+  const boundaryIndex = findUnclosedParamBoundaryIndex(
+    options.lowerText,
+    openEnd + 1,
+    options.callEndTagNameLower ?? null,
+    true,
+    options.schemaParamNames
+  );
+  return boundaryIndex == null
+    ? { kind: "partial", start: startIndex, openEnd, truncated: true }
+    : null;
+}
+
 function parseQwen3CoderNamelessParamTag(options: {
   text: string;
   lowerText: string;
@@ -229,15 +290,14 @@ function parseQwen3CoderNamelessParamTag(options: {
   allowEndOfString: boolean;
   callEndTagNameLower?: string | null;
   schemaParamNames?: Map<string, string> | null;
+  valueKindOf: Qwen3CoderParamValueKindOf;
 }): Qwen3CoderToolParserParamTagParseResult | null {
   const { text, lowerText, startIndex, openEnd, tagNameLower } = options;
 
   const nameStart = openEnd + 1;
   const close = findClosingTagEnd(lowerText, nameStart, tagNameLower);
   if (!close) {
-    return options.allowEndOfString
-      ? null
-      : { kind: "partial", start: startIndex, openEnd };
+    return parseUnclosedNamelessParamName(options);
   }
 
   const paramName = normalizeXmlTextValue(text.slice(nameStart, close.start));
@@ -261,18 +321,21 @@ function parseQwen3CoderNamelessParamTag(options: {
         tagNameLower,
         schemaParamNames: options.schemaParamNames,
       });
+      const partialValue =
+        !isSchemaBackedNamelessParam(paramName, options.schemaParamNames) &&
+        rawProgressValue
+          ? normalizePartialParamValue(
+              rawProgressValue,
+              options.valueKindOf(paramName)
+            )
+          : null;
       return {
         kind: "partial",
         start: startIndex,
         openEnd,
-        ...(isSchemaBackedNamelessParam(paramName, options.schemaParamNames)
+        ...(partialValue === null
           ? {}
-          : {
-              name: paramName,
-              value: rawProgressValue
-                ? normalizeXmlTextValue(rawProgressValue)
-                : "",
-            }),
+          : { name: paramName, value: partialValue }),
       };
     }
 
@@ -287,7 +350,10 @@ function parseQwen3CoderNamelessParamTag(options: {
       start: startIndex,
       end: text.length,
       name: paramName,
-      value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+      value: rawValue
+        ? normalizeParamValue(rawValue, options.valueKindOf(paramName))
+        : "",
+      truncated: true,
     };
   }
 
@@ -302,20 +368,27 @@ function parseQwen3CoderNamelessParamTag(options: {
     start: startIndex,
     end: boundaryIndex,
     name: paramName,
-    value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+    value: rawValue
+      ? normalizeParamValue(rawValue, options.valueKindOf(paramName))
+      : "",
   };
+}
+
+export interface Qwen3CoderParamTagOptions {
+  allowEndOfString?: boolean;
+  callEndTagNameLower?: string | null;
+  schemaParamNames?: Map<string, string> | null;
+  /** How each parameter's value is decoded; untyped when absent. */
+  valueKindOf?: Qwen3CoderParamValueKindOf;
 }
 
 export function parseQwen3CoderToolParserParamTagAt(
   text: string,
   lowerText: string,
   startIndex: number,
-  options?: {
-    allowEndOfString?: boolean;
-    callEndTagNameLower?: string | null;
-    schemaParamNames?: Map<string, string> | null;
-  }
+  options?: Qwen3CoderParamTagOptions
 ): Qwen3CoderToolParserParamTagParseResult | null {
+  const valueKindOf = options?.valueKindOf ?? untypedParamValueKind;
   const tagNameParse = parseQwen3CoderToolParserParamTagNameLower(
     lowerText,
     startIndex,
@@ -332,7 +405,12 @@ export function parseQwen3CoderToolParserParamTagAt(
 
   const openEnd = findTagEndIndex(text, startIndex);
   if (openEnd == null) {
-    return { kind: "partial", start: startIndex, openEnd: null };
+    return {
+      kind: "partial",
+      start: startIndex,
+      openEnd: null,
+      ...(options?.allowEndOfString === true ? { truncated: true } : {}),
+    };
   }
 
   const openTag = text.slice(startIndex, openEnd + 1);
@@ -349,6 +427,7 @@ export function parseQwen3CoderToolParserParamTagAt(
       allowEndOfString: options?.allowEndOfString === true,
       callEndTagNameLower: options?.callEndTagNameLower,
       schemaParamNames: options?.schemaParamNames,
+      valueKindOf,
     });
   }
   const paramNameRaw = parseQwen3CoderToolParserParamName(
@@ -374,6 +453,7 @@ export function parseQwen3CoderToolParserParamTagAt(
       allowEndOfString: options?.allowEndOfString === true,
       callEndTagNameLower: options?.callEndTagNameLower,
       schemaParamNames: options?.schemaParamNames,
+      valueKindOf,
     });
   }
 
@@ -399,6 +479,7 @@ export function parseQwen3CoderToolParserParamTagAt(
       allowEndOfString: options?.allowEndOfString === true,
       callEndTagNameLower: options?.callEndTagNameLower,
       schemaParamNames: options?.schemaParamNames,
+      valueKindOf,
     });
   }
 
@@ -408,6 +489,8 @@ export function parseQwen3CoderToolParserParamTagAt(
     start: startIndex,
     end: close.end,
     name: paramName,
-    value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+    value: rawValue
+      ? normalizeParamValue(rawValue, valueKindOf(paramName))
+      : "",
   };
 }

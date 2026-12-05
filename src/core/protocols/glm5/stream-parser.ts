@@ -161,6 +161,7 @@ export function createGlm5StreamParser({
 
   const finalizeDeferredClose = (controller: StreamController): boolean => {
     const close =
+      activeCall?.closeScanner.argKeyClose ??
       activeCall?.closeScanner.pendingClose ??
       activeCall?.closeScanner.firstClose;
     if (!(activeCall && !activeCall.oversized && close)) {
