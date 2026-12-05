@@ -3,6 +3,7 @@ import {
   COLON,
   COMMA,
   DQUOTE,
+  HASH,
   isBlank,
   LBRACE,
   LBRACKET,
@@ -89,9 +90,14 @@ export abstract class YamlBodyScannerBase {
   protected flowQuote: number | null = null;
   protected flowTokenStart = true;
 
-  /** The first closing tag found in a plain value with text after it. */
+  /**
+   * The first closing tag found in a plain value with text after it, or in
+   * a comment.
+   */
   protected ambiguousClose: { contentEnd: number; closeEnd: number } | null =
     null;
+  /** The rest of the current line is a YAML comment (`# …`). */
+  protected inComment = false;
 
   constructor(toolName: string, toolNames: ReadonlySet<string>, start = 0) {
     this.toolName = toolName;
@@ -156,6 +162,7 @@ export abstract class YamlBodyScannerBase {
     this.lineKind = null;
     this.resetLineScan();
     this.lineStartTagChecked = false;
+    this.inComment = false;
     this.seenNewline = true;
     this.constructOpenedOnLine = false;
     this.pos = nextLineStart;
@@ -344,6 +351,11 @@ export abstract class YamlBodyScannerBase {
         if (step !== null) {
           return step;
         }
+      } else if (
+        c === HASH &&
+        (i === this.lineStart || isBlank(text.charCodeAt(i - 1)))
+      ) {
+        this.inComment = true;
       }
     }
     this.pos = text.length;
@@ -398,6 +410,12 @@ export abstract class YamlBodyScannerBase {
     // A body written on the open tag's line ends at its first closing tag.
     if (!this.seenNewline) {
       return closed;
+    }
+    // In a comment (`v: x  # see </probe>`) the tag may be text even at the
+    // end of the line: it ends the call only if no later closing tag does.
+    if (this.inComment) {
+      this.ambiguousClose ??= { contentEnd: at, closeEnd };
+      return null;
     }
     const p = this.skip(text, closeEnd);
     if (p >= text.length) {

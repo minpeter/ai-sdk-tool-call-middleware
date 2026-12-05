@@ -174,6 +174,37 @@ describe("yaml-xml: the tool's own tags inside values", () => {
     );
   });
 
+  it("keeps a closing tag inside a comment when the call closes later", async () => {
+    await expectBothModes("<probe>\n# old: </probe>\nv: x\n</probe>", [
+      probe({ v: "x" }),
+    ]);
+    await expectBothModes("<probe>\n  # </probe>\nv: x\n</probe>", [
+      probe({ v: "x" }),
+    ]);
+    await expectBothModes(
+      "<probe>\nv: x # see </probe>\nafter: kept\n</probe>",
+      [probe({ v: "x", after: "kept" })]
+    );
+    await expectBothModes('<probe>\nv: "q" # </probe>\nafter: kept\n</probe>', [
+      probe({ v: "q", after: "kept" }),
+    ]);
+    // Not a comment: `#` must follow a blank.
+    await expectBothModes(
+      "<probe>\nv: a#</probe>\nafter: y\n</probe>",
+      [probe({ v: "a#" })],
+      "\nafter: y\n</probe>"
+    );
+  });
+
+  it("ends the call at a closing tag in a comment when nothing later does", async () => {
+    await expectBothModes("<probe>\nv: x # done </probe>", [probe({ v: "x" })]);
+    await expectBothModes(
+      "<probe>\nv: x # done </probe>\nSome prose after.",
+      [probe({ v: "x" })],
+      "\nSome prose after."
+    );
+  });
+
   it("ends the call at a closing tag at the start of a line", async () => {
     await expectBothModes(
       "<probe>\nv: x\n</probe>\n<other>\nx: y\n</other>",
@@ -236,6 +267,9 @@ describe("YamlBodyScanner", () => {
       "\n\"k\": 'it''s </probe>'\n</probe> tail",
       "\nv: [a, '</probe>', {b: \"</probe>\"}]\n</probe>",
       "\nv: x\n<other>\nx: y\n</other>",
+      "\n# old </probe>\nv: x\n</probe>",
+      "\nv: x # </probe>\n",
+      "\nv: x # </probe>\nprose line\n",
     ];
     for (const body of bodies) {
       const full = new YamlBodyScanner("probe", names).scan(body, true);
@@ -257,6 +291,7 @@ describe("YamlBodyScanner", () => {
       "  block",
       `w: a </probe>${blanks}b`,
       `<${"a".repeat(3000)}`,
+      `# ${"</probe> ".repeat(400)}`,
       `- ${"x".repeat(3000)}`,
       "</probe>",
     ].join("\n");

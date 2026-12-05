@@ -50,7 +50,8 @@ export type { YamlBodyScan } from "./body-scanner-base";
  *   its line (`v: a </probe> b`) it is ambiguous: it stays value text if a
  *   later closing tag ends the call. It ends the call when the text runs out
  *   first, or when a later line at the body's base indentation is not YAML
- *   (prose), or when a tool tag starts.
+ *   (prose), or when a tool tag starts. A closing tag inside a comment
+ *   (`# old </probe>`, `v: x  # </probe>`) is always ambiguous.
  * - A known tool's open tag at the start of a line, at the body's base
  *   indentation, starts a new call: this one ends there, unclosed. So does
  *   one inside the open tag's own line (`Use <probe> as <probe>\n…`),
