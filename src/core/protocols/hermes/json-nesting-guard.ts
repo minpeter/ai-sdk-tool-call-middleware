@@ -184,3 +184,32 @@ export function consumeJsonObjectDepth(
   }
   return false;
 }
+
+/**
+ * True when `tag` appears outside JSON string literals, where it separates
+ * calls (`{…}<tool_call>{…}`). The same text inside a string value is just
+ * argument text.
+ */
+export function containsTagOutsideJsonStrings(
+  text: string,
+  tag: string
+): boolean {
+  if (!text.includes(tag)) {
+    return false;
+  }
+  const state: JsonDepthScanState = {
+    depth: 0,
+    escaping: false,
+    inString: false,
+  };
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (consumeJsonStringScanChar(state, char)) {
+      continue;
+    }
+    if (char === tag[0] && text.startsWith(tag, index)) {
+      return true;
+    }
+  }
+  return false;
+}

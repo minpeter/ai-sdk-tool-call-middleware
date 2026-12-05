@@ -11,10 +11,12 @@ import type {
 } from "../protocol-interface";
 import { findNextToolCallSpan } from "./call-boundary";
 import { processToolCallJson } from "./call-parsing";
+import { containsTagOutsideJsonStrings } from "./json-nesting-guard";
 import {
   recoverCompleteCallArrayBeforePartialEnd,
   recoverCompleteKnownCallBeforeNestedStart,
   salvageCompleteToolCallsFromUnclosedBody,
+  stripPartialToolCallEnd,
 } from "./stream-lifecycle";
 
 function dropSensitiveOrphanToolCall(options: {
@@ -144,30 +146,22 @@ function findUnclosedJsonToolCallStart(
   return startIndex;
 }
 
-function stripPartialEnd(body: string, toolCallEnd: string): string {
-  const max = Math.min(toolCallEnd.length - 1, body.length);
-  for (let length = max; length > 0; length -= 1) {
-    if (body.endsWith(toolCallEnd.slice(0, length))) {
-      return body.slice(0, -length);
-    }
-  }
-  return body;
-}
-
 /**
  * The final `<tool_call>` never closed. Like the stream parser at finish,
  * keep calls whose JSON is complete and whose leftovers are only markup
  * (`{…}</｜DSML｜ parameter>`, `{…}</think>`, `{…}<tool_call>{…}`).
- * Truncated JSON never resolves, so it stays text.
+ * Truncated JSON never resolves, so it stays text. A start tag inside a
+ * string value is argument text, so it does not skip the resolver.
  */
 function recoverUnclosedToolCalls(options: {
   body: string;
   resolveToolCall: ProtocolToolCallResolver;
   toolCallEnd: string;
+  toolCallStart: string;
   tools: LanguageModelV4FunctionTool[];
 }): { input: string; toolName: string }[] | null {
-  const json = stripPartialEnd(options.body, options.toolCallEnd);
-  if (!json.includes("<tool_call>")) {
+  const json = stripPartialToolCallEnd(options.body, options.toolCallEnd);
+  if (!containsTagOutsideJsonStrings(json, options.toolCallStart)) {
     const resolved = options.resolveToolCall(json, options.tools);
     if (resolved.ok) {
       return [{ input: resolved.input, toolName: resolved.toolName }];
@@ -229,6 +223,7 @@ export function parseHermesGeneratedText({
         body: text.slice(unclosedStartIndex + toolCallStart.length),
         resolveToolCall,
         toolCallEnd,
+        toolCallStart,
         tools,
       });
       if (recoveredCalls) {

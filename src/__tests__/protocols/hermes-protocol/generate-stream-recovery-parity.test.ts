@@ -50,7 +50,34 @@ interface Call {
   toolName: string;
 }
 
-async function generateCalls(text: string): Promise<Call[]> {
+interface Output {
+  calls: Call[];
+  text: string;
+}
+
+function collect(parts: readonly { type: string }[]): Output {
+  return {
+    calls: parts
+      .filter((part) => part.type === "tool-call")
+      .map((part) => ({
+        toolName: (part as { toolName: string }).toolName,
+        input: JSON.parse((part as { input: string }).input),
+      })),
+    text: parts
+      .map((part) => {
+        if (part.type === "text") {
+          return (part as { text: string }).text;
+        }
+        if (part.type === "text-delta") {
+          return (part as { delta: string }).delta;
+        }
+        return "";
+      })
+      .join(""),
+  };
+}
+
+async function generateOutput(text: string): Promise<Output> {
   const result = await wrapGenerate({
     protocol: hermesProtocol(),
     doGenerate: vi.fn().mockResolvedValue({
@@ -61,15 +88,10 @@ async function generateCalls(text: string): Promise<Call[]> {
     }),
     params,
   });
-  return result.content
-    .filter((part) => part.type === "tool-call")
-    .map((part) => ({
-      toolName: (part as { toolName: string }).toolName,
-      input: JSON.parse((part as { input: string }).input),
-    }));
+  return collect(result.content);
 }
 
-async function streamCalls(text: string, chunkSize: number): Promise<Call[]> {
+async function streamOutput(text: string, chunkSize: number): Promise<Output> {
   const parts: LanguageModelV4StreamPart[] = [
     { type: "stream-start", warnings: [] },
     { type: "text-start", id: "t0" },
@@ -100,57 +122,98 @@ async function streamCalls(text: string, chunkSize: number): Promise<Call[]> {
     doGenerate: vi.fn(),
     params,
   });
-  const out = await convertReadableStreamToArray(stream);
-  return out
-    .filter((part) => part.type === "tool-call")
-    .map((part) => ({
-      toolName: (part as { toolName: string }).toolName,
-      input: JSON.parse((part as { input: string }).input),
-    }));
+  return collect(await convertReadableStreamToArray(stream));
 }
 
-async function expectParity(text: string, calls: Call[]) {
-  expect(await generateCalls(text)).toEqual(calls);
+/**
+ * Same calls in both modes. Text is compared too: `streamText` differs from
+ * `generateText` only where the stream withholds a failed call's raw text
+ * (`emitRawToolCallTextOnError` is off by default).
+ */
+async function expectParity(
+  text: string,
+  calls: Call[],
+  visible: { generateText: string; streamText?: string }
+) {
+  expect(await generateOutput(text)).toEqual({
+    calls,
+    text: visible.generateText,
+  });
   for (const chunkSize of [1, 4, text.length]) {
-    expect(await streamCalls(text, chunkSize)).toEqual(calls);
+    expect(await streamOutput(text, chunkSize)).toEqual({
+      calls,
+      text: visible.streamText ?? visible.generateText,
+    });
   }
 }
 
 describe("hermes: generate and stream recover the same calls", () => {
   it("recovers a bare JSON call inside other text in both modes", async () => {
-    await expectParity(BARE_JSON_IN_DSML, [
-      { toolName: "list_orders", input: { customer_id: "C-1001" } },
-    ]);
+    await expectParity(
+      BARE_JSON_IN_DSML,
+      [{ toolName: "list_orders", input: { customer_id: "C-1001" } }],
+      {
+        generateText:
+          '\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name="tool_call">\n</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>',
+      }
+    );
   });
 
   it("recovers a complete call whose </tool_call> is replaced by markup in both modes", async () => {
-    await expectParity(SECOND_CALL_CLOSED_BY_DSML, [
-      {
-        toolName: "tool_search",
-        input: { query: "convert currency USD to KRW exchange rate" },
-      },
-      {
-        toolName: "tool_search",
-        input: { query: "create calendar event title time duration" },
-      },
-    ]);
-  });
-
-  it("recovers neither an unknown tool nor truncated JSON", async () => {
     await expectParity(
-      'Sure: {"name": "delete_everything", "arguments": {"confirm": true}} done',
-      []
-    );
-    await expectParity(
-      '<tool_call>\n{"name": "tool_search", "arguments": {"query": "cut',
-      []
+      SECOND_CALL_CLOSED_BY_DSML,
+      [
+        {
+          toolName: "tool_search",
+          input: { query: "convert currency USD to KRW exchange rate" },
+        },
+        {
+          toolName: "tool_search",
+          input: { query: "create calendar event title time duration" },
+        },
+      ],
+      // The markup left after the unclosed call is dropped with it. Generate
+      // drops whitespace-only text between calls; the stream passes it on.
+      { generateText: "", streamText: "\n" }
     );
   });
 
-  it("keeps prose with braces streaming as text", async () => {
+  it("resolves an unclosed final call whose value contains a literal <tool_call>", async () => {
+    // Over the 10,000-character salvage cap, so only the resolver recovers it.
+    const query = `see <tool_call> ${"x".repeat(10_500)}`;
+    await expectParity(
+      `<tool_call>\n${JSON.stringify({ name: "tool_search", arguments: { query } })}`,
+      [{ toolName: "tool_search", input: { query } }],
+      { generateText: "" }
+    );
+  });
+
+  it("recovers a run of calls whose final </tool_call> was cut off", async () => {
+    await expectParity(
+      '<tool_call>\n{"name": "tool_search", "arguments": {"query": "one"}}\n<tool_call>\n{"name": "tool_search", "arguments": {"query": "two"}}\n</tool_',
+      [
+        { toolName: "tool_search", input: { query: "one" } },
+        { toolName: "tool_search", input: { query: "two" } },
+      ],
+      { generateText: "" }
+    );
+  });
+
+  it("keeps an unknown tool's JSON as text in both modes", async () => {
+    const text =
+      'Sure: {"name": "delete_everything", "arguments": {"confirm": true}} done';
+    await expectParity(text, [], { generateText: text });
+  });
+
+  it("keeps truncated JSON as text, which the stream withholds by default", async () => {
+    const text =
+      '<tool_call>\n{"name": "tool_search", "arguments": {"query": "cut';
+    await expectParity(text, [], { generateText: text, streamText: "" });
+  });
+
+  it("keeps prose with braces as text in both modes", async () => {
     const text = 'Use {name} or {"names": 1} in the template.';
-    expect(await generateCalls(text)).toEqual([]);
-    expect(await streamCalls(text, 3)).toEqual([]);
+    await expectParity(text, [], { generateText: text });
   });
 });
 
