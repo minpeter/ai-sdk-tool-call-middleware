@@ -64,27 +64,35 @@ function skipWhitespaceInLowercaseText(lower: string, start: number): number {
   return cursor;
 }
 
-function getForeignToolCallOpenHoldStart(
+type ForeignToolCallOpenInspection =
+  | { kind: "hold"; start: number }
+  | { kind: "reject-until"; nextIndex: number }
+  | { kind: "skip"; nextIndex: number };
+
+function inspectForeignToolCallOpen(
   buffer: string,
   lower: string,
   start: number
-): number | null {
+): ForeignToolCallOpenInspection {
+  const afterMarker = start + FOREIGN_TOOL_CALL_OPEN_MARKER.length;
   if (!isForeignToolCallOpenAt(lower, start)) {
-    return null;
+    return { kind: "skip", nextIndex: afterMarker };
   }
-  const tagEnd = lower.indexOf(
-    ">",
-    start + FOREIGN_TOOL_CALL_OPEN_MARKER.length
-  );
+  const tagEnd = lower.indexOf(">", afterMarker);
   if (tagEnd === -1) {
-    return start;
+    return { kind: "hold", start };
   }
   const payloadStart = skipWhitespaceInLowercaseText(lower, tagEnd + 1);
   if (payloadStart >= lower.length) {
-    return start;
+    return { kind: "hold", start };
   }
   const payloadStartChar = buffer[payloadStart];
-  return payloadStartChar === "{" || payloadStartChar === "[" ? start : null;
+  if (payloadStartChar === "{" || payloadStartChar === "[") {
+    return { kind: "hold", start };
+  }
+  // Every `<tool_call` before `tagEnd` shares the same `>` and non-JSON tail,
+  // and `[tagEnd + 1, payloadStart)` is whitespace, so none of them can hold.
+  return { kind: "reject-until", nextIndex: payloadStart };
 }
 
 function findForeignPartialToolCallSuffixStart(lower: string): number | null {
@@ -108,11 +116,11 @@ export function findForeignBlockHoldStart(buffer: string): number | null {
     if (start === -1) {
       break;
     }
-    const holdStart = getForeignToolCallOpenHoldStart(buffer, lower, start);
-    if (holdStart !== null) {
-      return holdStart;
+    const inspection = inspectForeignToolCallOpen(buffer, lower, start);
+    if (inspection.kind === "hold") {
+      return inspection.start;
     }
-    searchIndex = start + FOREIGN_TOOL_CALL_OPEN_MARKER.length;
+    searchIndex = inspection.nextIndex;
   }
   return findForeignPartialToolCallSuffixStart(lower);
 }
@@ -140,6 +148,8 @@ export function createForeignBlockFinder(text: string): ForeignBlockFinder {
   let openAt: number | null = null;
   let closeFrom = -1;
   let closeAt: { index: number; length: number } | null = null;
+  let rejectedFrom = -1;
+  let rejectedUntil = -1;
 
   const nextOpenMarker = (from: number): number | null => {
     if (
@@ -158,6 +168,13 @@ export function createForeignBlockFinder(text: string): ForeignBlockFinder {
   return {
     holdStartBetween(from, before) {
       let cursor = from;
+      if (
+        rejectedFrom >= 0 &&
+        cursor >= rejectedFrom &&
+        cursor < rejectedUntil
+      ) {
+        cursor = rejectedUntil;
+      }
       while (cursor < before) {
         const start = nextOpenMarker(cursor);
         if (start === null || start >= before) {
@@ -165,11 +182,15 @@ export function createForeignBlockFinder(text: string): ForeignBlockFinder {
         }
         // Marker letters are ASCII, and the checks after it only read
         // `>`, blanks, `{` and `[`, so the original text works as `lower`.
-        const hold = getForeignToolCallOpenHoldStart(text, text, start);
-        if (hold !== null) {
-          return hold;
+        const inspection = inspectForeignToolCallOpen(text, text, start);
+        if (inspection.kind === "hold") {
+          return inspection.start;
         }
-        cursor = start + FOREIGN_TOOL_CALL_OPEN_MARKER.length;
+        if (inspection.kind === "reject-until") {
+          rejectedFrom = start;
+          rejectedUntil = inspection.nextIndex;
+        }
+        cursor = inspection.nextIndex;
       }
       return null;
     },

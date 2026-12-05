@@ -6,12 +6,13 @@ import {
 } from "./structured-text-escapes";
 
 const PROTOTYPE_SENSITIVE_ARGUMENT_KEYS = PROTOTYPE_SENSITIVE_KEYS;
+const PROTOTYPE_SENSITIVE_WORD_REGEX = /__proto__|constructor|prototype/i;
 const PROTOTYPE_SENSITIVE_JSON_KEY_TEXT_REGEX =
   /\\?["'](?:__proto__|constructor|prototype)\\?["']\s*:|[{,]\s*(?:__proto__|constructor|prototype)\s*:/;
 const PROTOTYPE_SENSITIVE_TEXT_REGEX =
   /\\?["'](?:__proto__|constructor|prototype)\\?["']\s*:|[{,]\s*(?:__proto__|constructor|prototype)\s*:|<\s*(?:__proto__|constructor|prototype)(?:\s|>|\/|$)|<\s*(?:parameter|param|argument|arg)\s*=\s*["']?(?:__proto__|constructor|prototype)(?:["']?\s|["']?\s*\/?>|$)|<\s*(?:parameter|param|argument|arg)\b(?=[^>]*\bname\s*=\s*(?:"\s*(?:__proto__|constructor|prototype)\s*"|'\s*(?:__proto__|constructor|prototype)\s*'|(?:__proto__|constructor|prototype)(?=[\s/>]|$)))|<\s*(?:parameter|param|argument|arg)\s*>\s*(?:__proto__|constructor|prototype)\s*<\s*\/\s*(?:parameter|param|argument|arg)\s*>/i;
 const PROTOTYPE_SENSITIVE_XML_TEXT_KEY_REGEX =
-  /<\s*[A-Za-z_][\w.:-]*\b[^>]*>\s*(?:<!\[CDATA\[)?\s*(?:__proto__\s*:|(?:constructor|prototype)\s*:\s*(?:$|\r?\n|[[{"']|[^\r\n<]*\r?\n\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:))/i;
+  /<\s*[A-Za-z_][\w.:-]*\b[^<>]*>\s*(?:<!\[CDATA\[)?\s*(?:__proto__\s*:|(?:constructor|prototype)\s*:\s*(?:$|\r?\n|[[{"']|[^\r\n<]*\r?\n\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:))/i;
 const PROTOTYPE_SENSITIVE_YAML_KEY_TEXT_REGEX =
   /(?:^|\n)\s*(?:__proto__|constructor|prototype)\s*:/i;
 const PROTO_PROPERTY_YAML_KEY_TEXT_REGEX = /(?:^|\n)\s*__proto__\s*:/i;
@@ -125,6 +126,9 @@ export function isPrototypeSensitiveArgumentKey(key: string): boolean {
 
 export function toolCallTextHasPrototypeSensitiveKey(text: string): boolean {
   const decoded = decodeStructuredTextEscapes(text);
+  if (!PROTOTYPE_SENSITIVE_WORD_REGEX.test(decoded)) {
+    return false;
+  }
   return (
     PROTOTYPE_SENSITIVE_TEXT_REGEX.test(decoded) ||
     PROTOTYPE_SENSITIVE_XML_TEXT_KEY_REGEX.test(decoded) ||
