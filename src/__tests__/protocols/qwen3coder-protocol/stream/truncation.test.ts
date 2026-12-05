@@ -44,6 +44,8 @@ const CUT_INSIDE_A_PARAMETER: [string, string][] = [
     "a nameless parameter value",
     "<tool_call>\n<function=write_file>\n<parameter>path</parameter>\n/tmp/x",
   ],
+  ["a nameless parameter's name", `${OPEN}<parameter>cont`],
+  ["a nameless parameter's name close tag", `${OPEN}<parameter>content</para`],
   [
     "a value inside a <tool_call name=…> wrapper",
     '<tool_call name="write_file">\n<parameter=path>\n/tmp/x',

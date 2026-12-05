@@ -18,7 +18,8 @@ import {
 /**
  * Parse result for one parameter tag. With `allowEndOfString`, `truncated`
  * marks a parameter the text ends inside of: its value runs to the end with
- * no close tag and no structural boundary, or its open tag never ends.
+ * no close tag and no structural boundary, its open tag never ends, or (for
+ * a nameless `<parameter>NAME</parameter>value` tag) its name never closes.
  * Callers that know the text is the end of the model output drop such calls.
  * `lowerText` must be a CDATA-masked lowercase copy of `text`.
  */
@@ -231,6 +232,36 @@ function isSchemaBackedNamelessParam(
   return schemaParamNames?.has(paramName.toLowerCase()) === true;
 }
 
+/**
+ * A nameless `<parameter>` whose `</parameter>` never comes. In final text
+ * with nothing structural after it, the text ends inside this parameter
+ * (`<parameter>cont`), like an unclosed value; otherwise it is a stray tag
+ * and is ignored.
+ */
+function parseUnclosedNamelessParamName(options: {
+  lowerText: string;
+  startIndex: number;
+  openEnd: number;
+  allowEndOfString: boolean;
+  callEndTagNameLower?: string | null;
+  schemaParamNames?: Map<string, string> | null;
+}): Qwen3CoderToolParserParamTagParseResult | null {
+  const { startIndex, openEnd } = options;
+  if (!options.allowEndOfString) {
+    return { kind: "partial", start: startIndex, openEnd };
+  }
+  const boundaryIndex = findUnclosedParamBoundaryIndex(
+    options.lowerText,
+    openEnd + 1,
+    options.callEndTagNameLower ?? null,
+    true,
+    options.schemaParamNames
+  );
+  return boundaryIndex == null
+    ? { kind: "partial", start: startIndex, openEnd, truncated: true }
+    : null;
+}
+
 function parseQwen3CoderNamelessParamTag(options: {
   text: string;
   lowerText: string;
@@ -246,9 +277,7 @@ function parseQwen3CoderNamelessParamTag(options: {
   const nameStart = openEnd + 1;
   const close = findClosingTagEnd(lowerText, nameStart, tagNameLower);
   if (!close) {
-    return options.allowEndOfString
-      ? null
-      : { kind: "partial", start: startIndex, openEnd };
+    return parseUnclosedNamelessParamName(options);
   }
 
   const paramName = normalizeXmlTextValue(text.slice(nameStart, close.start));
