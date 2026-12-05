@@ -72,6 +72,19 @@ describe("schemaAllowsNull", () => {
     [{ allOf: [{ type: ["string", "null"] }, { nullable: true }] }, true],
     [{ type: "object" }, false],
     [{ enum: ["a"] }, false],
+    // Keywords are conjunctive: every one present must admit null.
+    [{ type: "string", anyOf: [{ type: "string" }, { type: "null" }] }, false],
+    [
+      {
+        anyOf: [{ type: "null" }, { type: "string" }],
+        oneOf: [{ type: "string" }, { type: "number" }],
+      },
+      false,
+    ],
+    [{ allOf: [{ nullable: true }], anyOf: [{ type: "null" }] }, true],
+    [{ allOf: [{ type: "null" }, { type: "string" }] }, false],
+    [{ properties: { a: { type: "string" } } }, false],
+    [{ type: ["string", "null"], allOf: [{ description: "label" }] }, true],
   ])("%j -> %s", (schema, expected) => {
     expect(schemaAllowsNull(schema)).toBe(expected);
   });

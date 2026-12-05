@@ -29,25 +29,37 @@ export function isNullOnlySchema(schema: unknown): boolean {
   );
 }
 
-function enumOrConstAllowsNull(s: Record<string, unknown>): boolean {
-  if ("const" in s) {
-    return s.const === null;
+function typeAllowsNull(type: unknown): boolean {
+  return type === "null" || (Array.isArray(type) && type.includes("null"));
+}
+
+function branchesAllowNull(
+  branches: unknown,
+  seen: Set<object>,
+  every: boolean
+): boolean | undefined {
+  if (!Array.isArray(branches)) {
+    return;
   }
-  return Array.isArray(s.enum) && s.enum.includes(null);
+  // Inside a combinator, a branch with no constraints admits anything.
+  const allows = (branch: unknown) =>
+    schemaAllowsNull(branch, new Set(seen), true);
+  return every
+    ? branches.length > 0 && branches.every(allows)
+    : branches.some(allows);
 }
 
-function typeAllowsNull(s: Record<string, unknown>): boolean {
-  return (
-    s.nullable === true ||
-    s.type === "null" ||
-    (Array.isArray(s.type) && s.type.includes("null"))
-  );
-}
-
-/** Whether a value of null satisfies the schema (combinators included). */
+/**
+ * Whether null satisfies the schema. Every keyword present must allow it
+ * (JSON Schema keywords are conjunctive): `type`, `const`/`enum`, `allOf`
+ * (each branch), `anyOf`/`oneOf` (some branch). OpenAPI `nullable: true`
+ * admits null on its own. A schema with none of these constraints, or one
+ * only inferable as an object/array, does not count as nullable.
+ */
 export function schemaAllowsNull(
   schema: unknown,
-  seen = new Set<object>()
+  seen = new Set<object>(),
+  unconstrainedAllows = false
 ): boolean {
   const unwrapped = unwrapJsonSchema(schema);
   if (unwrapped === true) {
@@ -58,18 +70,22 @@ export function schemaAllowsNull(
     return false;
   }
   seen.add(s);
-  if (typeAllowsNull(s) || enumOrConstAllowsNull(s)) {
+  if (s.nullable === true) {
     return true;
   }
-  const allOf = Array.isArray(s.allOf) ? s.allOf : undefined;
-  if (allOf?.length && allOf.every((b) => schemaAllowsNull(b, new Set(seen)))) {
-    return true;
+  const checks: (boolean | undefined)[] = [
+    "type" in s ? typeAllowsNull(s.type) : undefined,
+    "const" in s ? s.const === null : undefined,
+    Array.isArray(s.enum) ? s.enum.includes(null) : undefined,
+    branchesAllowNull(s.allOf, seen, true),
+    branchesAllowNull(s.anyOf, seen, false),
+    branchesAllowNull(s.oneOf, seen, false),
+  ];
+  const present = checks.filter((check) => check !== undefined);
+  if (present.length === 0) {
+    return unconstrainedAllows && getSchemaType(s) === undefined;
   }
-  return [s.anyOf, s.oneOf].some(
-    (branches) =>
-      Array.isArray(branches) &&
-      branches.some((b) => schemaAllowsNull(b, new Set(seen)))
-  );
+  return present.every(Boolean);
 }
 
 /** The only non-null branch of `anyOf`/`oneOf` (zod `.nullable()`), if any. */
