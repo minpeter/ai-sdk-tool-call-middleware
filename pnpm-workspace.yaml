@@ -1,4 +1,7 @@
 # pnpm 11+ reads settings from here, not from package.json's "pnpm" field.
+# Security floors (see #437). Some guard packages that are not in the current
+# tree (brace-expansion@2, js-yaml, launch-editor, shell-quote) so a future
+# transitive update cannot pull a vulnerable range back in.
 overrides:
   "brace-expansion@1": "^1.1.16"
   "brace-expansion@2": ">=2.1.4"
@@ -9,9 +12,17 @@ overrides:
   "launch-editor": ">=2.14.2"
   "shell-quote": "^1.11.0"
   "source-map-js": ">=1.2.2"
-  "vite": "^8.2.4"
+  "vite": "^8.4.1"
+
+# strictDepBuilds is on by default since pnpm 11. esbuild (via tsx) only
+# verifies its platform binary in postinstall; the optional dependency already
+# ships it, so the script stays off as it was under pnpm 10.
+allowBuilds:
+  esbuild: false
 
 # Keep pnpm-lock.yaml a single YAML document. With the default (download),
 # pnpm 12 prepends a document pinning pnpm itself, which GitHub's dependency
 # graph cannot read, silently disabling Dependabot security alerts/updates.
+# Side effect: the packageManager pin is no longer enforced locally, so use
+# pnpm 12.26.0 (CI installs exactly that version via pnpm/action-setup).
 pmOnFail: ignore
