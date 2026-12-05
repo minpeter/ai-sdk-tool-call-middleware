@@ -275,4 +275,105 @@ describe("morph-xml formatToolCall round trip", () => {
       "<probe>\n  <list>\n    <item>a</item>\n    <item>b</item>\n  </list>\n</probe>"
     );
   });
+
+  it("round-trips tag-like text boundaries, multi-CDATA array whitespace, nullable containers, and item-named object properties", async () => {
+    await expectRoundTrip(
+      "write",
+      { path: "a.ts", content: "if (x <write=1>)" },
+      [writeTool]
+    );
+    await expectRoundTrip(
+      "write",
+      { path: "a.ts", content: 'const s = "</write";' },
+      [writeTool]
+    );
+    await expectRoundTrip("write", { path: "a.ts", content: "a</write!>" }, [
+      writeTool,
+    ]);
+
+    const sayTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "say",
+      inputSchema: {
+        type: "object",
+        properties: { message: { type: "string" } },
+      },
+    };
+    const sayText = '<say>"</"</say>';
+    expect(runGenerate(sayText, [sayTool]).calls).toEqual([
+      { toolName: "say", input: { message: '"</"' } },
+    ]);
+
+    const nullableContainerTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "nullable_box",
+      inputSchema: {
+        type: "object",
+        properties: {
+          arr: {
+            anyOf: [
+              { type: "array", items: { type: "string" } },
+              { type: "null" },
+            ],
+          },
+          obj: { type: ["object", "null"] },
+          nested: {
+            anyOf: [
+              {
+                type: "object",
+                properties: {
+                  sub: {
+                    anyOf: [
+                      { type: "array", items: { type: "string" } },
+                      { type: "null" },
+                    ],
+                  },
+                },
+              },
+              { type: "null" },
+            ],
+          },
+        },
+      },
+    };
+    await expectRoundTrip(
+      "nullable_box",
+      { arr: [], obj: {}, nested: { sub: [] } },
+      [nullableContainerTool]
+    );
+    await expectRoundTrip(
+      "nullable_box",
+      { arr: null, obj: null, nested: null },
+      [nullableContainerTool]
+    );
+
+    const cdataArrTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "cdata_arr",
+      inputSchema: {
+        type: "object",
+        properties: {
+          arr: { type: "array", items: { type: "string" } },
+          items: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                item: { type: "string" },
+                code: { type: "string" },
+              },
+            },
+          },
+        },
+      },
+    };
+    await expectRoundTrip(
+      "cdata_arr",
+      {
+        arr: ["  a]]>b  "],
+        items: [{ item: "a < b &amp; c", code: "x < y &amp; z" }],
+      },
+      [cdataArrTool]
+    );
+  });
 });

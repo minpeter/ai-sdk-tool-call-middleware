@@ -15,6 +15,13 @@ export interface ToolCallEndScanState {
    */
   scanDepth: number;
   /**
+   * When scanning inside the attribute tail of a nested opening tag
+   * (`<toolName ...`), tracks the last non-whitespace character seen so far
+   * (or `""` if none yet) without retaining the whole attribute text in
+   * `scanCarry`. `null` when not inside an open-tag tail.
+   */
+  scanOpenTagTailLastNonWs: string | null;
+  /**
    * The terminator of the construct the scan stopped inside, whose text is
    * skipped: `]]>` for a CDATA section, `>` for a comment, declaration or
    * processing instruction (`<!…>`, `<?…>`), as in the generate path.
@@ -98,10 +105,18 @@ function couldBeEndTagPrefix(suffix: string, toolName: string): boolean {
 }
 
 /**
- * True when `suffix` (which starts with `<`) could still grow into an opening
- * tag of the tool's name, which would nest one level deeper.
+ * Classifies `suffix` (which starts with `<`) as a partial opening tag of
+ * `toolName`:
+ * - `"prefix"`: still inside `<\s*toolName` (bounded length; safe to carry).
+ * - `"tail"`: `<\s*toolName` plus a delimiter (`\s` or `/`) already matched,
+ *   waiting for `>` or `<`; carries only the last non-whitespace char so long
+ *   unterminated `<toolName ...` tails stay O(1) memory and O(N) time.
+ * - `null`: cannot grow into an opening tag of `toolName`.
  */
-function couldBeOpenTagPrefix(suffix: string, toolName: string): boolean {
+function classifyOpenTagPrefix(
+  suffix: string,
+  toolName: string
+): { kind: "prefix" } | { kind: "tail"; lastNonWs: string } | null {
   let i = 1; // suffix[0] === "<"
   while (i < suffix.length && END_TAG_WS_RE.test(suffix[i])) {
     i += 1;
@@ -116,17 +131,27 @@ function couldBeOpenTagPrefix(suffix: string, toolName: string): boolean {
     j += 1;
   }
   if (i >= suffix.length) {
-    return true; // partial (or empty) name so far
+    return { kind: "prefix" };
   }
   if (j < toolName.length) {
-    return false;
+    return null;
   }
   const rest = suffix.slice(i);
-  return (
-    (END_TAG_WS_RE.test(rest[0]) || rest[0] === "/") &&
-    !rest.includes("<") &&
-    !rest.includes(">")
-  );
+  if (
+    !(END_TAG_WS_RE.test(rest[0]) || rest[0] === "/") ||
+    rest.includes("<") ||
+    rest.includes(">")
+  ) {
+    return null;
+  }
+  let lastNonWs = "";
+  for (let k = rest.length - 1; k >= 0; k -= 1) {
+    if (!END_TAG_WS_RE.test(rest[k])) {
+      lastNonWs = rest[k];
+      break;
+    }
+  }
+  return { kind: "tail", lastNonWs };
 }
 
 /** Length of the longest suffix of `text` that is a proper prefix of `token`. */
@@ -202,10 +227,49 @@ function scanTagAt(
     return { kind: "next", pos: lt + open[0].length };
   }
   const suffix = region.slice(lt);
-  const couldGrow =
-    couldBeEndTagPrefix(suffix, toolName) ||
-    couldBeOpenTagPrefix(suffix, toolName);
-  return couldGrow ? { kind: "carry" } : { kind: "next", pos: lt + 1 };
+  if (couldBeEndTagPrefix(suffix, toolName)) {
+    return { kind: "carry" };
+  }
+  const openPrefix = classifyOpenTagPrefix(suffix, toolName);
+  if (openPrefix?.kind === "prefix") {
+    return { kind: "carry" };
+  }
+  if (openPrefix?.kind === "tail") {
+    state.scanOpenTagTailLastNonWs = openPrefix.lastNonWs;
+    return { kind: "next", pos: region.length };
+  }
+  return { kind: "next", pos: lt + 1 };
+}
+
+/**
+ * Advances inside an already-matched `<\s*toolName[\s/]` open-tag tail until
+ * `>` (completing the tag), `<` (aborting it as plain text), or end of chunk.
+ */
+function consumeOpenTagTail(
+  region: string,
+  from: number,
+  state: ToolCallEndScanState
+): number {
+  let lastNonWs = state.scanOpenTagTailLastNonWs ?? "";
+  for (let pos = from; pos < region.length; pos += 1) {
+    const ch = region[pos];
+    if (ch === "<") {
+      state.scanOpenTagTailLastNonWs = null;
+      return pos;
+    }
+    if (ch === ">") {
+      if (lastNonWs !== "/") {
+        state.scanDepth += 1;
+      }
+      state.scanOpenTagTailLastNonWs = null;
+      return pos + 1;
+    }
+    if (!END_TAG_WS_RE.test(ch)) {
+      lastNonWs = ch;
+    }
+  }
+  state.scanOpenTagTailLastNonWs = lastNonWs;
+  return region.length;
 }
 
 /**
@@ -223,6 +287,10 @@ export function scanForToolCallEnd(
 ): { index: number; length: number } | null {
   let i = 0;
   while (i < region.length) {
+    if (state.scanOpenTagTailLastNonWs !== null) {
+      i = consumeOpenTagTail(region, i, state);
+      continue;
+    }
     const terminator = state.scanSkipUntil;
     if (terminator !== null) {
       const close = region.indexOf(terminator, i);

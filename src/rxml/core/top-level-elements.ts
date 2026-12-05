@@ -164,23 +164,38 @@ function skipWhitespace(xml: string, from: number): number {
   return i;
 }
 
+/** Index of the closing `"` of a JSON string starting at `quoteIndex`, or `-1`. */
+function jsonStringEnd(xml: string, quoteIndex: number): number {
+  for (let i = quoteIndex + 1; i < xml.length; i += 1) {
+    const ch = xml[i];
+    if (ch === "\\") {
+      i += 1;
+    } else if (ch === '"') {
+      return i;
+    }
+  }
+  return -1;
+}
+
 /** End of the JSON array or object starting at `start` (string-aware). */
 function jsonValueEnd(xml: string, start: number): number {
   let depth = 0;
-  let inString = false;
   for (let i = start; i < xml.length; i += 1) {
     const ch = xml[i];
-    if (inString) {
-      if (ch === "\\") {
-        i += 1;
-      } else if (ch === '"') {
-        inString = false;
+    if (ch === '"') {
+      const end = jsonStringEnd(xml, i);
+      if (end === -1) {
+        return -1;
       }
+      i = end;
       continue;
     }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === "[" || ch === "{") {
+    if (ch === "<") {
+      // `<` is never valid outside a JSON string; abort immediately so
+      // repeated unclosed tags like `<edits>[</edits>` stay linear.
+      return -1;
+    }
+    if (ch === "[" || ch === "{") {
       depth += 1;
     } else if (ch === "]" || ch === "}") {
       depth -= 1;

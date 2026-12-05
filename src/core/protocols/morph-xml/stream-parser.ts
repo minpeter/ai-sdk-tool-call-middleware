@@ -15,11 +15,13 @@ import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stre
 import {
   emitFailedBufferedToolInputLifecycle,
   emitFinalizedBufferedToolInputLifecycle,
+  enqueueToolInputEndAndCall,
   isPrototypeSensitiveToolCallInputError,
   shouldEmitRawToolCallTextOnError,
   stringifyToolInputWithSchema,
 } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
+import { parseMorphXmlGeneratedText } from "./generated-text";
 import {
   findPotentialLinePrefixedToolCallStart,
   findStreamingLinePrefixedToolCall,
@@ -47,7 +49,7 @@ import {
   unclosedToolBodyEnding,
   withoutPartialClosingTag,
 } from "./tool-body-ending";
-import { findPotentialToolTagStart } from "./tool-call-finder";
+import { findPotentialToolTagStart, findToolCalls } from "./tool-call-finder";
 
 export function createMorphXmlStreamParser({
   tools,
@@ -96,6 +98,7 @@ export function createMorphXmlStreamParser({
       pendingToolInputParts: [],
       scanCarry: "",
       scanDepth: 0,
+      scanOpenTagTailLastNonWs: null,
       scanSkipUntil: null,
       streamingValue: "",
       streamingValueArgsBase: null,
@@ -286,6 +289,59 @@ export function createMorphXmlStreamParser({
     });
   };
 
+  const replayUnclosedOuterWithInnerClosedCalls = (
+    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
+    toolCall: StreamingToolCallState,
+    unclosedContent: string
+  ) => {
+    // An unclosed outer call containing a closed tool call matches generate's
+    // `keepUnclosedCallsOnlyAtEnd`: abort the outer call and replay the
+    // buffered text through the generated-text parser for full parity.
+    const rawOuter = `<${toolCall.name}>${unclosedContent}`;
+    emitFailedBufferedToolInputLifecycle({
+      bufferedParts: toolCall.pendingToolInputParts,
+      controller,
+      id: toolCall.toolCallId,
+      emitRawToolCallTextOnError: false,
+      endInputOnError: toolCall.hasEmittedStart,
+      hideBufferedInputOnError: true,
+    });
+    const replayed = parseMorphXmlGeneratedText({
+      text: rawOuter,
+      tools,
+      options,
+      parseOptions,
+    });
+    for (const part of replayed) {
+      if (part.type === "text") {
+        flushText(controller, part.text);
+        continue;
+      }
+      if (part.type !== "tool-call") {
+        continue;
+      }
+      flushText(controller);
+      controller.enqueue({
+        type: "tool-input-start",
+        id: part.toolCallId,
+        toolName: part.toolName,
+      });
+      if (part.input.length > 0) {
+        controller.enqueue({
+          type: "tool-input-delta",
+          id: part.toolCallId,
+          delta: part.input,
+        });
+      }
+      enqueueToolInputEndAndCall({
+        controller,
+        id: part.toolCallId,
+        toolName: part.toolName,
+        input: part.input,
+      });
+    }
+  };
+
   const finalizeUnclosedToolCall = (
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
   ) => {
@@ -298,6 +354,17 @@ export function createMorphXmlStreamParser({
       buffer = "";
     }
     const unclosedContent = getToolCallContent(currentToolCall);
+    if (findToolCalls(unclosedContent, toolNames).some((tc) => !tc.unclosed)) {
+      const outer = currentToolCall;
+      buffer = "";
+      currentToolCall = null;
+      replayUnclosedOuterWithInnerClosedCalls(
+        controller,
+        outer,
+        unclosedContent
+      );
+      return;
+    }
     emitToolInputProgress(controller, currentToolCall, {
       length: unclosedContent.length,
       get: () => unclosedContent,

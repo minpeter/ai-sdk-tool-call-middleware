@@ -1,6 +1,7 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
 import { getArrayItemSchema } from "../../../rxml/schema/container-schema";
+import { readRawStringValuePrefix } from "../../../rxml/utils/raw-text";
 import { getSchemaType, schemaAllowsNull } from "../../../schema-coerce";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import {
@@ -154,7 +155,9 @@ function trailingValueCouldBeNull(
   const lt = rawValue.lastIndexOf("<");
   const settled =
     lt !== -1 && !rawValue.includes(">", lt) ? rawValue.slice(0, lt) : rawValue;
-  return NULL_TEXT.startsWith(settled.trim());
+  // Unwrap CDATA and hold back from any entity prefix so `<![CDATA[null]]>`
+  // and `&#110;ull` stay deferred until the value cannot resolve to `null`.
+  return NULL_TEXT.startsWith(readRawStringValuePrefix(settled).trim());
 }
 
 function resolveTrailingStringTagProgress(options: {

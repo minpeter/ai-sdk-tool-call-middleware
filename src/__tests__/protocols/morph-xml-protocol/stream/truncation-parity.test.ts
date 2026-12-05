@@ -1,5 +1,6 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
+import { scanForToolCallEnd } from "../../../../core/protocols/morph-xml/stream-tool-call-end";
 import {
   editTool,
   runGenerate,
@@ -160,5 +161,71 @@ describe("morph-xml: a call the output ends inside", () => {
         errors: [],
       });
     }
+  });
+
+  it("recovers a closed inner call inside an unclosed outer call in both modes", async () => {
+    const twoTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "foo",
+        inputSchema: {
+          type: "object",
+          properties: { x: { type: "string" } },
+        },
+      },
+      {
+        type: "function",
+        name: "bar",
+        inputSchema: {
+          type: "object",
+          properties: { y: { type: "string" } },
+        },
+      },
+    ];
+    for (const [raw, callTools, expected] of [
+      [
+        "<foo><x>1</x><bar><y>2</y></bar>",
+        twoTools,
+        [{ toolName: "bar", input: { y: "2" } }],
+      ],
+      [
+        "<write_file><path>a</path><content>1<write_file><path>b</path><content>2</content></write_file>",
+        tools,
+        [{ toolName: "write_file", input: { path: "b", content: "2" } }],
+      ],
+    ] as const) {
+      expect(runGenerate(raw, [...callTools]).calls, raw).toEqual(expected);
+      for (const chunkSize of [1, 5, raw.length]) {
+        expect(
+          (await runStream(raw, [...callTools], chunkSize)).calls,
+          `${raw} chunk=${chunkSize}`
+        ).toEqual(expected);
+      }
+    }
+  });
+
+  it("keeps scanForToolCallEnd carry bounded on long unterminated nested open tags", () => {
+    const state = {
+      scanCarry: "",
+      scanDepth: 0,
+      scanOpenTagTailLastNonWs: null as string | null,
+      scanSkipUntil: null as string | null,
+    };
+    const payload = `<write ${"a".repeat(20_000)}`;
+    let maxCarry = 0;
+    for (let i = 0; i < payload.length; i += 10) {
+      scanForToolCallEnd(
+        state.scanCarry + payload.slice(i, i + 10),
+        "write",
+        state
+      );
+      maxCarry = Math.max(maxCarry, state.scanCarry.length);
+    }
+    expect(maxCarry).toBeLessThanOrEqual("<write".length);
+    expect(state.scanDepth).toBe(0);
+    // Closing `>` after the tail increments scanDepth once.
+    scanForToolCallEnd(">", "write", state);
+    expect(state.scanDepth).toBe(1);
+    expect(state.scanOpenTagTailLastNonWs).toBeNull();
   });
 });

@@ -221,7 +221,7 @@ describe("GLM-5 generated-text failure handling", () => {
   it("extracts an unclosed call whose literal <tool_call> sits inside a closed arg_value", () => {
     const text =
       "<tool_call>echo<arg_key>message</arg_key><arg_value><tool_call></arg_value>";
-    const segments = glm5Protocol().extractToolCallSegments({
+    const segments = glm5Protocol().extractToolCallSegments?.({
       text,
       tools: glm5Tools,
     });

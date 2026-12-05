@@ -380,7 +380,9 @@ describe.each(protocols)("%s fully escaped values", (_name, protocol) => {
       },
       {
         toolName: "strict",
-        chunks: [..."<tool_call><function=strict><parameter=userId>true</parameter></function></tool_call>"],
+        chunks: [
+          ..."<tool_call><function=strict><parameter=userId>true</parameter></function></tool_call>",
+        ],
         expected: { user_id: true },
       },
     ];

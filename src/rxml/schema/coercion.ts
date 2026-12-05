@@ -27,6 +27,22 @@ function assertSafeXmlObjectKey(key: string): void {
   }
 }
 
+export function assertSafeXmlObjectKeysDeep(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertSafeXmlObjectKeysDeep(item);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      assertSafeXmlObjectKey(key);
+      assertSafeXmlObjectKeysDeep(record[key]);
+    }
+  }
+}
+
 /**
  * Whether values of `schema` are strings read raw: `type: "string"`, or a
  * nullable string (`["string", "null"]`, zod `.nullable()`).
@@ -99,6 +115,12 @@ function getNodeValue(
     return decoded !== undefined && isStringValueSchema(nodeSchema)
       ? decoded
       : children[0];
+  }
+  if (
+    children.every((child): child is string => typeof child === "string") &&
+    isStringValueSchema(nodeSchema)
+  ) {
+    return children.join("");
   }
   return processComplexContent(children, nodeSchema, textNodeName);
 }
@@ -272,12 +294,14 @@ export function coerceDomBySchema(
 function visitObjectProperties(
   props: Record<string, unknown>,
   collected: Set<string>,
+  nonStringNames: Set<string>,
   visit: (s: unknown) => void
 ): void {
   for (const [key, propSchema] of Object.entries(props)) {
     if (isStringValueSchema(propSchema)) {
       collected.add(key);
     } else {
+      nonStringNames.add(key);
       // Containers (also nullable ones) hold more string properties.
       visit(propSchema);
     }
@@ -289,15 +313,24 @@ function visitObjectProperties(
  */
 function visitArrayItems(
   u: Record<string, unknown>,
+  nonStringNames: Set<string>,
   visit: (s: unknown) => void
 ): void {
   const items = u.items as unknown;
   if (items) {
+    if (!isStringValueSchema(items)) {
+      // `<item>` wraps non-string elements in array serialization; shielding
+      // `<item>` as a raw string leaf would swallow the whole element.
+      nonStringNames.add("item");
+    }
     visit(items);
   }
   const prefix = u.prefixItems as unknown[] | undefined;
   if (Array.isArray(prefix)) {
     for (const item of prefix) {
+      if (!isStringValueSchema(item)) {
+        nonStringNames.add("item");
+      }
       visit(item);
     }
   }
@@ -308,6 +341,7 @@ function visitArrayItems(
  */
 export function getStringTypedProperties(schema: unknown): Set<string> {
   const collected = new Set<string>();
+  const nonStringNames = new Set<string>();
 
   const visit = (s: unknown): void => {
     const unwrapped = unwrapJsonSchema(s);
@@ -326,14 +360,17 @@ export function getStringTypedProperties(schema: unknown): Set<string> {
     } else if (type === "object") {
       const props = u.properties as Record<string, unknown> | undefined;
       if (props && typeof props === "object") {
-        visitObjectProperties(props, collected, visit);
+        visitObjectProperties(props, collected, nonStringNames, visit);
       }
     } else if (type === "array") {
-      visitArrayItems(u, visit);
+      visitArrayItems(u, nonStringNames, visit);
     }
   };
 
   visit(schema);
+  for (const name of nonStringNames) {
+    collected.delete(name);
+  }
   return collected;
 }
 

@@ -15,6 +15,7 @@ import {
   readWrappedArrayItems,
 } from "../schema/array-items";
 import {
+  assertSafeXmlObjectKeysDeep,
   coerceDomBySchema,
   domToObject,
   getPropertySchema,
@@ -305,6 +306,7 @@ export function parse(
   }
 
   for (const [key, value] of jsonContainerArgs) {
+    assertSafeXmlObjectKeysDeep(value);
     args[key] = value;
   }
 
@@ -324,9 +326,16 @@ export function parse(
   }
 
   try {
-    // String values were read above: raw, or decoded when fully escaped.
+    // Fill empty container elements (`<arr></arr>`, `<obj></obj>`) before
+    // coercion so nullable container schemas read them as `[]`/`{}` rather
+    // than `null`, then fill again for any nested containers produced during
+    // coercion.
+    const prefilled = fillEmptyContainers(dataToCoerce, schema) as Record<
+      string,
+      unknown
+    >;
     return fillEmptyContainers(
-      coerceDomBySchema(dataToCoerce, schema),
+      coerceDomBySchema(prefilled, schema),
       schema
     ) as Record<string, unknown>;
   } catch (error) {

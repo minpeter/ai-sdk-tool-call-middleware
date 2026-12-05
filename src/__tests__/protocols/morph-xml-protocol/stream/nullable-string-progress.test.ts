@@ -52,6 +52,31 @@ describe("morph-xml stream: progress for nullable strings", () => {
       "<note><title>t</title><body>nullable text</body></note>",
       { title: "t", body: "nullable text" },
     ],
+    [
+      "CDATA-wrapped null",
+      "<note><title>t</title><body><![CDATA[null]]></body></note>",
+      { title: "t", body: null },
+    ],
+    [
+      "split CDATA null (head in CDATA)",
+      "<note><title>t</title><body><![CDATA[nu]]>ll</body></note>",
+      { title: "t", body: null },
+    ],
+    [
+      "split CDATA null (tail in CDATA)",
+      "<note><title>t</title><body>nu<![CDATA[ll]]></body></note>",
+      { title: "t", body: null },
+    ],
+    [
+      "decimal entity-encoded null",
+      "<note><title>t</title><body>&#110;ull</body></note>",
+      { title: "t", body: null },
+    ],
+    [
+      "hex entity-encoded null",
+      "<note><title>t</title><body>&#x6e;ull</body></note>",
+      { title: "t", body: null },
+    ],
   ])(
     "%s: deltas are a prefix of the final input",
     async (_label, raw, expected) => {

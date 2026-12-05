@@ -197,9 +197,7 @@ function paramPartialProgressMode(
     if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
       declared.push(properties[paramName]);
     }
-    declared.push(
-      ...getPatternSchemasForKey(obj.patternProperties, paramName)
-    );
+    declared.push(...getPatternSchemasForKey(obj.patternProperties, paramName));
     if (
       obj.additionalProperties === false &&
       Array.isArray(obj.required) &&

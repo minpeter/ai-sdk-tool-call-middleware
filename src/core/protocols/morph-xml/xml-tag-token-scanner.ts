@@ -35,15 +35,6 @@ function skipSpecialSegment(text: string, lt: number): number | null {
   return null;
 }
 
-function consumeClosingTag(
-  text: string,
-  lt: number
-): { matched: boolean; endPos: number } {
-  const gt = text.indexOf(">", lt + 1);
-  const endPos = gt === -1 ? text.length : gt + 1;
-  return { matched: false, endPos };
-}
-
 function consumeOpenTag(
   text: string,
   lt: number
@@ -55,6 +46,20 @@ function consumeOpenTag(
   const nameStart = p;
   p = xmlNameCharsEndAt(text, p);
   const name = text.slice(nameStart, p);
+  if (name.length === 0) {
+    return "text";
+  }
+  if (p >= text.length) {
+    return null;
+  }
+  const afterName = text[p];
+  if (
+    afterName !== ">" &&
+    afterName !== "/" &&
+    !WHITESPACE_REGEX.test(afterName)
+  ) {
+    return "text";
+  }
   // `i <3 ? a : b` is text: a tag cannot hold another `<` before its `>`.
   // Scanning only up to the next `<` keeps long code values linear.
   let q = p;
@@ -86,7 +91,6 @@ export function nextTagToken(text: string, fromPos: number): XmlScannerToken {
     return { kind: "special", nextPos: specialEnd };
   }
   if (next === "/") {
-    const closing = consumeClosingTag(text, lt);
     let p = lt + 2;
     while (p < text.length && WHITESPACE_REGEX.test(text[p])) {
       p += 1;
@@ -94,7 +98,19 @@ export function nextTagToken(text: string, fromPos: number): XmlScannerToken {
     const nameStart = p;
     p = xmlNameCharsEndAt(text, p);
     const name = text.slice(nameStart, p);
-    return { kind: "close", name, nextPos: closing.endPos };
+    if (name.length === 0) {
+      return { kind: "special", nextPos: lt + 1 };
+    }
+    while (p < text.length && WHITESPACE_REGEX.test(text[p])) {
+      p += 1;
+    }
+    if (p >= text.length) {
+      return { kind: "eof", nextPos: text.length };
+    }
+    if (text[p] !== ">") {
+      return { kind: "special", nextPos: lt + 1 };
+    }
+    return { kind: "close", name, nextPos: p + 1 };
   }
   const open = consumeOpenTag(text, lt);
   if (open === null) {

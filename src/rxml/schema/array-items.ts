@@ -3,6 +3,7 @@
  */
 
 import { getSchemaType, unwrapJsonSchema } from "../../schema-coerce";
+import { nullableBranch } from "../../schema-coerce/nullable";
 import { escapeRegExp } from "../../shared/regex";
 import { processItemValue } from "../core/parse-preprocessing";
 import { scanTopLevelElements } from "../core/top-level-elements";
@@ -12,6 +13,7 @@ import {
   containerType,
   getArrayItemSchema,
   itemSchemaAt,
+  objectPropertySchema,
 } from "./container-schema";
 
 function readItem(
@@ -31,11 +33,16 @@ function readItem(
   return item;
 }
 
-/** Property names an object item schema declares. */
+/** Property names an object item schema (or its nullable object branch) declares. */
 function declaredItemProperties(itemSchema: unknown): Set<string> {
-  const properties = asRecord(
-    asRecord(unwrapJsonSchema(itemSchema))?.properties
-  );
+  let record = asRecord(unwrapJsonSchema(itemSchema));
+  if (record && record.properties === undefined) {
+    const branch = nullableBranch(record);
+    if (branch !== undefined) {
+      record = asRecord(unwrapJsonSchema(branch));
+    }
+  }
+  const properties = asRecord(record?.properties);
   return new Set(properties ? Object.keys(properties) : []);
 }
 
@@ -58,7 +65,7 @@ function itemWrapperKey(
     return;
   }
   const [key] = keys;
-  const itemType = getSchemaType(itemSchema);
+  const itemType = containerType(itemSchema) ?? getSchemaType(itemSchema);
   if (itemType === "object") {
     const declared = declaredItemProperties(itemSchema);
     if (key === "item") {
@@ -108,11 +115,12 @@ function isBlankString(value: unknown): boolean {
 }
 
 /**
- * Reads an empty element as an empty container where the schema expects one:
- * `{}` for an object, `[]` for an array, at any depth.
+ * Reads an empty element as an empty container where the schema (including
+ * nullable container schemas) expects one: `{}` for an object, `[]` for an
+ * array, at any depth.
  */
 export function fillEmptyContainers(value: unknown, schema: unknown): unknown {
-  const schemaType = getSchemaType(schema);
+  const schemaType = containerType(schema) ?? getSchemaType(schema);
   if (schemaType === "object") {
     if (isBlankString(value)) {
       return {};
@@ -120,7 +128,8 @@ export function fillEmptyContainers(value: unknown, schema: unknown): unknown {
     const record = asRecord(value);
     if (record) {
       for (const key of Object.keys(record)) {
-        const propertySchema = getPropertySchema(schema, key);
+        const propertySchema =
+          objectPropertySchema(schema, key) ?? getPropertySchema(schema, key);
         if (propertySchema !== undefined) {
           record[key] = fillEmptyContainers(record[key], propertySchema);
         }

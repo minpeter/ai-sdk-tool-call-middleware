@@ -64,7 +64,10 @@ describe("nullable schema shapes", () => {
     // must coerce empty strings to `null` rather than leaving `""`.
     expect(
       coerceBySchema("", {
-        anyOf: [{ type: "null" }, { allOf: [{ type: "number" }, { minimum: 0 }] }],
+        anyOf: [
+          { type: "null" },
+          { allOf: [{ type: "number" }, { minimum: 0 }] },
+        ],
       })
     ).toBeNull();
     expect(

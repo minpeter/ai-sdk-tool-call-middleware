@@ -380,7 +380,7 @@ describe("YamlBodyScanner", () => {
     expect(reads).toBeLessThan(body.length * 12);
   });
 
-  it("ignores closing tags and brackets inside YAML comments within flow collections", async () => {
+  it("ignores closing tags and brackets inside YAML comments within flow collections", () => {
     const text = [
       "<probe>",
       "items: [",

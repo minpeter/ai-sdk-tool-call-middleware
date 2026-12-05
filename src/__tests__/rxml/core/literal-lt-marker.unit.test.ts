@@ -1,6 +1,6 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chooseLiteralLtMarker } from "../../../rxml/parse";
+import { chooseLiteralLtMarker, parse } from "../../../rxml/parse";
 import {
   runGenerate,
   runStream,
@@ -24,6 +24,8 @@ function privateUseRange(from: number, to: number): string {
 }
 
 const allPrivateUse = privateUseRange(FIRST, LAST);
+
+const PROTOTYPE_SENSITIVE_ERROR_RE = /Prototype-sensitive/i;
 
 describe("chooseLiteralLtMarker", () => {
   afterEach(() => {
@@ -82,5 +84,69 @@ describe("morph-xml: a literal `<` with every private-use character present", ()
     for (const chunkSize of STREAM_CHUNK_SIZES.filter((size) => size > 7)) {
       expect((await runStream(raw, [tool], chunkSize)).calls).toEqual(expected);
     }
+  });
+
+  it("restores literal `<` inside JSON container object keys, rejects prototype keys, and scans unclosed JSON containers linearly", () => {
+    const mapSchema = {
+      type: "object",
+      properties: {
+        map: { type: "object" },
+        edits: {
+          anyOf: [
+            {
+              type: "array",
+              items: {
+                anyOf: [
+                  {
+                    type: "object",
+                    properties: { oldText: { type: "string" } },
+                  },
+                  { type: "null" },
+                ],
+              },
+            },
+            { type: "null" },
+          ],
+        },
+      },
+    };
+    const parsedMap = parse(
+      '<map>{"a < b": 1, "c <d": "e < f"}</map>',
+      mapSchema,
+      { repair: true }
+    );
+    expect(parsedMap).toEqual({
+      map: { "a < b": 1, "c <d": "e < f" },
+    });
+
+    const parsedEdits = parse(
+      "<edits><edit><oldText>hi</oldText></edit></edits>",
+      mapSchema,
+      { repair: true }
+    );
+    expect(parsedEdits).toEqual({ edits: [{ oldText: "hi" }] });
+
+    expect(() =>
+      parse('<map>{"__proto__":{"a":1}}</map>', mapSchema, { repair: false })
+    ).toThrow(PROTOTYPE_SENSITIVE_ERROR_RE);
+    expect(() =>
+      parse('<map>{"__proto__":{"a":1}}</map>', mapSchema, { repair: true })
+    ).toThrow();
+
+    const repeated = "<edits>[</edits>".repeat(2000);
+    const { charCodeAt } = String.prototype;
+    let charReads = 0;
+    const spy = vi
+      .spyOn(String.prototype, "charCodeAt")
+      .mockImplementation(function (this: string, idx) {
+        charReads += 1;
+        return charCodeAt.call(this, idx);
+      });
+    try {
+      parse(repeated, mapSchema, { repair: false });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(charReads).toBeLessThan(repeated.length * 10);
   });
 });

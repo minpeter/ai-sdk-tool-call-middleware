@@ -78,7 +78,26 @@ function restoreLiteralLt(value: unknown, marker: string): unknown {
   }
   if (value && typeof value === "object") {
     const record = value as Record<string, unknown>;
-    for (const key of Object.keys(record)) {
+    const keys = Object.keys(record);
+    if (keys.some((key) => key.includes(marker))) {
+      const rebuilt = Object.create(Object.getPrototypeOf(record)) as Record<
+        string,
+        unknown
+      >;
+      for (const key of keys) {
+        const restoredKey = key.includes(marker)
+          ? key.split(marker).join("<")
+          : key;
+        Object.defineProperty(rebuilt, restoredKey, {
+          configurable: true,
+          enumerable: true,
+          value: restoreLiteralLt(record[key], marker),
+          writable: true,
+        });
+      }
+      return rebuilt;
+    }
+    for (const key of keys) {
       record[key] = restoreLiteralLt(record[key], marker);
     }
   }

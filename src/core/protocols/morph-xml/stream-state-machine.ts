@@ -48,6 +48,8 @@ export interface StreamingToolCallState {
   scanCarry: string;
   /** Open elements named like the tool (see ToolCallEndScanState). */
   scanDepth: number;
+  /** In-progress nested `<toolName ...` attribute tail state. */
+  scanOpenTagTailLastNonWs: string | null;
   /** Terminator of the skipped construct the scan stopped inside, if any. */
   scanSkipUntil: string | null;
   /**
