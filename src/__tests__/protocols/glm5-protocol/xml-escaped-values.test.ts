@@ -412,4 +412,73 @@ describe("glm5Protocol XML-escaped values in non-streamable string schemas", () 
       );
     }
   }, 20_000);
+
+  it("defers tentatively closed non-string and nullable values until confirmed", async () => {
+    const tools = [
+      {
+        type: "function" as const,
+        name: "write_note",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            body: { type: ["string", "null"] },
+          },
+          required: ["title", "body"],
+        },
+      },
+      {
+        type: "function" as const,
+        name: "open_action",
+        inputSchema: { type: "object" },
+      },
+    ];
+    const pad = " ".repeat(40);
+    const cases = [
+      {
+        name: "nullable string continuing past literal </arg_value>",
+        text: "<tool_call>write_note<arg_key>title</arg_key><arg_value>debugging notes for parser</arg_value><arg_key>body</arg_key><arg_value>null</arg_value> is valid here</arg_value></tool_call>",
+        expected: {
+          title: "debugging notes for parser",
+          body: "null</arg_value> is valid here",
+        },
+      },
+      {
+        name: "nullable string resolving to null",
+        text: "<tool_call>write_note<arg_key>title</arg_key><arg_value>debugging notes for parser</arg_value><arg_key>body</arg_key><arg_value>null</arg_value></tool_call>",
+        expected: {
+          title: "debugging notes for parser",
+          body: null,
+        },
+      },
+      {
+        name: "untyped numeric prefix continuing past literal </arg_value>",
+        text: `<tool_call>open_action<arg_key>val</arg_key><arg_value>${pad}123</arg_value> units</arg_value></tool_call>`,
+        expected: {
+          val: `${pad}123</arg_value> units`,
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      for (const size of [1, 7, 18, 55, testCase.text.length]) {
+        const errors: string[] = [];
+        const output = await runProtocolTextDeltaStream({
+          protocol: glm5Protocol(),
+          tools,
+          chunks: chunkText(testCase.text, size),
+          options: { onError: (message) => errors.push(message) },
+        });
+        expect(errors, `${testCase.name} size=${size}`).toEqual([]);
+        const call = findToolCall(output);
+        expect(JSON.parse(call.input), `${testCase.name} size=${size}`).toEqual(
+          testCase.expected
+        );
+        expect(
+          extractToolInputDeltas(output).join(""),
+          `${testCase.name} size=${size}`
+        ).toBe(call.input);
+      }
+    }
+  }, 20_000);
 });

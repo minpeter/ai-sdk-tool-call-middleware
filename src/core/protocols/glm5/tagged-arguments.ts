@@ -1,3 +1,4 @@
+import { schemaAllowsNull } from "../../../schema-coerce";
 import { stableFullyXmlEscapedPrefix } from "../../../shared/xml-escape";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import { getToolInputPropertySchema } from "../../utils/coercion/tool-call-object-schema";
@@ -160,6 +161,12 @@ function parsePartialTaggedArgumentValue(options: {
       value: options.argument.rawValue,
     })
   );
+  if (
+    schemaAllowsNull(options.propertySchema) &&
+    "null".startsWith(value.trim())
+  ) {
+    return { kind: "skipped" };
+  }
   return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
     value,
     options.propertySchema
@@ -187,9 +194,16 @@ function parseTaggedArgumentValue(options: {
   if (!parsed.ok) {
     return { kind: "rejected" };
   }
-  // A decoded value whose close may still turn out to be value text: if the
-  // value goes on, it holds that `</arg_value>`, so it stays raw.
-  if (parsed.decoded && options.argument.closeIsTentative) {
+  // A tentatively closed value may still continue with literal `</arg_value>`
+  // text: if it was XML-decoded, coerced to a non-string (`null`, number,
+  // boolean, JSON), or uses a non-streamable string schema (`enum`/`const`),
+  // defer emitting it until the close is confirmed.
+  if (
+    options.argument.closeIsTentative &&
+    (parsed.decoded ||
+      typeof parsed.value !== "string" ||
+      !isIncrementallyStreamableGlm5StringSchema(options.propertySchema))
+  ) {
     return parsePartialTaggedArgumentValue(options);
   }
   if (parsed.recovery) {

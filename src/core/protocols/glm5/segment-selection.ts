@@ -74,6 +74,7 @@ interface CloseSelectionScanState {
   candidateCount: number;
   first: Glm5CloseCandidate | null;
   last: Glm5CloseCandidate | null;
+  nestedToolCallOutsideArgValue: boolean;
   nestedToolCallSeen: boolean;
   recoverable: Glm5ParsedCloseCandidate | null;
 }
@@ -87,7 +88,7 @@ function consumeArgValueSelectionTag(
     return;
   }
   state.argValueDepth = Math.max(0, state.argValueDepth - 1);
-  if (state.argValueDepth === 0) {
+  if (state.argValueDepth === 0 && !state.nestedToolCallOutsideArgValue) {
     state.argKeyClose = null;
     state.first = null;
     state.last = null;
@@ -147,6 +148,7 @@ export function hasUnclosedGlm5NestedToolCall(
   const tagRe = new RegExp(SELECT_STRUCTURAL_TAG_RE.source, "gi");
   tagRe.lastIndex = from;
   let argValueDepth = 0;
+  let nestedToolCallOutsideArgValue = false;
   let nestedToolCallSeen = false;
   for (let match = tagRe.exec(text); match !== null; match = tagRe.exec(text)) {
     const closing = match[1] === "/";
@@ -154,13 +156,16 @@ export function hasUnclosedGlm5NestedToolCall(
     if (name === "arg_value") {
       if (closing) {
         argValueDepth = Math.max(0, argValueDepth - 1);
-        if (argValueDepth === 0) {
+        if (argValueDepth === 0 && !nestedToolCallOutsideArgValue) {
           nestedToolCallSeen = false;
         }
       } else {
         argValueDepth += 1;
       }
     } else if (!closing) {
+      if (argValueDepth === 0) {
+        nestedToolCallOutsideArgValue = true;
+      }
       nestedToolCallSeen = true;
     }
   }
@@ -179,6 +184,7 @@ export function selectClosedGlm5Call(options: {
     candidateCount: 0,
     first: null,
     last: null,
+    nestedToolCallOutsideArgValue: false,
     nestedToolCallSeen: false,
     recoverable: null,
   };
@@ -202,6 +208,9 @@ export function selectClosedGlm5Call(options: {
       }
       if (state.first && state.argValueDepth === 0) {
         return { ...state.first, rejected: false };
+      }
+      if (state.argValueDepth === 0) {
+        state.nestedToolCallOutsideArgValue = true;
       }
       state.nestedToolCallSeen = true;
       continue;

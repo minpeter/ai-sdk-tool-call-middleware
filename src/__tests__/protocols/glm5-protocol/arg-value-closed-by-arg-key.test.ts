@@ -174,4 +174,17 @@ describe("glm5: a value closed by `</arg_key>` instead of `</arg_value>`", () =>
     expect(generated).toEqual([]);
     expect(streamed).toEqual([[], []]);
   });
+
+  it("does not forget a nested <tool_call> opened outside <arg_value> when an inner </arg_value> closes", async () => {
+    for (const text of [
+      // Unclosed outer + nested call whose inner </arg_value> closes back to depth 0.
+      "<tool_call>echo<arg_key>message</arg_key><arg_value>one</arg_value><tool_call>echo<arg_key>message</arg_key><arg_value>two</arg_value>",
+      // Same with a trailing </tool_call> that only closes after an unclosed arg_value.
+      "<tool_call>echo<arg_key>message</arg_key><arg_value>one</arg_value><tool_call>echo<arg_key>message</arg_key><arg_value>two</arg_value><arg_key>note</arg_key><arg_value>three</tool_call>",
+    ]) {
+      const { generated, streamed } = await both(text);
+      expect(generated, text).toEqual([]);
+      expect(streamed, text).toEqual([[], []]);
+    }
+  });
 });

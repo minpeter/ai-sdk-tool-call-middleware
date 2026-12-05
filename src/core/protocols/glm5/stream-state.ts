@@ -20,6 +20,7 @@ export interface Glm5CloseTagScanner {
   cursor: number;
   firstClose: Glm5TagMatch | null;
   nestedToolCallDepth: number;
+  nestedToolCallOutsideArgValue: boolean;
   nestedToolCallSeen: boolean;
   pendingChunks: string[];
   pendingClose: Glm5TagMatch | null;

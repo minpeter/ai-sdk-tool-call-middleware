@@ -118,6 +118,7 @@ export function createGlm5CloseTagScanner(
     cursor: 0,
     firstClose: null,
     nestedToolCallDepth: 0,
+    nestedToolCallOutsideArgValue: false,
     nestedToolCallSeen: false,
     pendingClose: null,
     pendingChunks: [],
@@ -190,7 +191,10 @@ export function scanGlm5ToolCallClose(
       if (name === "arg_value") {
         if (closing) {
           scanner.argValueDepth = Math.max(0, scanner.argValueDepth - 1);
-          if (scanner.argValueDepth === 0) {
+          if (
+            scanner.argValueDepth === 0 &&
+            !scanner.nestedToolCallOutsideArgValue
+          ) {
             scanner.argKeyClose = null;
             scanner.firstClose = null;
             scanner.nestedToolCallDepth = 0;
@@ -211,6 +215,9 @@ export function scanGlm5ToolCallClose(
         }
         if (scanner.firstClose && scanner.argValueDepth === 0) {
           return scanner.firstClose;
+        }
+        if (scanner.argValueDepth === 0) {
+          scanner.nestedToolCallOutsideArgValue = true;
         }
         scanner.nestedToolCallDepth += 1;
         scanner.nestedToolCallSeen = true;
