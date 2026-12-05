@@ -1,5 +1,6 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
+import { schemaAllowsNull } from "../../../schema-coerce";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import {
   analyzeXmlFragmentForProgress,
@@ -97,6 +98,35 @@ export function parseXmlContentForStreamProgress(params: {
   return parseXmlContentForStreamProgressWithMeta(params).fullInput;
 }
 
+const NULL_TEXT = "null";
+
+/**
+ * Whether the open trailing value of a property that admits null (a nullable
+ * string) can still read as `null` once it closes: its text so far, without a
+ * trailing tag fragment and trimmed, is a prefix of `null`. Progress must not
+ * commit such a value to a string yet, or the final `null` would not extend
+ * the emitted input.
+ */
+function trailingValueCouldBeNull(
+  toolSchema: unknown,
+  tagName: string,
+  rawValue: string | undefined
+): boolean {
+  if (
+    isStrictStringSchemaProperty(toolSchema, tagName) ||
+    !schemaAllowsNull(getSchemaObjectProperty(toolSchema, tagName))
+  ) {
+    return false;
+  }
+  if (rawValue === undefined) {
+    return true;
+  }
+  const lt = rawValue.lastIndexOf("<");
+  const settled =
+    lt !== -1 && !rawValue.includes(">", lt) ? rawValue.slice(0, lt) : rawValue;
+  return NULL_TEXT.startsWith(settled.trim());
+}
+
 function resolveTrailingStringTagProgress(options: {
   toolContent: string;
   toolSchema: unknown;
@@ -119,6 +149,15 @@ function resolveTrailingStringTagProgress(options: {
     toolContent,
     tagName: trailingStringTag,
   });
+  if (
+    trailingValueCouldBeNull(
+      toolSchema,
+      trailingStringTag,
+      emptyRepair ? toolContent.slice(emptyRepair.bodyStart) : undefined
+    )
+  ) {
+    return null;
+  }
   const repaired =
     emptyRepair?.content ?? `${toolContent}</${trailingStringTag}>`;
   const parsedRepaired = tryParse(repaired);

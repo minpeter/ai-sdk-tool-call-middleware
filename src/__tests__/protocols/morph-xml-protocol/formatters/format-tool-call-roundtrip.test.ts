@@ -77,12 +77,15 @@ async function expectRoundTrip(
   const generated = runGenerate(text, tools);
   expect(generated.calls).toEqual([{ toolName, input }]);
   expect(generated.text).toBe("");
+  // Valid parser input: no repair or mismatch report on the way.
+  expect(generated.errors).toEqual([]);
   // Coarse chunks: these calls are long, and 1-character chunks recompute the
   // progress input for every character (see raw-values.test.ts for those).
   for (const chunkSize of [5, 64, 100_000]) {
     const streamed = await runStream(text, tools, chunkSize);
     expect(streamed.calls).toEqual([{ toolName, input }]);
     expect(streamed.text).toBe("");
+    expect(streamed.errors).toEqual([]);
   }
 }
 

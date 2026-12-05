@@ -110,6 +110,10 @@ export async function runStream(
   chunkSize: number,
   options: Omit<ParserOptions, "onError"> = {}
 ): Promise<ModeResult> {
+  if (!Number.isSafeInteger(chunkSize) || chunkSize <= 0) {
+    // The chunking loop below would never advance.
+    throw new RangeError(`chunkSize must be a positive integer: ${chunkSize}`);
+  }
   const { errors, onError } = collectErrors();
   const transformer = morphXmlProtocol().createStreamParser({
     tools,
