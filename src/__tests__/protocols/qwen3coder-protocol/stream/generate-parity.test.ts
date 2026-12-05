@@ -51,6 +51,15 @@ const tools: LanguageModelV4FunctionTool[] = [
       required: ["path"],
     },
   },
+  {
+    type: "function",
+    name: "greet",
+    inputSchema: {
+      type: "object",
+      properties: { İsim: { type: "string" } },
+      required: ["İsim"],
+    },
+  },
 ];
 
 const protocols = [
@@ -127,6 +136,28 @@ const cases: [string, string, Array<{ toolName: string; input: unknown }>][] = [
     "bare calls followed by two stray </tool_call> tags",
     "<function=read>\n<parameter=path>a</parameter>\n</function>\n</tool_call>\n</tool_call>",
     [{ toolName: "read", input: { path: "a" } }],
+  ],
+  // `"İ".toLowerCase()` is two UTF-16 units; the case-insensitive scans must
+  // not shift the indices they slice the original text with.
+  [
+    "a dotted capital İ right before a bare call",
+    "İ<function=read>\n<parameter=path>\na\n</parameter>\n</function>",
+    [{ toolName: "read", input: { path: "a" } }],
+  ],
+  [
+    "a dotted capital İ in prose before a <tool_call>",
+    `İstanbul\n${todoCall("A")}`,
+    [{ toolName: "complete_todo", input: { id: "A" } }],
+  ],
+  [
+    "dotted capital İs in a value",
+    "<tool_call>\n<function=read>\n<parameter=path>\nİİ x\n</parameter>\n</function>\n</tool_call>",
+    [{ toolName: "read", input: { path: "İİ x" } }],
+  ],
+  [
+    "a schema-named <İsim> tag",
+    "<tool_call>\n<function=greet>\n<İsim>Ayşe</İsim>\n</function>\n</tool_call>",
+    [{ toolName: "greet", input: { İsim: "Ayşe" } }],
   ],
 ];
 

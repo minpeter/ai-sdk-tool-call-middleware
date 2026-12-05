@@ -4,6 +4,7 @@ import {
   isAsciiWhitespace,
   stripLeadingToolCallCloseTags,
   stripTrailingToolCallCloseTags,
+  toLowerCaseSameLength,
 } from "./call-syntax";
 import { createQwenStreamTextRecovery } from "./stream-text-recovery";
 import type { StreamController } from "./stream-types";
@@ -173,7 +174,7 @@ export function createQwenStreamTextBuffer({
    */
   const flushSafeTextPrefix = (controller: StreamController) => {
     const { buffer } = state;
-    const lower = buffer.toLowerCase();
+    const lower = toLowerCaseSameLength(buffer);
     const opener = findCallOpener(lower);
     const paramIndex = findStandaloneParamIndex(lower);
 

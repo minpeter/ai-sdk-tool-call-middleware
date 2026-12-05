@@ -12,6 +12,8 @@
  * find. Generate and stream use the same mask, so both see the same
  * structure.
  */
+import { toLowerCaseSameLength } from "./call-syntax";
+
 const CDATA_OPEN = "<![CDATA[";
 const CDATA_CLOSE = "]]>";
 const CDATA_MASK_CHAR = "\u0001";
@@ -53,7 +55,7 @@ export function maskCdataSections(text: string, final = true): string {
 
 /** Lowercased CDATA mask for case-insensitive structural scans. */
 export function cdataMaskedLower(text: string, final = true): string {
-  return maskCdataSections(text, final).toLowerCase();
+  return toLowerCaseSameLength(maskCdataSections(text, final));
 }
 
 /**

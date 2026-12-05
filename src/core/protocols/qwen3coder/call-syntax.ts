@@ -94,7 +94,8 @@ export function buildSchemaParamNameMap(
   }
   const map = new Map<string, string>();
   for (const key of Object.keys(properties)) {
-    const lower = key.toLowerCase();
+    // Same fold as the scanned text, so the tag name read there finds it.
+    const lower = toLowerCaseSameLength(key);
     if (!QWEN3CODER_RESERVED_TAG_NAMES.has(lower)) {
       map.set(lower, key);
     }
@@ -291,7 +292,7 @@ export function sanitizePartialParamValueForProgress(
   if (cdataOpen !== -1) {
     value = value.slice(0, cdataOpen);
   }
-  const cut = trailingPotentialTagStartIndex(value.toLowerCase(), [
+  const cut = trailingPotentialTagStartIndex(toLowerCaseSameLength(value), [
     ...QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES,
     ...extraHoldbackTags,
   ]);
@@ -306,6 +307,21 @@ export function sanitizePartialParamValueForProgress(
     value = value.slice(0, -1);
   }
   return value === partial.value ? partial : { name: partial.name, value };
+}
+
+/**
+ * `text.toLowerCase()` with exactly `text`'s length, so an index found in
+ * the lowered copy slices the original. The one code point whose lowercase
+ * is longer, U+0130 `İ` (lowercase `i` + U+0307, two UTF-16 units), would
+ * shift every index after it; it takes its simple lowercase `i` instead.
+ */
+export function toLowerCaseSameLength(text: string): string {
+  const lower = text.toLowerCase();
+  if (lower.length === text.length) {
+    return lower;
+  }
+  // `I` is cased like `İ`, so context rules (final sigma) are unchanged.
+  return text.replaceAll("İ", "I").toLowerCase();
 }
 
 export function isAsciiWhitespace(ch: string): boolean {

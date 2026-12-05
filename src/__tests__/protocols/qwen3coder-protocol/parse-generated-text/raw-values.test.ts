@@ -101,6 +101,8 @@ describe.each(protocols)("%s parameter values are raw", (_name, protocol) => {
     ],
     ["<![CDATA[x ]]]]><![CDATA[> y]]>", "x ]]> y"],
     ["<![CDATA[&amp; stays]]>", "&amp; stays"],
+    // `İ` lowercases to two UTF-16 units; values and deltas keep it as is.
+    ["İİ <b>İ</b>", "İİ <b>İ</b>"],
   ])("keeps %j as %j in both modes", async (written, expected) => {
     const text = saveCall(written);
     const want = [{ toolName: "save", input: { html: expected } }];
