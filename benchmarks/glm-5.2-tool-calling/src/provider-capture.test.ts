@@ -8,11 +8,11 @@ import {
   pairedArmBatches,
   pairedArmOrder,
 } from "./paired-scheduling";
-import {
-  ProviderCapture,
-  type ProviderCaptureContext,
-  type ProviderCaptureRecord,
+import type {
+  ProviderCaptureContext,
+  ProviderCaptureRecord,
 } from "./provider-capture";
+import { ProviderCapture } from "./provider-capture";
 import {
   assertResumeFingerprint,
   benchmarkImplementationFingerprint,

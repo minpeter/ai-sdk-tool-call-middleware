@@ -5,11 +5,13 @@ import {
   markdownCodeContextSuppressesToolCall,
 } from "../../utils/streaming/markdown-code-context";
 import { parseGlm5AnchoredBareToolCall } from "./bare-tool-call";
+import type {
+  Glm5CallSnapshot,
+  ResolvedGlm5ProtocolOptions,
+} from "./call-parsing";
 import {
-  type Glm5CallSnapshot,
   hasExplicitlyClosedGlm5TaggedBody,
   parseGlm5CallBody,
-  type ResolvedGlm5ProtocolOptions,
 } from "./call-parsing";
 import { scanGlm5StructuralTags } from "./tag-scanning";
 

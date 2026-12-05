@@ -4,12 +4,11 @@ import {
   containsPrototypeSensitiveKey,
   isRecord,
 } from "./generated-text-json-candidates";
+import type { RecoverySpan, ToolCallCandidate } from "./recovery-types";
 import {
   isLikelyArgumentsShapeForTool,
-  type RecoverySpan,
   readToolArgsField,
   readToolNameField,
-  type ToolCallCandidate,
   toToolCallCandidate,
 } from "./recovery-types";
 

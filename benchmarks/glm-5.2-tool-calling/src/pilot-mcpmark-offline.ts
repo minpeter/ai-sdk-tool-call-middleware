@@ -1,16 +1,13 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import {
-  FILESYSTEM_MCP_PACKAGE,
-  type McpCallResult,
-  McpStdioClient,
-} from "./mcp-stdio-client";
+import type { McpCallResult } from "./mcp-stdio-client";
+import { FILESYSTEM_MCP_PACKAGE, McpStdioClient } from "./mcp-stdio-client";
+import type { OfficialFilesystemTask } from "./mcpmark-filesystem-common";
 import {
   createPristineSnapshot,
   discoverOfficialEasyTasks,
   hashTree,
   MCPMARK_COMMIT,
-  type OfficialFilesystemTask,
   positiveInt,
   prepareFilesystemData,
   runOfficialVerifier,

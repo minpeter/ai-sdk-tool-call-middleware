@@ -26,19 +26,18 @@
   Follows the license of the original code.
 */
 
+import type { Token } from "./lexer";
 import {
   lexer,
   strictLexer,
   stripTrailingComma,
-  type Token,
   transform as transformRelaxedJson,
 } from "./lexer";
+import type { ParseOptions, ParseState } from "./parser-helpers";
 import {
   appendPair,
   checkDuplicates,
   endChecks,
-  type ParseOptions,
-  type ParseState,
   parseMany,
   raiseUnexpected,
   skipColon,

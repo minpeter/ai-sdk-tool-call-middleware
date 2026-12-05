@@ -13,14 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import {
-  generateText,
-  type ModelMessage,
-  streamText,
-  type ToolSet,
-  type TypedToolCall,
-  wrapLanguageModel,
-} from "ai";
+import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
+import { generateText, streamText, wrapLanguageModel } from "ai";
 import { z } from "zod";
 import {
   hermesToolMiddleware,
@@ -28,13 +22,15 @@ import {
   qwen3CoderToolMiddleware,
   yamlXmlToolMiddleware,
 } from "../../../src/preconfigured-middleware";
+import type {
+  ClassifiableResult,
+  ResultCategory,
+} from "./extended-matrix-reporting";
 import {
-  type ClassifiableResult,
   classifyFailure,
   classifySuccess,
   isRetryableProviderError,
   normalizeStoredResult,
-  type ResultCategory,
   summarizeResults,
 } from "./extended-matrix-reporting";
 

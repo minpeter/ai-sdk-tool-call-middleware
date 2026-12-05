@@ -1,0 +1,17 @@
+# pnpm 11+ reads settings from here, not from package.json's "pnpm" field.
+overrides:
+  "brace-expansion@1": "^1.1.16"
+  "brace-expansion@2": ">=2.1.4"
+  "cross-spawn@6": "^6.0.8"
+  "esbuild": "^0.28.1"
+  "js-yaml@3": "^3.15.0"
+  "js-yaml@4": "^4.2.0"
+  "launch-editor": ">=2.14.2"
+  "shell-quote": "^1.11.0"
+  "source-map-js": ">=1.2.2"
+  "vite": "^8.2.4"
+
+# Keep pnpm-lock.yaml a single YAML document. With the default (download),
+# pnpm 12 prepends a document pinning pnpm itself, which GitHub's dependency
+# graph cannot read, silently disabling Dependabot security alerts/updates.
+pmOnFail: ignore

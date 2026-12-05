@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  PROVIDER_CAPTURE_FORMAT_VERSION,
-  type ProviderCaptureRecord,
-} from "./provider-capture";
+import type { ProviderCaptureRecord } from "./provider-capture";
+import { PROVIDER_CAPTURE_FORMAT_VERSION } from "./provider-capture";
 import {
   parseCapturedSseChunks,
   replayParserMode,

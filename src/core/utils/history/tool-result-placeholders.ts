@@ -1,7 +1,5 @@
-import {
-  getMediaKindFromMediaType,
-  type ToolResponseMediaType,
-} from "./tool-result-media-strategy";
+import type { ToolResponseMediaType } from "./tool-result-media-strategy";
+import { getMediaKindFromMediaType } from "./tool-result-media-strategy";
 
 function isMapping(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -26,12 +26,12 @@ import {
   recoverCompleteKnownCallBeforeNestedStart,
   scheduleStreamingToolInputProgress,
 } from "./stream-lifecycle";
-import {
-  extractStreamingToolCallProgress,
-  type StreamController,
-  type StreamState,
-  type TagProcessingContext,
+import type {
+  StreamController,
+  StreamState,
+  TagProcessingContext,
 } from "./streaming-progress";
+import { extractStreamingToolCallProgress } from "./streaming-progress";
 
 function publishText(
   text: string,

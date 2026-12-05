@@ -8,6 +8,15 @@ import { getLineColumn, parseName, parseString } from "../utils/helpers";
 import type { ParseOptions, RXMLNode } from "./types";
 import { CharCodes, DEFAULT_NO_CHILD_NODES } from "./types";
 
+function isWhitespace(code: number): boolean {
+  return (
+    code === CharCodes.SPACE ||
+    code === CharCodes.TAB ||
+    code === CharCodes.NEWLINE ||
+    code === CharCodes.CARRIAGE_RETURN
+  );
+}
+
 export class XMLTokenizer {
   private pos = 0;
   private readonly xmlString: string;
@@ -171,24 +180,12 @@ export class XMLTokenizer {
   }
 
   /**
-   * Check if character is whitespace
-   */
-  private isWhitespace(code: number): boolean {
-    return (
-      code === CharCodes.SPACE ||
-      code === CharCodes.TAB ||
-      code === CharCodes.NEWLINE ||
-      code === CharCodes.CARRIAGE_RETURN
-    );
-  }
-
-  /**
    * Skip whitespace characters
    */
   private skipWhitespace(): void {
     while (
       this.pos < this.xmlString.length &&
-      this.isWhitespace(this.xmlString.charCodeAt(this.pos))
+      isWhitespace(this.xmlString.charCodeAt(this.pos))
     ) {
       this.pos += 1;
     }
@@ -245,7 +242,7 @@ export class XMLTokenizer {
     ) {
       const c = this.xmlString.charCodeAt(this.pos);
 
-      if (this.isWhitespace(c)) {
+      if (isWhitespace(c)) {
         this.pos += 1;
         continue;
       }

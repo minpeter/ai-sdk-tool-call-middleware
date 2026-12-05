@@ -17,11 +17,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import {
-  FILESYSTEM_MCP_PACKAGE,
-  McpStdioClient,
-  type McpToolDefinition,
-} from "./mcp-stdio-client";
+import type { McpToolDefinition } from "./mcp-stdio-client";
+import { FILESYSTEM_MCP_PACKAGE, McpStdioClient } from "./mcp-stdio-client";
 
 export const MCPMARK_COMMIT = "cd45b7f57923b9b3985467f5139927575f83141c";
 

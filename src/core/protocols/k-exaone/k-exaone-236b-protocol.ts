@@ -8,10 +8,8 @@ import {
   stringifyKExaone2CompactJson,
   stringifyKExaone2NativeJson,
 } from "../../utils/codecs/k-exaone-2-native-json";
-import {
-  type HermesToolCallResolutionHelpers,
-  hermesProtocol,
-} from "../hermes/protocol";
+import type { HermesToolCallResolutionHelpers } from "../hermes/protocol";
+import { hermesProtocol } from "../hermes/protocol";
 import type {
   ProtocolToolCallResolver,
   TCMProtocol,

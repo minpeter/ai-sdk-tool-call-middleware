@@ -32,6 +32,10 @@ import {
   createCitationCaptureTransform,
   createCitationRestoreTransform,
 } from "./core/utils/response/text-citations";
+import type {
+  ToolCallMiddlewareDebugSummary,
+  ToolCallMiddlewareProviderOptions,
+} from "./core/utils/transport/provider-options";
 import {
   createDroppedProviderToolWarnings,
   decodeOriginalToolsForMiddleware,
@@ -39,8 +43,6 @@ import {
   getToolChoiceExpectedToolName,
   isToolChoiceActive,
   isToolChoiceNone,
-  type ToolCallMiddlewareDebugSummary,
-  type ToolCallMiddlewareProviderOptions,
 } from "./core/utils/transport/provider-options";
 import {
   findToolChoiceResultText,

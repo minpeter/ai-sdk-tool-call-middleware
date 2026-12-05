@@ -3,10 +3,8 @@ import type {
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
 import type { ParserOptions } from "../protocol-interface";
-import {
-  MAX_GLM5_CALL_BODY_LENGTH,
-  type ResolvedGlm5ProtocolOptions,
-} from "./call-parsing";
+import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
+import { MAX_GLM5_CALL_BODY_LENGTH } from "./call-parsing";
 import { createGlm5MarkdownStream } from "./markdown-stream";
 import {
   createGlm5StreamBody,
@@ -22,8 +20,8 @@ import {
   scanGlm5ToolCallClose,
 } from "./stream-close-scanner";
 import { createGlm5StreamLifecycle } from "./stream-lifecycle";
+import type { ActiveGlm5Call } from "./stream-state";
 import {
-  type ActiveGlm5Call,
   createActiveGlm5Call,
   prependGlm5StreamRemainder,
 } from "./stream-state";

@@ -9,10 +9,8 @@ import type {
   ToolResultPart,
 } from "@ai-sdk/provider-utils";
 import { toTextPart } from "./text-part";
-import {
-  normalizeToolResultForUserContent,
-  type ToolResponseMediaStrategy,
-} from "./tool-result-normalizer";
+import type { ToolResponseMediaStrategy } from "./tool-result-normalizer";
+import { normalizeToolResultForUserContent } from "./tool-result-normalizer";
 import type {
   ToolResponsePromptTemplateResult,
   ToolResponseUserContentPart,

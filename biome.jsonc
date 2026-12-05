@@ -9,6 +9,18 @@
       "!!**/.omo"
     ]
   },
+  // Off: Biome 2.6 / ultracite 8 started formatting Markdown and YAML.
+  // CHANGELOG.md is changesets-generated and the reports are hand-laid-out.
+  "markdown": {
+    "formatter": {
+      "enabled": false
+    }
+  },
+  "yaml": {
+    "formatter": {
+      "enabled": false
+    }
+  },
   "assist": {
     "actions": {
       "source": {
@@ -39,8 +51,50 @@
         "noUnnecessaryConditions": "off"
       },
       "style": {
-        "noMagicNumbers": "off"
+        "noMagicNumbers": "off",
+        // Off: adding `u` changes what the LLM-output parsing regexes match
+        // (and rejects some escapes outright); the fix is unsafe by design.
+        "useUnicodeRegex": "off",
+        // Off: the parsers index capture groups positionally; renaming ~100
+        // patterns is churn with no behavioral benefit.
+        "useNamedCaptureGroup": "off",
+        // Off: error-class modules (rxml/errors, MCP client) group related
+        // Error subclasses by design.
+        "noExcessiveClassesPerFile": "off"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      // ultracite 8 dropped its test-file `noExplicitAny` exemption; tests
+      // build deliberately malformed inputs and mock provider internals.
+      "includes": [
+        "**/*.{test,spec,test-d,spec-d}.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
+        "**/__tests__/**/*"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noExplicitAny": "off"
+          },
+          // Off: test doubles implement protocol/Array interfaces, so their
+          // methods intentionally ignore instance state.
+          "style": {
+            "useThisInClassMethods": "off"
+          }
+        }
+      }
+    },
+    {
+      // Generated benchmark chart SVGs use a standard font fallback stack.
+      "includes": ["**/*.svg"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "useBaseline": "off"
+          }
+        }
+      }
+    }
+  ]
 }

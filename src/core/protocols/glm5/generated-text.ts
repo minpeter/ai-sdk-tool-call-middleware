@@ -17,11 +17,8 @@ import {
 import { shouldEmitRawToolCallTextOnError } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
 import { parseGlm5AnchoredBareToolCall } from "./bare-tool-call";
-import {
-  parseGlm5CallBody,
-  type ResolvedGlm5ProtocolOptions,
-  stringifyGlm5CallInput,
-} from "./call-parsing";
+import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
+import { parseGlm5CallBody, stringifyGlm5CallInput } from "./call-parsing";
 import { isDefinitelyPlainGlm5Text } from "./plain-text-fast-path";
 import {
   findGlm5ToolCallOpen,

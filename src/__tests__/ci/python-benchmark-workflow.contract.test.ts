@@ -18,7 +18,7 @@ const workflowSchema = z.object({
 });
 
 describe("Python benchmark workflow contract", () => {
-  it("runs complete locked Python discovery alongside Node 22 benchmarks", () => {
+  it("runs complete locked Python discovery alongside Node 26 benchmarks", () => {
     // Given: the benchmark job consumed by CI
     const workflow = workflowSchema.parse(
       parse(readFileSync(".github/workflows/code-quality.yml", "utf8"))
@@ -26,17 +26,18 @@ describe("Python benchmark workflow contract", () => {
     const { steps } = workflow.jobs["benchmark-tests"];
 
     // When: runtime setup and benchmark test commands are selected
-    const node = steps.find((step) => step.uses === "actions/setup-node@v7");
-    const python = steps.find(
-      (step) => step.uses === "actions/setup-python@v6"
-    );
-    const uv = steps.find((step) => step.uses === "astral-sh/setup-uv@v7");
+    // (matched by action name so action tag bumps don't break the contract)
+    const findAction = (name: string) =>
+      steps.find((step) => step.uses?.startsWith(`${name}@`));
+    const node = findAction("actions/setup-node");
+    const python = findAction("actions/setup-python");
+    const uv = findAction("astral-sh/setup-uv");
     const commands = steps.flatMap((step) => (step.run ? [step.run] : []));
 
     // Then: both benchmark suites run with their locked runtime contracts
-    expect(node?.with?.["node-version"]).toBe(22);
+    expect(node?.with?.["node-version"]).toBe(26);
     expect(python?.with?.["python-version"]).toBe("3.12");
-    expect(uv?.with?.version).toBe("0.11.28");
+    expect(uv?.with?.version).toBe("0.13.13");
     expect(commands).toContain(
       "sudo apt-get update && sudo apt-get install --yes --no-install-recommends librsvg2-bin"
     );

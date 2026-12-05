@@ -3,7 +3,6 @@ export type {
   ToolCallHeuristic,
 } from "./engine";
 
-// biome-ignore lint/performance/noBarrelFile: Module entrypoint
 export {
   applyHeuristicPipeline,
   createIntermediateCall,

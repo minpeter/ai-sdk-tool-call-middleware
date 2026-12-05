@@ -5,10 +5,8 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import { hermesProtocol } from "../../core/protocols/hermes/protocol";
 import type { TCMProtocol } from "../../core/protocols/protocol-interface";
-import {
-  encodeOriginalTools,
-  type ToolCallMiddlewareDebugSummary,
-} from "../../core/utils/transport/provider-options";
+import type { ToolCallMiddlewareDebugSummary } from "../../core/utils/transport/provider-options";
+import { encodeOriginalTools } from "../../core/utils/transport/provider-options";
 import { wrapGenerate } from "../../generate-handler";
 import { toolChoiceStream, wrapStream } from "../../stream-handler";
 

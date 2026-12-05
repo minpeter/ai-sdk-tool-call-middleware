@@ -15,13 +15,13 @@ import type {
   TCMProtocol,
 } from "../../core/protocols/protocol-interface";
 import { extractYamlToolCallSpans } from "../../core/utils/recovery/generated-text-yaml-markup";
+import type { ToolCallMiddlewareDebugSummary } from "../../core/utils/transport/provider-options";
 import {
   encodeOriginalTools,
   getDroppedProviderTools,
   getMiddlewareInternalState,
   isToolChoiceActive,
   isToolChoiceNone,
-  type ToolCallMiddlewareDebugSummary,
 } from "../../core/utils/transport/provider-options";
 import { wrapGenerate } from "../../generate-handler";
 import { wrapStream } from "../../stream-handler";

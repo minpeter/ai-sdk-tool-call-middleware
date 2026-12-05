@@ -1,17 +1,17 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import type { ArgumentKeyPolicy } from "./argument-key-policy";
 import {
-  type ArgumentKeyPolicy,
   applyArgumentKeyPolicy,
   extractArgumentKeyPolicy,
   hasPrototypeSensitiveKeyInJsonLikeObject,
 } from "./argument-key-policy";
 import { argumentValueMatchesSchemaKeyShape } from "./argument-schema";
+import type { JsonDepthScanState } from "./json-nesting-guard";
 import {
   consumeJsonDepthClose,
   consumeJsonDepthOpen,
   consumeJsonStringScanChar,
   exceedsToolCallJsonNestingDepth,
-  type JsonDepthScanState,
 } from "./json-nesting-guard";
 import { skipJsonWhitespace } from "./json-object-key-scanner";
 import {

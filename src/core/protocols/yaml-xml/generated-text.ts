@@ -18,7 +18,8 @@ import {
   parseYamlContent,
   safeYamlFailureCause,
 } from "./parsing";
-import { findToolCalls, type ToolCallMatch } from "./tag-finding";
+import type { ToolCallMatch } from "./tag-finding";
+import { findToolCalls } from "./tag-finding";
 
 function processToolCallMatch(
   text: string,

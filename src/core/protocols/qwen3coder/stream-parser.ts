@@ -21,10 +21,8 @@ import {
 import { getAttributeValue, getShorthandValue } from "./param-tag-primitives";
 import { createQwenStreamCallConsumption } from "./stream-call-consumption";
 import { createQwenStreamCallLifecycle } from "./stream-call-lifecycle";
-import {
-  type QwenStreamMutableState,
-  reconcileQwenStreamFinish,
-} from "./stream-finish-reconciliation";
+import type { QwenStreamMutableState } from "./stream-finish-reconciliation";
+import { reconcileQwenStreamFinish } from "./stream-finish-reconciliation";
 import { createQwenStreamFinishReporting } from "./stream-finish-reporting";
 import { createQwenStreamTextRecovery } from "./stream-text-recovery";
 import type { StreamController, StreamingCallState } from "./stream-types";

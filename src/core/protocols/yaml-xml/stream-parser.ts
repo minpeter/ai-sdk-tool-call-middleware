@@ -25,9 +25,9 @@ import {
   findPotentialPartialToolTagStart,
 } from "../../utils/xml/xml-tool-tag-scanner";
 import type { ParserOptions } from "../protocol-interface";
+import type { ForeignToolCallPart } from "./foreign-recovery";
 import {
   FOREIGN_TOOL_CALL_CLOSE_RE,
-  type ForeignToolCallPart,
   findForeignBlockHoldStart,
   findForeignToolCallOpenStart,
   recoverGatedForeignCalls,

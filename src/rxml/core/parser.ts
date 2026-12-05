@@ -387,10 +387,7 @@ export function simplify(children: (RXMLNode | string)[]): unknown {
     (out[child.tagName] as unknown[]).push(buildNodeValue(child));
   }
 
-  for (const key in out) {
-    if (!Object.hasOwn(out, key)) {
-      continue;
-    }
+  for (const key of Object.keys(out)) {
     const value = out[key];
     if (Array.isArray(value) && value.length === 1) {
       out[key] = value[0];

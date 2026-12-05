@@ -4,24 +4,26 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import type { Glm5ProductionDecodeResult } from "./glm5-parser-evaluation";
 import {
   callsExactlyEqual,
   decodeProductionGlm5Generate,
   decodeProductionGlm5Stream,
   deterministicVariableChunks,
   fixedWidthChunks,
-  type Glm5ProductionDecodeResult,
 } from "./glm5-parser-evaluation";
+import type { Glm5ReferenceCorpusCase } from "./glm5-reference-corpus";
 import {
   GLM5_REFERENCE_CORPUS,
   GLM5_REFERENCE_CORPUS_TOOLS,
-  type Glm5ReferenceCorpusCase,
 } from "./glm5-reference-corpus";
+import type {
+  Glm5DecodedCall,
+  Glm5ReferenceDecodeResult,
+} from "./glm5-reference-decoders";
 import {
   decodeWithGlm5Reference,
   GLM5_REFERENCE_DECODER_SOURCES,
-  type Glm5DecodedCall,
-  type Glm5ReferenceDecodeResult,
 } from "./glm5-reference-decoders";
 import type {
   CapturedFunctionTool,

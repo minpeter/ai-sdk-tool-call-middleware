@@ -27,6 +27,7 @@ import {
   shouldRewriteFinishReasonToToolCalls,
 } from "./core/utils/response/finish-reason";
 import { carryTextPartAnnotations } from "./core/utils/response/text-citations";
+import type { ToolCallMiddlewareProviderOptions } from "./core/utils/transport/provider-options";
 import {
   createDroppedProviderToolWarnings,
   decodeOriginalToolsForMiddleware,
@@ -34,7 +35,6 @@ import {
   getToolChoiceExpectedToolName,
   isToolChoiceActive,
   isToolChoiceNone,
-  type ToolCallMiddlewareProviderOptions,
 } from "./core/utils/transport/provider-options";
 import {
   findToolChoiceResultText,

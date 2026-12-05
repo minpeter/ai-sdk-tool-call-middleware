@@ -305,12 +305,13 @@ export function findPotentialLinePrefixedToolCallStart(
 ): number {
   let lineStart = 0;
   while (lineStart <= text.length) {
+    const candidateStart = lineStart;
     if (
       toolNames.some((toolName) =>
-        isPotentialLinePrefixedToolNameAt(text, lineStart, toolName)
+        isPotentialLinePrefixedToolNameAt(text, candidateStart, toolName)
       )
     ) {
-      return lineStart;
+      return candidateStart;
     }
     const newlineIndex = text.indexOf("\n", lineStart);
     if (newlineIndex === -1) {

@@ -1,8 +1,8 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
 import {
   hasExplicitlyClosedGlm5TaggedBody,
   parseGlm5CallBody,
-  type ResolvedGlm5ProtocolOptions,
 } from "./call-parsing";
 import { appendGlm5StreamBody, materializeGlm5StreamBody } from "./stream-body";
 import type {

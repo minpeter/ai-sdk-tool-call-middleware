@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  PipelineConfig,
+  ToolCallHeuristic,
+} from "../../../rxml/heuristics";
 import {
   applyHeuristicPipeline,
   createIntermediateCall,
   mergePipelineConfigs,
-  type PipelineConfig,
-  type ToolCallHeuristic,
 } from "../../../rxml/heuristics";
 
 describe("heuristic-engine", () => {

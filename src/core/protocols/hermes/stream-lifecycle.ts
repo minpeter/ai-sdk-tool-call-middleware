@@ -31,12 +31,11 @@ import {
   normalizeJsonStringCtrl,
 } from "./json-normalization";
 import { normalizeInvalidJsonEscapes } from "./json-repair";
+import type { StreamController, StreamState } from "./streaming-progress";
 import {
   emitToolInputDelta,
   ensureToolInputStart,
   extractStreamingToolCallProgress,
-  type StreamController,
-  type StreamState,
 } from "./streaming-progress";
 
 function emitStreamingToolInputProgress(options: {

@@ -5,10 +5,8 @@ import type {
 import { generateId } from "../primitives/id";
 import { trackBufferedTextAnnotations } from "../response/text-citations";
 import { isSideChannelStreamPart } from "../streaming/side-channel-stream-part";
-import {
-  recoverToolCallFromJsonCandidatesWithStatus,
-  type ToolCallJsonRecoveryResult,
-} from "./generated-text-json-recovery";
+import type { ToolCallJsonRecoveryResult } from "./generated-text-json-recovery";
+import { recoverToolCallFromJsonCandidatesWithStatus } from "./generated-text-json-recovery";
 import { RECOVERABLE_QWEN_CALL_TAGS } from "./generated-text-qwen-markup";
 
 /**

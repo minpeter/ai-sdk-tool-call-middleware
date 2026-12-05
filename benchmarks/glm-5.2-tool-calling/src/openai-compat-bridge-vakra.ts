@@ -5,29 +5,18 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import {
-  jsonSchema,
-  type ModelMessage,
-  type ToolChoice,
-  type ToolSet,
-  wrapLanguageModel,
-} from "ai";
+import type { ModelMessage, ToolChoice, ToolSet } from "ai";
+import { jsonSchema, wrapLanguageModel } from "ai";
 import { glm5ToolMiddleware } from "../../../src/preconfigured-middleware";
-import {
-  type BenchmarkTransport,
-  benchmarkTransport,
-  runBenchmarkModel,
-} from "./benchmark-model-call";
+import type { BenchmarkTransport } from "./benchmark-model-call";
+import { benchmarkTransport, runBenchmarkModel } from "./benchmark-model-call";
 import {
   credentialSafeError,
   credentialSafeText,
