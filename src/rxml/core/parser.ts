@@ -10,6 +10,7 @@ import {
   RXMLParseError,
 } from "../errors/types";
 import {
+  extractJsonContainerProperties,
   fillEmptyContainers,
   readItemWrappedArray,
 } from "../schema/array-items";
@@ -170,9 +171,14 @@ export function parse(
   const textNodeName = options.textNodeName ?? "#text";
   const throwDup = options.throwOnDuplicateStringTags ?? true;
 
-  const actualXmlInner = unwrapSyntheticRootXml(xmlInner, schema);
   const topLevelStringProps = getTopLevelStringProps(schema);
   const deepStringTypedProps = getStringTypedProperties(schema);
+  const { values: jsonContainerArgs, xml: actualXmlInner } =
+    extractJsonContainerProperties(
+      unwrapSyntheticRootXml(xmlInner, schema),
+      schema,
+      deepStringTypedProps
+    );
 
   const duplicateKeys = detectDuplicateTopLevelStringTags(
     actualXmlInner,
@@ -282,6 +288,10 @@ export function parse(
         args[key] = unwrapCdataSections(raw);
       }
     }
+  }
+
+  for (const [key, value] of jsonContainerArgs) {
+    args[key] = value;
   }
 
   let dataToCoerce = args;
