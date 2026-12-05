@@ -186,6 +186,15 @@ describe("morph-xml formatToolCall round trip", () => {
     }
   );
 
+  it.each(["1invalid_name", "get-weather", "a.b", "ns:tool", "-x", "도구"])(
+    "round-trips a call of a tool named %s",
+    async (name) => {
+      await expectRoundTrip(name, { path: "p", content: "c" }, [
+        stringTool(name, "path", "content"),
+      ]);
+    }
+  );
+
   it("round-trips a tuple whose string items look like numbers", async () => {
     const tupleTool: LanguageModelV4FunctionTool = {
       type: "function",
