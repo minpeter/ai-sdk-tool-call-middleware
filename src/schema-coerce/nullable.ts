@@ -52,9 +52,10 @@ function branchesAllowNull(
 /**
  * Whether null satisfies the schema. Every keyword present must allow it
  * (JSON Schema keywords are conjunctive): `type`, `const`/`enum`, `allOf`
- * (each branch), `anyOf`/`oneOf` (some branch). OpenAPI `nullable: true`
- * admits null on its own. A schema with none of these constraints, or one
- * only inferable as an object/array, does not count as nullable.
+ * (each branch), `anyOf`/`oneOf` (some branch), `not` (its schema must
+ * not). OpenAPI `nullable: true` admits null on its own. A schema with none
+ * of these constraints, or one only inferable as an object/array, does not
+ * count as nullable.
  */
 export function schemaAllowsNull(
   schema: unknown,
@@ -80,6 +81,8 @@ export function schemaAllowsNull(
     branchesAllowNull(s.allOf, seen, true),
     branchesAllowNull(s.anyOf, seen, false),
     branchesAllowNull(s.oneOf, seen, false),
+    // `not: X` admits null exactly when X does not.
+    "not" in s ? !schemaAllowsNull(s.not, new Set(seen), true) : undefined,
   ];
   const present = checks.filter((check) => check !== undefined);
   if (present.length === 0) {

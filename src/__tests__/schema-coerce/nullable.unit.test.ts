@@ -85,6 +85,9 @@ describe("schemaAllowsNull", () => {
     [{ allOf: [{ type: "null" }, { type: "string" }] }, false],
     [{ properties: { a: { type: "string" } } }, false],
     [{ type: ["string", "null"], allOf: [{ description: "label" }] }, true],
+    [{ anyOf: [{ not: { type: "null" } }] }, false],
+    [{ not: { type: "string" } }, true],
+    [{ type: ["string", "null"], not: { type: "null" } }, false],
   ])("%j -> %s", (schema, expected) => {
     expect(schemaAllowsNull(schema)).toBe(expected);
   });
