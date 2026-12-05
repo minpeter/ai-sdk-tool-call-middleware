@@ -77,10 +77,13 @@ function declaredItemProperties(itemSchema: unknown): Set<string> {
  * is `item`, or a name the item schema does not declare (`<edit>`,
  * `<object>`, `<array>`) while the item schema is primitive or declares its
  * properties. A single key the items could hold is an item, not a wrapper.
+ * The outermost `<item>` is always a wrapper (formatToolCall writes one per
+ * item); inside it, an `<item>` the object items declare is their property.
  */
 function itemWrapperKey(
   value: unknown,
-  itemSchema: unknown
+  itemSchema: unknown,
+  outermost: boolean
 ): string | undefined {
   const record = asRecord(value);
   const keys = record ? Object.keys(record) : [];
@@ -88,13 +91,16 @@ function itemWrapperKey(
     return;
   }
   const [key] = keys;
-  if (key === "item") {
-    return key;
-  }
   const itemType = getSchemaType(itemSchema);
   if (itemType === "object") {
     const declared = declaredItemProperties(itemSchema);
+    if (key === "item") {
+      return outermost || !declared.has(key) ? key : undefined;
+    }
     return declared.size > 0 && !declared.has(key) ? key : undefined;
+  }
+  if (key === "item") {
+    return key;
   }
   return itemType === undefined ? undefined : key;
 }
@@ -112,7 +118,7 @@ export function readWrappedArrayItems(
 ): unknown[] | undefined {
   const itemSchema = getArrayItemSchema(arraySchema);
   let current = value;
-  let key = itemWrapperKey(current, itemSchema);
+  let key = itemWrapperKey(current, itemSchema, true);
   if (key === undefined) {
     return;
   }
@@ -121,7 +127,7 @@ export function readWrappedArrayItems(
     if (Array.isArray(current)) {
       break;
     }
-    key = itemWrapperKey(current, itemSchema);
+    key = itemWrapperKey(current, itemSchema, false);
   }
   const items = Array.isArray(current) ? current : [current];
   // Tuple items are read with their own schema: a string `01` stays `01`.

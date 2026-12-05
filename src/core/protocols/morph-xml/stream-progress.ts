@@ -1,6 +1,7 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
-import { schemaAllowsNull } from "../../../schema-coerce";
+import { getArrayItemSchema } from "../../../rxml/schema/array-items";
+import { getSchemaType, schemaAllowsNull } from "../../../schema-coerce";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import {
   analyzeXmlFragmentForProgress,
@@ -14,6 +15,27 @@ import {
   isStrictStringSchemaProperty,
   schemaAllowsArrayType,
 } from "./schema-introspection";
+
+/**
+ * False when `value` is an array whose items must be objects but one is not:
+ * a partial candidate read an item wrapper as something else (an `<item>`
+ * wrapper around an object whose property is also `item`), and the final
+ * input would not extend it.
+ */
+function itemsFitObjectSchema(
+  value: unknown,
+  schemaProperty: unknown
+): boolean {
+  if (!Array.isArray(value)) {
+    return true;
+  }
+  if (getSchemaType(getArrayItemSchema(schemaProperty)) !== "object") {
+    return true;
+  }
+  return value.every(
+    (item) => item !== null && typeof item === "object" && !Array.isArray(item)
+  );
+}
 
 function isStableXmlProgressCandidate(options: {
   candidate: string;
@@ -47,6 +69,9 @@ function isStableXmlProgressCandidate(options: {
       schemaAllowsArrayType(schemaProperty) &&
       !Array.isArray(parsedObject[tagName])
     ) {
+      return false;
+    }
+    if (!itemsFitObjectSchema(parsedObject[tagName], schemaProperty)) {
       return false;
     }
   }

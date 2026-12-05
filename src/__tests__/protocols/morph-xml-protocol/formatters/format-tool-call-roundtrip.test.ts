@@ -151,6 +151,41 @@ describe("morph-xml formatToolCall round trip", () => {
     );
   });
 
+  it.each([
+    ["a number", { type: "number" }, [1, 2]],
+    [
+      "an object",
+      { type: "object", properties: { x: { type: "number" } } },
+      [{ x: 1 }, { x: 2 }],
+    ],
+    ["an array", { type: "array", items: S }, [["a", "b"], ["c"]]],
+    ["a string", S, ["a", "<b>"]],
+  ])(
+    "round-trips object items whose only property is `item`, holding %s",
+    async (_label, itemSchema, values) => {
+      // The array wrapper is `<item>` too: one item must not lose a level.
+      const itemTool: LanguageModelV4FunctionTool = {
+        type: "function",
+        name: "list",
+        inputSchema: {
+          type: "object",
+          properties: {
+            list: {
+              type: "array",
+              items: { type: "object", properties: { item: itemSchema } },
+            },
+          },
+        },
+      };
+      for (const count of [1, 2]) {
+        const list = (values as unknown[])
+          .slice(0, count)
+          .map((item) => ({ item }));
+        await expectRoundTrip("list", { list }, [itemTool]);
+      }
+    }
+  );
+
   it("round-trips a tuple whose string items look like numbers", async () => {
     const tupleTool: LanguageModelV4FunctionTool = {
       type: "function",
