@@ -316,9 +316,14 @@ export function findToolCallsWithFallbacks(
   const linePrefixedCalls = findLinePrefixedToolCalls(parseText, tools);
 
   if (linePrefixedCalls.length > 0) {
-    const candidates = [...toolCalls, ...linePrefixedCalls].sort(
+    // A call cut off by the end of the text runs to the end; it only fills
+    // what complete calls leave free.
+    const candidates: FoundXmlToolCall[] = [...toolCalls, ...linePrefixedCalls];
+    candidates.sort(
       (left, right) =>
-        left.startIndex - right.startIndex || right.endIndex - left.endIndex
+        Number(Boolean(left.unclosed)) - Number(Boolean(right.unclosed)) ||
+        left.startIndex - right.startIndex ||
+        right.endIndex - left.endIndex
     );
     toolCalls = [];
     for (const candidate of candidates) {
@@ -332,6 +337,7 @@ export function findToolCallsWithFallbacks(
         toolCalls.push(candidate);
       }
     }
+    toolCalls.sort((left, right) => left.startIndex - right.startIndex);
   }
 
   if (toolCalls.every((call) => call.unclosed)) {
