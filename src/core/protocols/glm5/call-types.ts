@@ -17,6 +17,10 @@ export interface Glm5ProtocolOptions {
    * `layout` also removes a leading line break plus indentation and a
    * trailing line break plus indentation, for models that lay values out on
    * their own lines.
+   *
+   * In either mode, a string value the model XML-escaped as a whole (an
+   * entity and no bare `<` or `&`, as in `i &lt;= 10`) is then decoded;
+   * values parsed as JSON never are.
    */
   stringBoundaryNormalization?: Glm5StringBoundaryNormalization;
   /**
