@@ -309,6 +309,22 @@ export abstract class YamlBodyScannerBase {
         i = next;
         continue;
       }
+      if (this.inComment) {
+        if (c === LT) {
+          const step = this.scanMidLineTag(text, i, final);
+          if (step !== null) {
+            return step;
+          }
+        }
+        continue;
+      }
+      if (
+        c === HASH &&
+        (i === this.lineStart || isBlank(text.charCodeAt(i - 1)))
+      ) {
+        this.inComment = true;
+        continue;
+      }
       if (c === LBRACKET || c === LBRACE) {
         this.flowDepth += 1;
         this.flowTokenStart = true;

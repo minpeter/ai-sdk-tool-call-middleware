@@ -367,6 +367,9 @@ export class YamlBodyScanner extends YamlBodyScannerBase {
       return final ? this.closeConstruct(p) : PENDING;
     }
     if (text.charCodeAt(p) === COLON) {
+      // Advance past pre-colon blanks once so incremental PENDING retries do
+      // not clobber the post-colon blank-run cache in `classifyValue`.
+      this.pos = p;
       if (p + 1 >= text.length && !final) {
         return PENDING;
       }

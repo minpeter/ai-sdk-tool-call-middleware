@@ -173,4 +173,40 @@ describe("yamlXmlProtocol formatToolCall round trip", () => {
       expect(generateInputs(format(value))).toEqual([{}]);
     }
   });
+
+  it("escapes keys matching another declared tool tag so they do not hijack parsing", async () => {
+    const otherTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "other",
+      inputSchema: { type: "object", additionalProperties: true },
+    };
+    const multiTools = [permissiveTool, otherTool];
+    for (const input of [{ "<other/>": "v" }, { "<other>": "v" }]) {
+      const text = format(input);
+      const genCalls = yamlXmlProtocol()
+        .parseGeneratedText({ text, tools: multiTools, options: {} })
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }));
+      expect(genCalls).toEqual([{ toolName: "probe", input }]);
+      const streamParts = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(text),
+          yamlXmlProtocol().createStreamParser({
+            tools: multiTools,
+            options: {},
+          })
+        )
+      );
+      const streamCalls = streamParts
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }));
+      expect(streamCalls).toEqual([{ toolName: "probe", input }]);
+    }
+  });
 });

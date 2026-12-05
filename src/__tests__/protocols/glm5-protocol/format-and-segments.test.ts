@@ -217,4 +217,14 @@ describe("GLM-5 generated-text failure handling", () => {
     ).toEqual([{ type: "text", text }]);
     expect(onError).toHaveBeenCalledTimes(1);
   });
+
+  it("extracts an unclosed call whose literal <tool_call> sits inside a closed arg_value", () => {
+    const text =
+      "<tool_call>echo<arg_key>message</arg_key><arg_value><tool_call></arg_value>";
+    const segments = glm5Protocol().extractToolCallSegments({
+      text,
+      tools: glm5Tools,
+    });
+    expect(segments).toEqual([text]);
+  });
 });

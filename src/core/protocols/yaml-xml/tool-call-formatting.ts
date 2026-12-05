@@ -42,12 +42,13 @@ function toEscapedDoubleQuoted(value: string): string {
  */
 function collectRiskyStrings(
   args: Record<string, unknown>,
-  isRisky: (value: string) => boolean,
+  isRiskyValue: (value: string) => boolean,
+  isRiskyKey: (key: string) => boolean,
   placeholderBase: string
 ): { value: Record<string, unknown>; replacements: Map<string, string> } {
   const replacements = new Map<string, string>();
-  const swap = (text: string): string => {
-    if (!isRisky(text)) {
+  const swap = (text: string, risky: boolean): string => {
+    if (!risky) {
       return text;
     }
     const placeholder = `${placeholderBase}${replacements.size}Z`;
@@ -56,7 +57,7 @@ function collectRiskyStrings(
   };
   const visit = (value: unknown): unknown => {
     if (typeof value === "string") {
-      return swap(value);
+      return swap(value, isRiskyValue(value));
     }
     if (Array.isArray(value)) {
       return value.map(visit);
@@ -66,7 +67,7 @@ function collectRiskyStrings(
       for (const [key, item] of Object.entries(value)) {
         // Defined, not assigned: assigning `__proto__` would set the
         // prototype and drop the key.
-        Object.defineProperty(out, swap(key), {
+        Object.defineProperty(out, swap(key, isRiskyKey(key)), {
           configurable: true,
           enumerable: true,
           value: visit(item),
@@ -107,6 +108,9 @@ export function formatYamlXmlToolCall(
   const { value, replacements } = collectRiskyStrings(
     args,
     (text) => tagMention.test(text),
+    // Any key containing `<` could appear at column 0 and match another
+    // declared tool's opening or self-closing tag.
+    (key) => tagMention.test(key) || key.includes("<"),
     pickPlaceholderBase(args)
   );
   let yamlContent = YAML.stringify(value, { lineWidth: 0 });

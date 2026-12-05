@@ -379,4 +379,75 @@ describe("YamlBodyScanner", () => {
     });
     expect(reads).toBeLessThan(body.length * 12);
   });
+
+  it("ignores closing tags and brackets inside YAML comments within flow collections", async () => {
+    const text = [
+      "<probe>",
+      "items: [",
+      "  1, # note </probe> ]",
+      "  2",
+      "]",
+      "</probe>",
+    ].join("\n");
+    const flowTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "probe",
+        inputSchema: {
+          type: "object",
+          properties: { items: { type: "array", items: { type: "number" } } },
+        },
+      },
+    ];
+    const gen = yamlXmlProtocol().parseGeneratedText({
+      text,
+      tools: flowTools,
+      options: {},
+    });
+    expect(gen).toEqual([
+      expect.objectContaining({
+        type: "tool-call",
+        toolName: "probe",
+        input: JSON.stringify({ items: [1, 2] }),
+      }),
+    ]);
+    const scanner = new YamlBodyScanner("probe", new Set(["probe"]));
+    const body = text.slice("<probe>".length);
+    let result: ReturnType<YamlBodyScanner["scan"]> = { kind: "pending" };
+    for (let end = 1; end <= body.length; end += 1) {
+      result = scanner.scan(body.slice(0, end), end === body.length);
+      if (result.kind !== "pending") {
+        break;
+      }
+    }
+    expect(result).toEqual({
+      kind: "closed",
+      contentEnd: body.length - "</probe>".length,
+      closeEnd: body.length,
+    });
+  });
+
+  it("stays linear when streaming spaces after a quoted key with pre-colon whitespace", () => {
+    const body = `\n"a" :${" ".repeat(4000)}1\n</probe>`;
+    const { charCodeAt } = String.prototype;
+    let reads = 0;
+    const spy = vi
+      .spyOn(String.prototype, "charCodeAt")
+      .mockImplementation(function (this: string, index) {
+        reads += 1;
+        return charCodeAt.call(this, index);
+      });
+    let result: ReturnType<YamlBodyScanner["scan"]>;
+    try {
+      result = scanInChunks(body, 10);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(result).toEqual({
+      kind: "closed",
+      contentEnd: body.length - "</probe>".length,
+      closeEnd: body.length,
+    });
+    expect(reads).toBeLessThan(body.length * 12);
+  });
 });

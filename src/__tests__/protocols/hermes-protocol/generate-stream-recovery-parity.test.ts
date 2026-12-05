@@ -244,6 +244,40 @@ describe("hermes: generate and stream recover the same calls", () => {
     const text = 'Use {name} or {"names": 1} in the template.';
     await expectParity(text, [], { generateText: text });
   });
+
+  it("recovers unclosed calls with </tool_call> in strings/comments, arrays, and leading comments in both modes", async () => {
+    await expectParity(
+      '<tool_call>{"name":"tool_search","arguments":{"query":"</tool_call>"}}',
+      [{ toolName: "tool_search", input: { query: "</tool_call>" } }],
+      { generateText: "" }
+    );
+    await expectParity(
+      '<tool_call>{"name":"tool_search","arguments":{"query":"</tool_call>"}}<tool_call>{"name":"tool_search","arguments":{"query":"two"}}',
+      [
+        { toolName: "tool_search", input: { query: "</tool_call>" } },
+        { toolName: "tool_search", input: { query: "two" } },
+      ],
+      { generateText: "" }
+    );
+    await expectParity(
+      '<tool_call>{"name":"tool_search", /* </tool_call> */ "arguments":{"query":"ok"}}',
+      [{ toolName: "tool_search", input: { query: "ok" } }],
+      { generateText: "" }
+    );
+    await expectParity(
+      '<tool_call>[{"name":"tool_search","arguments":{"query":"a"}},{"name":"tool_search","arguments":{"query":"b"}}]',
+      [
+        { toolName: "tool_search", input: { query: "a" } },
+        { toolName: "tool_search", input: { query: "b" } },
+      ],
+      { generateText: "" }
+    );
+    await expectParity(
+      '<tool_call>// note\n{"name":"tool_search","arguments":{"query":"ok"}}',
+      [{ toolName: "tool_search", input: { query: "ok" } }],
+      { generateText: "" }
+    );
+  });
 });
 
 describe("hermes parseGeneratedText: unclosed final call", () => {

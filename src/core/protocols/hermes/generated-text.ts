@@ -119,22 +119,12 @@ function handleOrphanToolCallSpan(options: {
 function findUnclosedJsonToolCallStart(
   text: string,
   span: NonNullable<ReturnType<typeof findNextToolCallSpan>>,
-  toolCallStart: string,
-  toolCallEnd: string,
   tools: LanguageModelV4FunctionTool[]
 ): number | null {
-  if (span.found) {
+  if (span.found || span.nestedStartIndex !== undefined) {
     return null;
   }
   const { startIdx: startIndex } = span;
-  const bodyStart = startIndex + toolCallStart.length;
-  let jsonStart = bodyStart;
-  while (jsonStart < text.length && text[jsonStart]?.trim().length === 0) {
-    jsonStart += 1;
-  }
-  if (text[jsonStart] !== "{" || text.indexOf(toolCallEnd, bodyStart) !== -1) {
-    return null;
-  }
   if (
     extractSensitiveIncompleteToolCallDropSpans(
       text.slice(startIndex),
@@ -165,6 +155,18 @@ function recoverUnclosedToolCalls(options: {
     const resolved = options.resolveToolCall(json, options.tools);
     if (resolved.ok) {
       return [{ input: resolved.input, toolName: resolved.toolName }];
+    }
+    const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+      options.body,
+      options.toolCallEnd,
+      options.tools,
+      options.resolveToolCall
+    );
+    if (
+      arrayRecovery.recoveredCalls &&
+      arrayRecovery.recoveredCalls.length > 0
+    ) {
+      return arrayRecovery.recoveredCalls;
     }
   }
   const salvaged = salvageCompleteToolCallsFromUnclosedBody(
@@ -205,13 +207,7 @@ export function parseHermesGeneratedText({
     if (span === null) {
       break;
     }
-    const unclosedStartIndex = findUnclosedJsonToolCallStart(
-      text,
-      span,
-      toolCallStart,
-      toolCallEnd,
-      tools
-    );
+    const unclosedStartIndex = findUnclosedJsonToolCallStart(text, span, tools);
     if (unclosedStartIndex !== null) {
       if (unclosedStartIndex > currentIndex) {
         addTextSegment(

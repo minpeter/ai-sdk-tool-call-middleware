@@ -282,7 +282,7 @@ export function extractGlm5ToolCallSegments(options: {
       break;
     }
     if (!selected) {
-      const nestedOpen = findGlm5ToolCallOpen(options.text, open.end);
+      const nestedOpen = hasUnclosedGlm5NestedToolCall(options.text, open.end);
       if (options.protocolOptions.recoverIncompleteToolCalls && !nestedOpen) {
         const raw = options.text.slice(open.start);
         const unclosed = parseUnclosedGlm5CallBody({
