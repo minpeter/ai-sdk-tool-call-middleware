@@ -25,6 +25,7 @@ import { parseGlm5CallBody, stringifyGlm5CallInput } from "./call-parsing";
 import { isDefinitelyPlainGlm5Text } from "./plain-text-fast-path";
 import {
   findGlm5ToolCallOpen,
+  hasUnclosedGlm5NestedToolCall,
   selectClosedGlm5Call,
 } from "./segment-selection";
 import type { UnclosedGlm5Call } from "./unclosed-call";
@@ -134,7 +135,7 @@ export function parseGlm5GeneratedText(options: {
       continue;
     }
     const nestedOpenWithoutClose =
-      !complete && findGlm5ToolCallOpen(options.text, open.end) !== null;
+      !complete && hasUnclosedGlm5NestedToolCall(options.text, open.end);
     if (nestedOpenWithoutClose) {
       const raw = options.text.slice(open.start);
       reportFailure(options.parserOptions, raw);

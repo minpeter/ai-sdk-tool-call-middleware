@@ -191,6 +191,7 @@ export function scanGlm5ToolCallClose(
         if (closing) {
           scanner.argValueDepth = Math.max(0, scanner.argValueDepth - 1);
           if (scanner.argValueDepth === 0) {
+            scanner.argKeyClose = null;
             scanner.firstClose = null;
             scanner.nestedToolCallDepth = 0;
             scanner.nestedToolCallSeen = false;
