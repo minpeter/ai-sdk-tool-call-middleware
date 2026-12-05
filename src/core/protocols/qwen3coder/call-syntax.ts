@@ -237,6 +237,7 @@ const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "<param=",
   "<argument=",
   "<arg=",
+  "<![cdata[",
 ];
 
 /**
@@ -266,8 +267,9 @@ function trailingPotentialTagStartIndex(
 /**
  * Streaming progress deltas must only contain value text that is certain to
  * survive final parsing: a trailing run that could still turn into a closing
- * tag (`</parameter…`) and boundary whitespace (trimmed by
- * normalizeXmlTextValue on the final pass) are held back until resolved.
+ * tag (`</parameter…`), a CDATA section whose terminator has not arrived
+ * (unwrapped on the final pass), and trailing whitespace (the final layout
+ * newline is removed) are held back until resolved.
  */
 export function sanitizePartialParamValueForProgress(
   partial: { name: string; value: string } | null,
@@ -277,6 +279,12 @@ export function sanitizePartialParamValueForProgress(
     return null;
   }
   let { value } = partial;
+  // Complete sections are already unwrapped, so an opener left in the value
+  // is unterminated (or literal CDATA content, where holding back is safe).
+  const cdataOpen = value.indexOf("<![CDATA[");
+  if (cdataOpen !== -1) {
+    value = value.slice(0, cdataOpen);
+  }
   const cut = trailingPotentialTagStartIndex(value.toLowerCase(), [
     ...QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES,
     ...extraHoldbackTags,

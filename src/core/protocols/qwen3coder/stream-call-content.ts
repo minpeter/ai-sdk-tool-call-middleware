@@ -1,5 +1,7 @@
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 
+import { cdataMaskedLower } from "./cdata";
+
 export interface QwenStreamCallState {
   args: Record<string, unknown>;
   buffer: string;
@@ -163,7 +165,9 @@ function consumeParamTags(options: {
   ) => void;
   maybeEmitToolInputStart: () => void;
 }): string {
-  const lower = options.work.toLowerCase();
+  // A value is final at a close boundary or at finish (allowEndOfString);
+  // until then an unterminated CDATA section hides the rest of the work.
+  const lower = cdataMaskedLower(options.work, options.allowEndOfString);
   let index = 0;
   let lastKept = 0;
   let pieces: string[] | null = null;

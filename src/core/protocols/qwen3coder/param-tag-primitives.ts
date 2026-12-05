@@ -8,6 +8,7 @@ import {
   QWEN3CODER_TOOL_PARSER_CALL_TAG_NAMES,
   skipAsciiWhitespace,
 } from "./call-syntax";
+import { unwrapCdataSections } from "./cdata";
 
 const VALUE_ELEMENT_WRAPPER_RE = /^<value\s*>([\s\S]*)<\/value\s*>$/i;
 const attrValueRegExpCache = new Map<string, RegExp>();
@@ -74,20 +75,6 @@ export function parseShorthandValue(
   return value.length > 0 ? value : null;
 }
 
-function getCdataSectionNextIndex(
-  textLower: string,
-  startIndex: number
-): number | null {
-  if (!textLower.startsWith("<![cdata[", startIndex)) {
-    return startIndex;
-  }
-  const cdataEnd = textLower.indexOf("]]>", startIndex + "<![cdata[".length);
-  if (cdataEnd === -1) {
-    return null;
-  }
-  return cdataEnd + 3;
-}
-
 function parseMatchingTagHeader(
   textLower: string,
   lt: number,
@@ -126,6 +113,11 @@ function isSelfClosingXmlTag(
     .endsWith("/>");
 }
 
+/**
+ * Finds the close tag matching an already-open `tagNameLower` element.
+ * `textLower` must be a CDATA-masked lowercase copy (see cdataMaskedLower),
+ * so markup inside CDATA sections is never matched.
+ */
 export function findClosingTagEnd(
   textLower: string,
   startIndex: number,
@@ -137,15 +129,6 @@ export function findClosingTagEnd(
     const lt = textLower.indexOf("<", index);
     if (lt === -1) {
       return null;
-    }
-
-    const cdataNextIndex = getCdataSectionNextIndex(textLower, lt);
-    if (cdataNextIndex == null) {
-      return null;
-    }
-    if (cdataNextIndex !== lt) {
-      index = cdataNextIndex;
-      continue;
     }
 
     const header = parseMatchingTagHeader(textLower, lt, tagNameLower);
@@ -294,6 +277,24 @@ export function findUnclosedParamBoundaryIndex(
   return Math.min(...indices);
 }
 
+/**
+ * Normalizes a parameter value. Values are raw text, as the model wrote
+ * them: XML entities are NOT decoded (the native Qwen3-Coder format writes
+ * values raw), and CDATA sections are unwrapped to their literal content. A
+ * `<value>…</value>` wrapper around the whole value (seen live) is removed.
+ */
+export function normalizeParamValue(raw: string): string {
+  const value = raw.trim();
+  const valueWrapper = VALUE_ELEMENT_WRAPPER_RE.exec(value);
+  return unwrapCdataSections(
+    valueWrapper ? (valueWrapper[1] ?? "").trim() : value
+  );
+}
+
+/**
+ * Normalizes markup text that names something (a tool or parameter name
+ * written as element text): trimmed, CDATA-unwrapped and entity-decoded.
+ */
 export function normalizeXmlTextValue(raw: string): string {
   let out = raw.trim();
   if (out.startsWith("<![CDATA[") && out.endsWith("]]>")) {

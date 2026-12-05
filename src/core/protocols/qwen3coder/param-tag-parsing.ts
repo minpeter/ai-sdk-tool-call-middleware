@@ -10,6 +10,7 @@ import {
   findTagEndIndex,
   findUnclosedParamBoundaryIndex,
   getAttributeValue,
+  normalizeParamValue,
   normalizeXmlTextValue,
   parseShorthandValue,
 } from "./param-tag-primitives";
@@ -108,7 +109,7 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
         start: options.startIndex,
         openEnd: options.openEnd,
         name: options.paramName,
-        value: rawProgressValue ? normalizeXmlTextValue(rawProgressValue) : "",
+        value: rawProgressValue ? normalizeParamValue(rawProgressValue) : "",
       };
     }
 
@@ -118,7 +119,7 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
       start: options.startIndex,
       end: options.text.length,
       name: options.paramName,
-      value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+      value: rawValue ? normalizeParamValue(rawValue) : "",
     };
   }
 
@@ -128,7 +129,7 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
     start: options.startIndex,
     end: boundaryIndex,
     name: options.paramName,
-    value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+    value: rawValue ? normalizeParamValue(rawValue) : "",
   };
 }
 
@@ -166,7 +167,7 @@ function parseQwen3CoderToolParserSchemaParamTag(options: {
       start: startIndex,
       end: close.end,
       name: paramName,
-      value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+      value: rawValue ? normalizeParamValue(rawValue) : "",
     };
   }
 
@@ -270,7 +271,7 @@ function parseQwen3CoderNamelessParamTag(options: {
           : {
               name: paramName,
               value: rawProgressValue
-                ? normalizeXmlTextValue(rawProgressValue)
+                ? normalizeParamValue(rawProgressValue)
                 : "",
             }),
       };
@@ -287,7 +288,7 @@ function parseQwen3CoderNamelessParamTag(options: {
       start: startIndex,
       end: text.length,
       name: paramName,
-      value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+      value: rawValue ? normalizeParamValue(rawValue) : "",
     };
   }
 
@@ -302,7 +303,7 @@ function parseQwen3CoderNamelessParamTag(options: {
     start: startIndex,
     end: boundaryIndex,
     name: paramName,
-    value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+    value: rawValue ? normalizeParamValue(rawValue) : "",
   };
 }
 
@@ -408,6 +409,6 @@ export function parseQwen3CoderToolParserParamTagAt(
     start: startIndex,
     end: close.end,
     name: paramName,
-    value: rawValue ? normalizeXmlTextValue(rawValue) : "",
+    value: rawValue ? normalizeParamValue(rawValue) : "",
   };
 }

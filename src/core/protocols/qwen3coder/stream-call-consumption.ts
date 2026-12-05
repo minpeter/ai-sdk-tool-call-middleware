@@ -1,6 +1,7 @@
 import { escapeRegExp } from "../../../shared/regex";
 import { stripLeadingCallCloseTags } from "./call-parsing";
 import { QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE } from "./call-syntax";
+import { maskCdataSections } from "./cdata";
 
 import type { StreamController, StreamingCallState } from "./stream-types";
 
@@ -49,9 +50,14 @@ export function createQwenStreamCallConsumption({
   const scanThresholds = new WeakMap<StreamingCallState, number>();
   const scanCarries = new WeakMap<StreamingCallState, string>();
   let scanDeferralEnabled = true;
+  // While the stream can still grow, an unterminated CDATA section hides the
+  // rest of the buffer (its terminator may still arrive). At finish the text
+  // is final, so an unterminated opener is plain text, as in generate.
+  let finalText = false;
 
   const disableScanDeferral = () => {
     scanDeferralEnabled = false;
+    finalText = true;
   };
 
   const shouldDeferScan = (
@@ -115,13 +121,15 @@ export function createQwenStreamCallConsumption({
     return created;
   };
 
-  const getNextCallStartInBuffer = (callState: StreamingCallState): number => {
+  const getNextCallStartInBuffer = (
+    callState: StreamingCallState,
+    maskedBuffer: string
+  ): number => {
     if (callState.endTagName === "tool_call") {
       return -1;
     }
-    const match = QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(
-      callState.buffer
-    );
+    const match =
+      QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(maskedBuffer);
     return match?.index ?? -1;
   };
 
@@ -183,11 +191,12 @@ export function createQwenStreamCallConsumption({
       return { done: false, remainder: "" };
     }
 
+    const maskedBuffer = maskCdataSections(callState.buffer, finalText);
     const closeMatch = getCloseTagPattern(callState.endTagName).exec(
-      callState.buffer
+      maskedBuffer
     );
     const closeStart = closeMatch?.index ?? -1;
-    const nextCallStart = getNextCallStartInBuffer(callState);
+    const nextCallStart = getNextCallStartInBuffer(callState, maskedBuffer);
     const shouldCloseAtNextBoundary =
       nextCallStart !== -1 && (closeStart === -1 || nextCallStart < closeStart);
 

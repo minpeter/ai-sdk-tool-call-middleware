@@ -18,6 +18,7 @@ import {
   stripLeadingToolCallCloseTags,
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
+import { maskCdataSections } from "./cdata";
 import { getAttributeValue, getShorthandValue } from "./param-tag-primitives";
 import { createQwenStreamCallConsumption } from "./stream-call-consumption";
 import { createQwenStreamCallLifecycle } from "./stream-call-lifecycle";
@@ -51,6 +52,9 @@ export function createQwen3CoderStreamParser({
   };
   let currentTextId: string | null = null;
   let hasEmittedTextStart = false;
+  // Set at finish: the text is final, so an unterminated CDATA opener is
+  // plain text (as in generate) instead of hiding the rest of the buffer.
+  let finishing = false;
 
   const flushText = createFlushTextHandler(
     () => currentTextId,
@@ -362,14 +366,13 @@ export function createQwen3CoderStreamParser({
           continue;
         }
 
+        const maskedInner = maskCdataSections(toolCall.innerBuffer, finishing);
         const closeMatch =
           QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(
-            toolCall.innerBuffer
+            maskedInner
           );
         const callOpenMatch =
-          QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(
-            toolCall.innerBuffer
-          );
+          QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(maskedInner);
 
         if (!(closeMatch || callOpenMatch)) {
           return;
@@ -469,6 +472,7 @@ export function createQwen3CoderStreamParser({
   } = createQwenStreamFinishReporting({ flushText, options, tools });
 
   const handleFinish = (controller: StreamController) => {
+    finishing = true;
     reconcileQwenStreamFinish(controller, state, {
       consumeCall,
       disableScanDeferral,

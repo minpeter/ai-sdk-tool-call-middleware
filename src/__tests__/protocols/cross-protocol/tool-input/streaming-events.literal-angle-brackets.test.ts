@@ -132,10 +132,11 @@ describe("cross-protocol tool-input streaming events: literal angle-bracket arg 
       protocol: qwen3CoderProtocol(),
       variants: [
         {
-          variantName: "entity-escaped input",
+          // Values are raw (no entity decoding); CDATA is unwrapped.
+          variantName: "CDATA input",
           rawModelOutput:
-            "<tool_call><function=send_keys><parameter=value>&lt;Ctrl+C&gt;ahi, my name is pi&lt;Esc&gt;&lt;Enter&gt;</parameter></function></tool_call>",
-          deltaJoinExpectation: "diverges",
+            "<tool_call><function=send_keys><parameter=value><![CDATA[<Ctrl+C>ahi, my name is pi<Esc><Enter>]]></parameter></function></tool_call>",
+          deltaJoinExpectation: "equal",
         },
         {
           variantName: "raw-angle input",
@@ -152,10 +153,11 @@ describe("cross-protocol tool-input streaming events: literal angle-bracket arg 
       protocol: qwen3CoderProtocol(),
       variants: [
         {
-          variantName: "entity-escaped input",
+          // Values are raw (no entity decoding); CDATA is unwrapped.
+          variantName: "CDATA input",
           rawModelOutput:
-            "<tool_call><function=send_keys><parameter=value>&lt;Ctrl+C&gt;ahi, my name is pi&lt;Esc&gt;&lt;Enter&gt;</parameter></function></tool_call>",
-          deltaJoinExpectation: "diverges",
+            "<tool_call><function=send_keys><parameter=value><![CDATA[<Ctrl+C>ahi, my name is pi<Esc><Enter>]]></parameter></function></tool_call>",
+          deltaJoinExpectation: "equal",
         },
         {
           variantName: "raw-angle input",
@@ -296,20 +298,8 @@ describe("cross-protocol tool-input streaming events: double-escaped entity lite
         "<send_keys><value>&amp;lt;Ctrl+C&amp;gt;ahi, my name is pi&amp;lt;Esc&amp;gt;&amp;lt;Enter&amp;gt;</value></send_keys>",
       deltaJoinExpectation: "equal",
     },
-    {
-      name: "qwen3coder",
-      protocol: qwen3CoderProtocol(),
-      rawModelOutput:
-        "<tool_call><function=send_keys><parameter=value>&amp;lt;Ctrl+C&amp;gt;ahi, my name is pi&amp;lt;Esc&amp;gt;&amp;lt;Enter&amp;gt;</parameter></function></tool_call>",
-      deltaJoinExpectation: "diverges",
-    },
-    {
-      name: "ui-tars-xml-alias-coverage",
-      protocol: qwen3CoderProtocol(),
-      rawModelOutput:
-        "<tool_call><function=send_keys><parameter=value>&amp;lt;Ctrl+C&amp;gt;ahi, my name is pi&amp;lt;Esc&amp;gt;&amp;lt;Enter&amp;gt;</parameter></function></tool_call>",
-      deltaJoinExpectation: "diverges",
-    },
+    // qwen3coder keeps values raw, so entity text needs no double escaping;
+    // see qwen3coder-protocol/parse-generated-text/raw-values.test.ts.
   ];
 
   for (const scenario of scenarios) {

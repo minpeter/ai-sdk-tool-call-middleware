@@ -24,6 +24,11 @@ import {
   TOOL_CALL_BLOCK_RE,
   TOOL_CALL_CLOSE_RE,
 } from "./call-syntax";
+import {
+  cdataMaskedLower,
+  maskCdataSections,
+  matchAllOutsideCdata,
+} from "./cdata";
 import { emitTextWithSensitiveStandaloneParamDrops } from "./sensitive-standalone-param";
 
 export function parseQwen3CoderGeneratedText({
@@ -211,12 +216,12 @@ export function parseQwen3CoderGeneratedText({
 
   const tryParseCallBlocksWithoutWrapperByMatches = (
     sourceText: string,
-    matches: RegExpMatchArray[]
+    matches: Array<{ index: number; text: string }>
   ): boolean => {
     let index = 0;
     for (const match of matches) {
-      const [full] = match;
-      const startIndex = match.index ?? -1;
+      const full = match.text;
+      const startIndex = match.index;
       if (!full || startIndex < 0) {
         continue;
       }
@@ -238,7 +243,9 @@ export function parseQwen3CoderGeneratedText({
     }
 
     const trailing = sourceText.slice(index);
-    const trailingStarts = findImplicitCallOpenIndices(trailing.toLowerCase());
+    const trailingStarts = findImplicitCallOpenIndices(
+      cdataMaskedLower(trailing)
+    );
     if (trailingStarts.length > 0) {
       return tryParseCallBlocksWithoutWrapperByImplicitStarts(
         trailing,
@@ -257,12 +264,12 @@ export function parseQwen3CoderGeneratedText({
   const tryParseCallBlocksWithoutWrapperText = (
     sourceText: string
   ): boolean => {
-    const matches = Array.from(sourceText.matchAll(CALL_BLOCK_RE));
+    const matches = matchAllOutsideCdata(sourceText, CALL_BLOCK_RE);
     if (matches.length > 0) {
       return tryParseCallBlocksWithoutWrapperByMatches(sourceText, matches);
     }
 
-    const starts = findImplicitCallOpenIndices(sourceText.toLowerCase());
+    const starts = findImplicitCallOpenIndices(cdataMaskedLower(sourceText));
     if (starts.length === 0) {
       return false;
     }
@@ -285,7 +292,7 @@ export function parseQwen3CoderGeneratedText({
     if (!remainder) {
       return;
     }
-    const lowerRemainder = remainder.toLowerCase();
+    const lowerRemainder = cdataMaskedLower(remainder);
     const trailingIndex = lowerRemainder.indexOf("<tool_call");
     if (trailingIndex === -1) {
       pushTextOrParseWrapperlessCalls(remainder);
@@ -294,22 +301,22 @@ export function parseQwen3CoderGeneratedText({
 
     pushTextOrParseWrapperlessCalls(remainder.slice(0, trailingIndex));
     const trailing = remainder.slice(trailingIndex);
-    const synthetic = TOOL_CALL_CLOSE_RE.test(trailing)
+    const synthetic = TOOL_CALL_CLOSE_RE.test(maskCdataSections(trailing))
       ? trailing
       : `${trailing}</tool_call>`;
     tryEmitToolCallSegment(synthetic, trailing);
   };
 
   const tryParseCompleteToolCallBlocks = (): boolean => {
-    const matches = Array.from(text.matchAll(TOOL_CALL_BLOCK_RE));
+    const matches = matchAllOutsideCdata(text, TOOL_CALL_BLOCK_RE);
     if (matches.length === 0) {
       return false;
     }
 
     let index = 0;
     for (const match of matches) {
-      const [full] = match;
-      const startIndex = match.index ?? -1;
+      const full = match.text;
+      const startIndex = match.index;
       if (!full || startIndex < 0) {
         continue;
       }
@@ -324,7 +331,7 @@ export function parseQwen3CoderGeneratedText({
   };
 
   const tryParseIncompleteToolCall = (): boolean => {
-    const lowerText = text.toLowerCase();
+    const lowerText = cdataMaskedLower(text);
     const startIndex = lowerText.indexOf("<tool_call");
     if (startIndex === -1) {
       return false;
@@ -332,7 +339,7 @@ export function parseQwen3CoderGeneratedText({
 
     pushTextOrParseWrapperlessCalls(text.slice(0, startIndex));
     const trailing = text.slice(startIndex);
-    const synthetic = TOOL_CALL_CLOSE_RE.test(trailing)
+    const synthetic = TOOL_CALL_CLOSE_RE.test(maskCdataSections(trailing))
       ? trailing
       : `${trailing}</tool_call>`;
     tryEmitToolCallSegment(synthetic, trailing);
@@ -343,7 +350,7 @@ export function parseQwen3CoderGeneratedText({
     tryParseCallBlocksWithoutWrapperText(text);
 
   const tryParseSingleFunctionCall = (): boolean => {
-    const lowerText = text.toLowerCase();
+    const lowerText = cdataMaskedLower(text);
     const startIndex = lowerText.indexOf("<function");
     if (startIndex === -1) {
       return false;

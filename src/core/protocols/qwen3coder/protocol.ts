@@ -12,14 +12,12 @@
  * The wrapper-less OpenHands original shape is covered by `qwen3CoderProtocol`.
  */
 import type { LanguageModelV4ToolCall } from "@ai-sdk/provider";
-import {
-  escapeXmlMinimalAttr,
-  escapeXmlMinimalText,
-} from "../../../shared/xml-escape";
+import { escapeXmlMinimalAttr } from "../../../shared/xml-escape";
 import { formatToolsWithPromptTemplate } from "../../utils/primitives/protocol-utils";
 import type { TCMProtocol } from "../protocol-interface";
 import { TOOL_CALL_BLOCK_RE } from "./call-syntax";
 import { parseQwen3CoderGeneratedText } from "./generated-text";
+import { formatQwen3CoderParamValueText } from "./param-value-format";
 
 import { createQwen3CoderStreamParser } from "./stream-parser";
 
@@ -59,7 +57,9 @@ function appendQwen3CoderToolParserParameter(
   value: unknown
 ): void {
   const nameAttr = escapeXmlMinimalAttr(key, '"');
-  const text = escapeXmlMinimalText(toQwen3CoderToolParserParamText(value));
+  const text = formatQwen3CoderParamValueText(
+    toQwen3CoderToolParserParamText(value)
+  );
   lines.push(`    <parameter="${nameAttr}">${text}</parameter>`);
 }
 

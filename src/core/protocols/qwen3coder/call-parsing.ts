@@ -1,6 +1,5 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { unescapeXml } from "../../../shared/xml-escape";
-
 import {
   buildSchemaParamNameMap,
   CALL_BLOCK_RE,
@@ -13,6 +12,7 @@ import {
   TOOL_CALL_CLOSE_RE,
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
+import { cdataMaskedLower, matchAllOutsideCdata } from "./cdata";
 import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import {
   findClosingTagEnd,
@@ -40,7 +40,7 @@ export function extractShorthandToolNameFromRaw(
 }
 
 function extractFirstTagText(xml: string, tagName: string): string | null {
-  const lower = xml.toLowerCase();
+  const lower = cdataMaskedLower(xml);
   const tagLower = tagName.toLowerCase();
 
   let index = 0;
@@ -85,19 +85,20 @@ function extractToolCallInnerXml(segment: string): {
   inner: string;
   outerOpenTag: string;
 } | null {
-  const openMatch = TOOL_CALL_OPEN_RE.exec(segment);
-  const closeMatch = TOOL_CALL_CLOSE_RE.exec(segment);
+  const masked = cdataMaskedLower(segment);
+  const openMatch = TOOL_CALL_OPEN_RE.exec(masked);
+  const closeMatch = TOOL_CALL_CLOSE_RE.exec(masked);
   if (!(openMatch && closeMatch)) {
     return null;
   }
 
   const openIndex = openMatch.index;
-  const [openTag] = openMatch;
+  const openTag = segment.slice(openIndex, openIndex + openMatch[0].length);
   const openEnd = openIndex + openTag.length;
 
   // Prefer the last closing tag to avoid early matches if nested content
   // includes a literal "</tool_call>" string.
-  const closeIndex = segment.toLowerCase().lastIndexOf("</tool_call");
+  const closeIndex = masked.lastIndexOf("</tool_call");
   if (closeIndex === -1) {
     return null;
   }
@@ -167,7 +168,7 @@ function extractParameters(
 ): Record<string, unknown> {
   const args = Object.create(null) as Record<string, unknown>;
 
-  const lower = xml.toLowerCase();
+  const lower = cdataMaskedLower(xml);
   let index = 0;
   while (true) {
     const lt = lower.indexOf("<", index);
@@ -273,7 +274,7 @@ export function findImplicitCallOpenIndices(lowerText: string): number[] {
 }
 
 function splitImplicitCallBlocks(xml: string): string[] {
-  const lower = xml.toLowerCase();
+  const lower = cdataMaskedLower(xml);
   const starts = findImplicitCallOpenIndices(lower);
   if (starts.length === 0) {
     return [];
@@ -339,7 +340,7 @@ export function splitImplicitCallAndTail(
     ? (getAttributeValue(openingTag, "name") ?? getShorthandValue(openingTag))
     : null;
   const schemaParamNames = buildSchemaParamNameMap(openingToolName, tools);
-  const lowerCallBlock = callBlock.toLowerCase();
+  const lowerCallBlock = cdataMaskedLower(callBlock);
   let consumed = 0;
 
   if (openingTag) {
@@ -414,7 +415,7 @@ function parseQwen3CoderToolParserClosedMatches(
   | Array<{ toolName: string; args: Record<string, unknown> }>
   | null
   | undefined {
-  const callBlockMatches = Array.from(inner.matchAll(CALL_BLOCK_RE));
+  const callBlockMatches = matchAllOutsideCdata(inner, CALL_BLOCK_RE);
   if (callBlockMatches.length === 0) {
     return;
   }
@@ -426,8 +427,8 @@ function parseQwen3CoderToolParserClosedMatches(
     inner.slice(0, firstClosedStart)
   ).filter((block) => block.trim().length > 0);
   for (const match of callBlockMatches) {
-    const callBlock = match[0] ?? "";
-    const startIndex = match.index ?? -1;
+    const callBlock = match.text;
+    const startIndex = match.index;
     if (!callBlock || startIndex < 0) {
       continue;
     }
