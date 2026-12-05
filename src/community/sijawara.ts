@@ -45,9 +45,7 @@ export const sijawaraDetailedXmlToolMiddleware = createToolMiddleware({
     ===============================
     - Use the XML-like format for tool calls:
       <tool_name>
-        <parameter_name>
-          value
-        </parameter_name>
+        <parameter_name>value</parameter_name>
         ...
       </tool_name>
 
@@ -57,15 +55,9 @@ export const sijawaraDetailedXmlToolMiddleware = createToolMiddleware({
     - For array/multiple values, repeat the parameter for each value.
     - Example:
       <send_messages>
-        <recipient>
-          alice@example.com
-        </recipient>
-        <recipient>
-          bob@example.com
-        </recipient>
-        <message>
-          Hello!
-        </message>
+        <recipient>alice@example.com</recipient>
+        <recipient>bob@example.com</recipient>
+        <message>Hello!</message>
       </send_messages>
 
     ===============================
@@ -74,9 +66,7 @@ export const sijawaraDetailedXmlToolMiddleware = createToolMiddleware({
     - For single values, use one parameter block.
     - Example:
       <get_weather>
-        <location>
-          San Francisco
-        </location>
+        <location>San Francisco</location>
       </get_weather>
 
     ===============================
@@ -84,6 +74,8 @@ export const sijawaraDetailedXmlToolMiddleware = createToolMiddleware({
     ===============================
     - First line: tool (function) name in angle brackets.
     - Parameters: each on their own line, in angle brackets, with name and value.
+    - Write each value directly between its tags, with no padding: everything
+      between the tags, including spaces and line breaks, is part of the value.
     - Include all required parameters. If info is missing, ask the user.
     - Do NOT use JSON—use only the specified XML-like format for tool calls.
     - If no call is needed, reply without a tool call.`;
@@ -116,23 +108,21 @@ export const sijawaraConciseXmlToolMiddleware = createToolMiddleware({
     - Use the XML-like format for tool calls:
 
       <tool_name>
-        <parameter_name>
-          value
-        </parameter_name>
+        <parameter_name>value</parameter_name>
         ...
       </tool_name>
 
     - First line: the tool (function) name in angle brackets.
     - Parameters: each in their own angle brackets with name and value.
+    - Write each value directly between its tags, with no padding: everything
+      between the tags, including spaces and line breaks, is part of the value.
     - Include all required parameters. If info is missing, ask the user.
     - Do NOT use JSON. Use only the specified XML-like format.
     - If no call is needed, reply without a tool call.
 
     Example:
     <get_weather>
-      <location>
-        San Francisco
-      </location>
+      <location>San Francisco</location>
     </get_weather>`;
 
       const inputExamplesText = renderSijawaraInputExamples(tools);

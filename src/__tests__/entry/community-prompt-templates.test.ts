@@ -80,6 +80,34 @@ describe("community middleware prompt templates", () => {
     expect(text).toContain("<function=computer>");
   });
 
+  it.each([
+    ["sijawaraDetailedXmlToolMiddleware", sijawaraDetailedXmlToolMiddleware],
+    ["sijawaraConciseXmlToolMiddleware", sijawaraConciseXmlToolMiddleware],
+  ])("%s shows values inline, without padding", async (_name, middleware) => {
+    // morph-xml keeps string values exactly, so a prompt that shows values on
+    // their own indented line makes models send that whitespace as data.
+    const transformParams = requireTransformParams(middleware.transformParams);
+    const out = await transformParams({
+      params: {
+        prompt: [],
+        tools: [
+          {
+            type: "function",
+            name: "get_weather",
+            inputSchema: {
+              type: "object",
+              properties: { location: { type: "string" } },
+            },
+          },
+        ],
+      },
+    });
+    const text = String(out.prompt[0]?.content ?? "");
+    expect(text).toContain("<location>San Francisco</location>");
+    expect(text).toContain("<parameter_name>value</parameter_name>");
+    expect(text).not.toMatch(/<(location|parameter_name|recipient)>\s*\n/);
+  });
+
   it("sijawaraDetailedXmlToolMiddleware renders Input Examples", async () => {
     const tools: LanguageModelV4FunctionTool[] = [
       {
