@@ -503,6 +503,9 @@ describe("glm5Protocol streaming lifecycle", () => {
     const types = output.map((part) => part.type);
     expect(types.filter((type) => type === "tool-input-start")).toHaveLength(1);
     expect(types.filter((type) => type === "tool-input-end")).toHaveLength(1);
+    expect(extractToolInputDeltas(output).join("")).toBe(
+      '{"message":"still useful'
+    );
     expect(normalizeStreamToolCalls(output)).toEqual([]);
     expect(extractTextDeltas(output)).toBe("");
     expect(onError).toHaveBeenCalledWith(
