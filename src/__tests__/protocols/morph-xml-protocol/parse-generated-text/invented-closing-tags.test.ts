@@ -11,7 +11,9 @@ import {
  * ended with `</lines.length></p></text.length></3>`, closing tags the model
  * never wrote, invented by the repair for code such as `i < lines.length`,
  * `"<p>"` and `i <3`. No emitted value may hold text that is not in the
- * model output.
+ * model output: each value must be a verbatim slice of the raw text (the
+ * code itself holds `"</p>"`, so matching tags against the whole output
+ * would miss an invented `</p>`).
  */
 
 const writeTool = stringTool("write", "path", "content");
@@ -20,10 +22,22 @@ const code =
 
 const CLOSING_TAG_REGEX = /<\/[^>]+>/g;
 
+/** Closing tags in `value` beyond those in the raw text it was read from. */
 function inventedClosingTags(value: string, raw: string): string[] {
-  return (value.match(CLOSING_TAG_REGEX) ?? []).filter(
-    (tag) => !raw.includes(tag)
-  );
+  const start = raw.indexOf("<content>") + "<content>".length;
+  const region = raw.slice(start, start + value.length);
+  if (region === value) {
+    return [];
+  }
+  const available = region.match(CLOSING_TAG_REGEX) ?? [];
+  return (value.match(CLOSING_TAG_REGEX) ?? []).filter((tag) => {
+    const index = available.indexOf(tag);
+    if (index === -1) {
+      return true;
+    }
+    available.splice(index, 1);
+    return false;
+  });
 }
 
 describe("morph-xml: repairs never invent closing tags", () => {
@@ -42,6 +56,8 @@ describe("morph-xml: repairs never invent closing tags", () => {
     ],
   ])("%s: same calls in both modes, no invented tags", async (_label, raw) => {
     const generated = runGenerate(raw, [writeTool]);
+    // A dropped call must not pass for one without invented tags.
+    expect(generated.calls).toHaveLength(1);
     for (const call of generated.calls) {
       const { content } = call.input as { content: string };
       expect(inventedClosingTags(content, raw)).toEqual([]);
