@@ -1,5 +1,11 @@
+import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import { convertReadableStreamToArray } from "@ai-sdk/provider-utils/test";
 import { describe, expect, it } from "vitest";
 import { yamlXmlProtocol } from "../../../../core/protocols/yaml-xml/protocol";
+import {
+  createChunkedStream,
+  pipeWithTransformer,
+} from "../../../test-helpers";
 import { basicTools } from "./shared";
 
 describe("yamlXmlProtocol formatToolCall", () => {
@@ -60,5 +66,101 @@ describe("yamlXmlProtocol formatTools", () => {
 
     expect(formatted).toContain("get_weather");
     expect(formatted).toContain("get_location");
+  });
+});
+
+describe("yamlXmlProtocol formatToolCall round trip", () => {
+  const permissiveTool: LanguageModelV4FunctionTool = {
+    type: "function",
+    name: "probe",
+    inputSchema: { type: "object", additionalProperties: true },
+  };
+  const tools = [permissiveTool];
+
+  function generateInputs(text: string): unknown[] {
+    return yamlXmlProtocol()
+      .parseGeneratedText({ text, tools, options: {} })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => JSON.parse((part as { input: string }).input));
+  }
+
+  async function streamInputs(text: string): Promise<unknown[]> {
+    const out = await convertReadableStreamToArray(
+      pipeWithTransformer(
+        createChunkedStream(text),
+        yamlXmlProtocol().createStreamParser({ tools, options: {} })
+      )
+    );
+    return out
+      .filter((part) => part.type === "tool-call")
+      .map((part) => JSON.parse((part as { input: string }).input));
+  }
+
+  function format(input: unknown): string {
+    return yamlXmlProtocol().formatToolCall({
+      type: "tool-call",
+      toolCallId: "call-1",
+      toolName: "probe",
+      // The AI SDK hands earlier calls' input over as an object in history.
+      input: input as string,
+    });
+  }
+
+  const sample = {
+    markup: "</probe>",
+    opening: "<probe>",
+    spacedClose: "a </ probe > b",
+    inline: "a </probe> b",
+    multiline: "one\n</probe>\n<probe>\ntwo\n",
+    entities: "One &amp; two &lt;b&gt; &quot;",
+    html: '<p class="x">&amp;</p>',
+    code: "\n\tif (a < b) {\n\t\treturn x && y;\n\t}\n\n",
+    trailingNewline: "line\n",
+    padded: "  padded  ",
+    numericString: "000123",
+    nullString: "null",
+    empty: "",
+    nothing: null,
+    emptyList: [],
+    emptyObject: {},
+    nested: { a: 0, b: [{ c: [1, { d: null }], e: "</probe>" }] },
+    flag: false,
+    count: -12.5,
+    도시: "서울",
+    after: "kept",
+  };
+
+  it("reads an object input back exactly (AI SDK history shape)", async () => {
+    const text = format(sample);
+    expect(text).not.toContain("value:");
+    expect(generateInputs(text)).toEqual([sample]);
+    expect(await streamInputs(text)).toEqual([sample]);
+  });
+
+  it("reads a JSON string input back exactly", async () => {
+    const text = format(JSON.stringify(sample));
+    expect(generateInputs(text)).toEqual([sample]);
+    expect(await streamInputs(text)).toEqual([sample]);
+  });
+
+  it("formats every tool's object input instead of a `value:` wrapper", () => {
+    const text = format({ path: "test/sort.test.js", offset: 1, limit: 50 });
+    expect(text).toBe(
+      "<probe>\npath: test/sort.test.js\noffset: 1\nlimit: 50\n</probe>"
+    );
+  });
+
+  it("keeps the tool's own tags out of the raw text", () => {
+    const text = format({ v: "a </probe> b <probe> c" });
+    const body = text.slice("<probe>".length, -"</probe>".length);
+    expect(body).not.toContain("</probe");
+    expect(body).not.toContain("<probe");
+    expect(generateInputs(text)).toEqual([{ v: "a </probe> b <probe> c" }]);
+  });
+
+  it("formats null and non-object inputs as an empty call", () => {
+    for (const value of [null, undefined, "not json", "[1,2]", "3"]) {
+      expect(generateInputs(format(value))).toEqual([{}]);
+    }
   });
 });
