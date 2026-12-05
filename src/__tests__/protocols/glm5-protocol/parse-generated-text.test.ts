@@ -1,7 +1,13 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { describe, expect, it, vi } from "vitest";
 import { glm5Protocol } from "../../../core/protocols/glm5/protocol";
-import { glm5Tools, normalizeContentToolCalls, toolCallInput } from "./shared";
+import { runProtocolTextDeltaStream } from "../cross-protocol/tool-input/streaming-events.shared";
+import {
+  glm5Tools,
+  normalizeContentToolCalls,
+  normalizeStreamToolCalls,
+  toolCallInput,
+} from "./shared";
 
 const typedCall = [
   "<tool_call>typed_action",
@@ -161,8 +167,33 @@ describe("glm5Protocol anchored bare-call fallback", () => {
 });
 
 describe("glm5Protocol string whitespace handling", () => {
-  it("removes newline layout indentation but preserves intentional inline spaces", () => {
-    const output = glm5Protocol().parseGeneratedText({
+  it("keeps string values exactly as written by default", async () => {
+    const value = "\n\tif (x < 1) {\n\t\treturn a;\n\t}\n\n";
+    const text = [
+      "<tool_call>echo",
+      "<arg_key>message</arg_key>",
+      `<arg_value>${value}</arg_value>`,
+      "</tool_call>",
+    ].join("");
+    expect(
+      toolCallInput(
+        glm5Protocol().parseGeneratedText({ text, tools: glm5Tools })
+      )
+    ).toEqual({ message: value });
+    const streamed = await runProtocolTextDeltaStream({
+      protocol: glm5Protocol(),
+      tools: glm5Tools,
+      chunks: text.split(""),
+    });
+    expect(normalizeStreamToolCalls(streamed)).toEqual([
+      { toolName: "echo", input: { message: value } },
+    ]);
+  });
+
+  it("removes newline layout indentation when configured, but keeps inline spaces", () => {
+    const output = glm5Protocol({
+      stringBoundaryNormalization: "layout",
+    }).parseGeneratedText({
       text: [
         "<tool_call>echo",
         "<arg_key>message</arg_key>",

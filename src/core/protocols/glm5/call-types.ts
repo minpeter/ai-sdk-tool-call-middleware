@@ -11,7 +11,13 @@ export interface Glm5ProtocolOptions {
    * `responseData` without evaluating or completing arbitrary expressions.
    */
   recoverOpaqueObjectReferences?: boolean;
-  /** Remove only newline-based XML layout indentation from string values. */
+  /**
+   * `preserve` (default) keeps string values exactly as the model wrote them,
+   * as the GLM chat template writes them (`<arg_value>{{ v }}</arg_value>`).
+   * `layout` also removes a leading line break plus indentation and a
+   * trailing line break plus indentation, for models that lay values out on
+   * their own lines.
+   */
   stringBoundaryNormalization?: Glm5StringBoundaryNormalization;
   /**
    * Emit a closed, well-formed call whose name matches no declared tool as a
@@ -60,7 +66,7 @@ export function resolveGlm5ProtocolOptions(
     recoverIncompleteToolCalls: options?.recoverIncompleteToolCalls !== false,
     recoverNames: options?.recoverNames !== false,
     stringBoundaryNormalization:
-      options?.stringBoundaryNormalization ?? "layout",
+      options?.stringBoundaryNormalization ?? "preserve",
     surfaceUndeclaredToolCalls: options?.surfaceUndeclaredToolCalls === true,
   };
 }
