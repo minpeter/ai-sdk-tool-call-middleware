@@ -39,14 +39,9 @@ export function recordElementText(
 }
 
 /**
- * The text of an element read as a string value: decoded when the model
- * XML-escaped all of it, otherwise as written. Undefined unless the element
- * holds only text.
+ * The decoded text of an element whose only content the model XML-escaped,
+ * or undefined when its text is read as written.
  */
-export function stringElementText(node: RXMLNode): string | undefined {
-  const [only] = node.children;
-  if (node.children.length !== 1 || typeof only !== "string") {
-    return;
-  }
-  return decodedTextByNode.get(node) ?? only;
+export function decodedElementText(node: RXMLNode): string | undefined {
+  return decodedTextByNode.get(node);
 }

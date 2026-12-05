@@ -10,7 +10,7 @@ import {
 } from "../../schema-coerce";
 import { nullableBranch } from "../../schema-coerce/nullable";
 import { isPrototypeSensitiveKey } from "../../shared/prototype-keys";
-import { stringElementText } from "../core/element-text";
+import { decodedElementText } from "../core/element-text";
 import type { RXMLNode } from "../core/types";
 import { RXMLCoercionError } from "../errors/types";
 import {
@@ -95,8 +95,9 @@ function getNodeValue(
     return "";
   }
   if (children.length === 1 && typeof children[0] === "string") {
-    return isStringValueSchema(nodeSchema)
-      ? (stringElementText(node) ?? children[0])
+    const decoded = decodedElementText(node);
+    return decoded !== undefined && isStringValueSchema(nodeSchema)
+      ? decoded
       : children[0];
   }
   return processComplexContent(children, nodeSchema, textNodeName);

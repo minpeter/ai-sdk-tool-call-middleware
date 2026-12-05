@@ -22,7 +22,8 @@ function readItem(
   if (!isStringValueSchema(itemSchema)) {
     return processItemValue(item, textNodeName);
   }
-  // String items keep their text as written (CDATA keeps edge whitespace).
+  // String items keep their text: as written, or decoded when the model
+  // escaped all of it (see element-text). CDATA keeps edge whitespace.
   const record = asRecord(item);
   if (record && Object.hasOwn(record, textNodeName)) {
     return record[textNodeName];
