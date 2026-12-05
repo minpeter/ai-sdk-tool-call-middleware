@@ -60,6 +60,40 @@ describe("nullable schema shapes", () => {
     expect(
       coerceBySchema("", { anyOf: [{ enum: ["a", ""] }, { type: "null" }] })
     ).toBe("");
+    // Non-string schemas wrapped in `allOf` or combining `type` + `anyOf`
+    // must coerce empty strings to `null` rather than leaving `""`.
+    expect(
+      coerceBySchema("", {
+        anyOf: [{ type: "null" }, { allOf: [{ type: "number" }, { minimum: 0 }] }],
+      })
+    ).toBeNull();
+    expect(
+      coerceBySchema("", {
+        anyOf: [
+          { type: "null" },
+          { type: "number", anyOf: [{ minimum: 0 }, { maximum: -10 }] },
+        ],
+      })
+    ).toBeNull();
+    expect(
+      coerceBySchema("", {
+        anyOf: [
+          { type: "null" },
+          {
+            type: "object",
+            properties: { a: { type: "number" } },
+            anyOf: [{ required: ["a"] }],
+          },
+        ],
+      })
+    ).toBeNull();
+  });
+
+  it("does not stack-overflow on cyclic nullable schemas", () => {
+    const circ: Record<string, unknown> = { anyOf: [{ type: "null" }] };
+    (circ.anyOf as unknown[]).push(circ);
+    expect(coerceBySchema("", circ)).toBeNull();
+    expect(coerceBySchema("hello", circ)).toBe("hello");
   });
 });
 

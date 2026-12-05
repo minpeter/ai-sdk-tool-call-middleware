@@ -66,7 +66,7 @@ export function renderQwen3CoderTagOpen(
 ): string {
   return QWEN3CODER_BARE_NAME_RE.test(name)
     ? `<${tagName}=${name}>`
-    : `<${tagName}="${escapeXmlMinimalAttr(name, '"')}">`;
+    : `<${tagName}="${escapeXmlMinimalAttr(name, '"').replaceAll(">", "&gt;")}">`;
 }
 
 /** One `<parameter=name>` block holding an already-serialized value. */

@@ -277,4 +277,176 @@ describe.each(protocols)("%s fully escaped values", (_name, protocol) => {
       expect(joinedDeltas(streamed.parts)).toBe(finalInput(streamed.parts));
     }
   });
+
+  it("keeps streaming deltas monotonic for untyped CDATA/entity/surrogate prefixes, allOf schemas, and strict key renames", async () => {
+    const extraTools: LanguageModelV4FunctionTool[] = [
+      { type: "function", name: "loose", inputSchema: { type: "object" } },
+      {
+        type: "function",
+        name: "allof_fn",
+        inputSchema: {
+          allOf: [
+            {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                mode: { type: "string", nullable: true },
+                status: { type: "string", enum: ["foo bar"] },
+              },
+            },
+          ],
+        } as LanguageModelV4FunctionTool["inputSchema"],
+      },
+      {
+        type: "function",
+        name: "strict",
+        inputSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: { user_id: { type: "boolean" } },
+          required: ["user_id"],
+        },
+      },
+    ];
+    const cases: {
+      chunks: string[];
+      expected: Record<string, unknown>;
+      toolName: string;
+    }[] = [
+      {
+        toolName: "loose",
+        chunks: [
+          "<tool_call><function=loose><parameter=x><![CDATA[123]]>",
+          "abc</parameter></function></tool_call>",
+        ],
+        expected: { x: "123abc" },
+      },
+      {
+        toolName: "loose",
+        chunks: [
+          "<tool_call><function=loose><parameter=x><![CDATA[true]]>",
+          "ly</parameter></function></tool_call>",
+        ],
+        expected: { x: "truely" },
+      },
+      {
+        toolName: "loose",
+        chunks: [
+          '<tool_call><function=loose><parameter=x><![CDATA[{"a":1}]]>',
+          " extra</parameter></function></tool_call>",
+        ],
+        expected: { x: '{"a":1} extra' },
+      },
+      {
+        toolName: "loose",
+        chunks: [
+          "<tool_call><function=loose><parameter=x>123<",
+          "b>hi</b></parameter></function></tool_call>",
+        ],
+        expected: { x: "123<b>hi</b>" },
+      },
+      {
+        toolName: "loose",
+        chunks: [
+          "<tool_call><function=loose><parameter=x>123&",
+          "amp;foo</parameter></function></tool_call>",
+        ],
+        expected: { x: "123&foo" },
+      },
+      {
+        toolName: "loose",
+        chunks: [
+          "<tool_call><function=loose><parameter=x>&#49;",
+          "</parameter></function></tool_call>",
+        ],
+        expected: { x: 1 },
+      },
+      {
+        toolName: "loose",
+        chunks: [
+          "<tool_call><function=loose><parameter=x>123\uD83D",
+          "\uDE00</parameter></function></tool_call>",
+        ],
+        expected: { x: "123😀" },
+      },
+      {
+        toolName: "allof_fn",
+        chunks: [
+          "<tool_call><function=allof_fn><parameter=mode>nu",
+          'll</parameter><parameter=status>"foo',
+          ' bar"</parameter></function></tool_call>',
+        ],
+        expected: { mode: null, status: "foo bar" },
+      },
+      {
+        toolName: "strict",
+        chunks: [..."<tool_call><function=strict><parameter=userId>true</parameter></function></tool_call>"],
+        expected: { user_id: true },
+      },
+    ];
+    for (const { chunks, expected, toolName } of cases) {
+      const text = chunks.join("");
+      expect(generateOutput(protocol, text, extraTools).calls).toEqual([
+        { toolName, input: expected },
+      ]);
+      const errors: string[] = [];
+      const stream = new ReadableStream<LanguageModelV4StreamPart>({
+        start(controller) {
+          for (const chunk of chunks) {
+            controller.enqueue({ type: "text-delta", id: "t", delta: chunk });
+          }
+          controller.enqueue({
+            type: "finish",
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: {
+              inputTokens: {
+                total: 0,
+                noCache: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              outputTokens: { total: 0, text: 0, reasoning: 0 },
+            },
+          });
+          controller.close();
+        },
+      });
+      const parts: LanguageModelV4StreamPart[] = [];
+      const reader = stream
+        .pipeThrough(
+          protocol.createStreamParser({
+            tools: extraTools,
+            options: { onError: (m) => errors.push(m) },
+          })
+        )
+        .getReader();
+      while (true) {
+        const next = await reader.read();
+        if (next.done) {
+          break;
+        }
+        parts.push(next.value);
+      }
+      expect(errors, text).toEqual([]);
+      expect(joinedDeltas(parts), text).toBe(finalInput(parts));
+      expect(JSON.parse(finalInput(parts) ?? "{}"), text).toEqual(expected);
+    }
+  });
+
+  it("escapes `>` in quoted tool names so formatToolCall round-trips", () => {
+    const gtTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "a>b",
+      inputSchema: { type: "object", properties: { x: { type: "string" } } },
+    };
+    const formatted = protocol.formatToolCall({
+      type: "tool-call",
+      toolCallId: "call-gt",
+      toolName: "a>b",
+      input: JSON.stringify({ x: "1" }),
+    });
+    expect(generateOutput(protocol, formatted, [gtTool]).calls).toEqual([
+      { toolName: "a>b", input: { x: "1" } },
+    ]);
+  });
 });

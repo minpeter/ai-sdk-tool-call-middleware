@@ -239,7 +239,8 @@ export function parseQwen3CoderGeneratedText({
             [parsed],
             full,
             "Could not process qwen3CoderProtocol <function> call; keeping original text."
-          )
+          ) &&
+          !parsed.truncated
         ) {
           pushRecoveredTrailingText(trailingText, full);
         }

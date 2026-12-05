@@ -170,21 +170,55 @@ function propertyPartialProgressMode(
   return isPlainStringSchemaRecord(u) ? "string" : "defer";
 }
 
+function collectTopLevelObjectSchemas(
+  schema: Record<string, unknown>
+): Record<string, unknown>[] {
+  const objects: Record<string, unknown>[] = [schema];
+  if (Array.isArray(schema.allOf)) {
+    for (const subSchema of schema.allOf) {
+      const unwrapped = unwrapJsonSchema(subSchema);
+      if (isRecord(unwrapped)) {
+        objects.push(unwrapped);
+      }
+    }
+  }
+  return objects;
+}
+
 function paramPartialProgressMode(
   schema: Record<string, unknown>,
   paramName: string
 ): Qwen3CoderPartialProgressMode {
   const declared: unknown[] = [];
-  const { properties } = schema;
-  if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
-    declared.push(properties[paramName]);
+  let hasBooleanAdditional = false;
+  let hasStrictRequiredKeys = false;
+  for (const obj of collectTopLevelObjectSchemas(schema)) {
+    const { properties } = obj;
+    if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
+      declared.push(properties[paramName]);
+    }
+    declared.push(
+      ...getPatternSchemasForKey(obj.patternProperties, paramName)
+    );
+    if (
+      obj.additionalProperties === false &&
+      Array.isArray(obj.required) &&
+      obj.required.length > 0
+    ) {
+      hasStrictRequiredKeys = true;
+    }
+    if (typeof obj.additionalProperties === "boolean") {
+      hasBooleanAdditional = true;
+    }
   }
-  declared.push(
-    ...getPatternSchemasForKey(schema.patternProperties, paramName)
-  );
   if (declared.length === 0) {
+    if (hasStrictRequiredKeys) {
+      // `applyStrictRequiredKeyRename` may rename an undeclared key to a
+      // required property with a non-string schema (e.g. `userId` -> `user_id`).
+      return "defer";
+    }
     const additional = schema.additionalProperties;
-    if (typeof additional === "boolean") {
+    if (hasBooleanAdditional) {
       return "string";
     }
     if (!isRecord(additional)) {
@@ -286,7 +320,7 @@ const UNTYPED_NUMERIC_PREFIX_RE = /^-?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d*)?)?\s*$/;
  * object, boolean or number once complete (see `coerceStringWithoutSchema`),
  * so streaming it as a JSON string now would not extend to the final input.
  */
-function mayCoerceUntypedParamValue(partial: string): boolean {
+export function mayCoerceUntypedParamValue(partial: string): boolean {
   const trimmedStart = partial.trimStart();
   return (
     trimmedStart.length === 0 ||
@@ -317,5 +351,9 @@ export function stableQwen3CoderParamValuePrefix(
   }
   const open = partial.indexOf("<", partial.lastIndexOf(">") + 1);
   const settled = open === -1 ? partial : partial.slice(0, open);
-  return stableFullyXmlEscapedPrefix(settled);
+  const prefix = stableFullyXmlEscapedPrefix(settled);
+  if (kind === "untyped" && mayCoerceUntypedParamValue(prefix)) {
+    return null;
+  }
+  return prefix;
 }

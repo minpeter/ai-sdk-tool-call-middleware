@@ -15,6 +15,7 @@ import {
   SALVAGE_MARKUP_ONLY_TEXT_REGEX,
   TOOL_CALL_CLOSE_RE,
 } from "./call-syntax";
+import { maskCdataSections } from "./cdata";
 import {
   hasProseOutsideXmlCalls,
   serializeQwenToolParserCalls,
@@ -80,14 +81,15 @@ export function createQwenStreamFinishReporting({
     controller: StreamController,
     rawToolCall: string
   ): boolean => {
-    const synthetic = TOOL_CALL_CLOSE_RE.test(rawToolCall)
-      ? rawToolCall
-      : `${rawToolCall}</tool_call>`;
+    const closed = TOOL_CALL_CLOSE_RE.test(maskCdataSections(rawToolCall));
+    const synthetic = closed ? rawToolCall : `${rawToolCall}</tool_call>`;
     if (hasProseOutsideXmlCalls(synthetic, tools)) {
       return false;
     }
-    const calls = parseQwen3CoderToolParserToolCallSegment(synthetic, tools);
-    if (!calls || calls.length === 0) {
+    const calls = parseQwen3CoderToolParserToolCallSegment(synthetic, tools, {
+      atEnd: !closed,
+    });
+    if (!calls || calls.length === 0 || calls.some((call) => call.truncated)) {
       return false;
     }
     const serializedCalls = serializeQwenToolParserCalls(calls, tools);

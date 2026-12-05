@@ -105,24 +105,51 @@ export function nullableBranch(s: Record<string, unknown>): unknown {
 }
 
 /** Whether some string value can satisfy the schema. */
-export function schemaAllowsStringType(schema: unknown): boolean {
+export function schemaAllowsStringType(
+  schema: unknown,
+  seen = new Set<object>()
+): boolean {
   const s = asRecord(schema);
   if (!s) {
     return true;
   }
+  if (seen.has(s)) {
+    return false;
+  }
+  seen.add(s);
   if ("const" in s) {
     return typeof s.const === "string";
   }
   if (Array.isArray(s.enum)) {
     return s.enum.some((v) => typeof v === "string");
   }
-  const branches = [s.anyOf, s.oneOf].find(Array.isArray);
-  if (branches) {
-    return branches.some(schemaAllowsStringType);
-  }
   const t = s.type;
-  if (t === undefined) {
-    return getSchemaType(s) === undefined;
+  if (t !== undefined) {
+    const typeAllowsString =
+      t === "string" || (Array.isArray(t) && t.includes("string"));
+    if (!typeAllowsString) {
+      return false;
+    }
   }
-  return t === "string" || (Array.isArray(t) && t.includes("string"));
+  if (
+    Array.isArray(s.allOf) &&
+    s.allOf.length > 0 &&
+    !s.allOf.every((branch) => schemaAllowsStringType(branch, new Set(seen)))
+  ) {
+    return false;
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = s[key];
+    if (
+      Array.isArray(branches) &&
+      branches.length > 0 &&
+      !branches.some((branch) => schemaAllowsStringType(branch, new Set(seen)))
+    ) {
+      return false;
+    }
+  }
+  if (t !== undefined) {
+    return true;
+  }
+  return getSchemaType(s) === undefined;
 }

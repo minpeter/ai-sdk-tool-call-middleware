@@ -150,5 +150,45 @@ describe.each(protocols)(
         );
       }
     });
+
+    it("keeps generate/stream parity for schema-param truncation and CDATA </tool_call> at finish", async () => {
+      const truncated =
+        '<tool_call name="write_file"><path>a.txt</path><content>abc';
+      expect(generateOutput(protocol, truncated, tools).calls).toEqual([]);
+      for (const size of [1, 7, truncated.length]) {
+        expect(
+          (await streamOutput(protocol, truncated, tools, size)).calls
+        ).toEqual([]);
+      }
+
+      const withCdata =
+        '<tool_call name="write_file"><path>a.txt</path><content><![CDATA[</tool_call>]]></content>';
+      const expected = [
+        {
+          toolName: "write_file",
+          input: { path: "a.txt", content: "</tool_call>" },
+        },
+      ];
+      expect(generateOutput(protocol, withCdata, tools).calls).toEqual(
+        expected
+      );
+      for (const size of [1, 7, withCdata.length]) {
+        expect(
+          (await streamOutput(protocol, withCdata, tools, size)).calls
+        ).toEqual(expected);
+      }
+    });
+
+    it("does not duplicate trailing text when a wrapperless call is truncated inside a parameter open tag", () => {
+      for (const text of [
+        "<function=write_file><parameter=path>a.txt</parameter><parameter=content",
+        "<function=write_file><parameter=path>a.txt</parameter><parameter>content",
+        "<function=write_file><parameter=path>a.txt</parameter><content",
+      ]) {
+        const out = generateOutput(protocol, text, tools);
+        expect(out.calls, text).toEqual([]);
+        expect(out.text, text).toBe(text);
+      }
+    });
   }
 );

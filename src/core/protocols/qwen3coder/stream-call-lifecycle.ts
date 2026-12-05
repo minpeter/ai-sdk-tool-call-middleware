@@ -30,6 +30,7 @@ import type {
 import {
   createQwen3CoderParamValueKindOf,
   createQwen3CoderPartialProgressModeOf,
+  mayCoerceUntypedParamValue,
   untypedParamValueKind,
 } from "./value-decoding";
 
@@ -99,6 +100,9 @@ export function createQwenStreamCallLifecycle({
     }
     const mode = getPartialProgressModeOf(toolName)(partial.name);
     if (mode === "defer") {
+      return null;
+    }
+    if (mode === "untyped" && mayCoerceUntypedParamValue(partial.value)) {
       return null;
     }
     if (mode === "nullable-string" && "null".startsWith(partial.value.trim())) {

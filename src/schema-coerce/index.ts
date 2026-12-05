@@ -250,6 +250,31 @@ function isNullText(value: string, valueSchema: unknown): boolean {
 
 const NOT_NULLABLE = Symbol("not-nullable");
 
+function resolveAcyclicNullableBranch(u: Record<string, unknown>): unknown {
+  const seen = new Set<object>([u]);
+  let current: unknown = nullableBranch(u);
+  while (current !== undefined) {
+    const unwrapped = unwrapJsonSchema(current);
+    if (
+      !unwrapped ||
+      typeof unwrapped !== "object" ||
+      Array.isArray(unwrapped)
+    ) {
+      return current;
+    }
+    if (seen.has(unwrapped)) {
+      return undefined;
+    }
+    seen.add(unwrapped);
+    const next = nullableBranch(unwrapped as Record<string, unknown>);
+    if (next === undefined) {
+      return unwrapped;
+    }
+    current = next;
+  }
+  return undefined;
+}
+
 /** Null handling for a schema that allows null, or NOT_NULLABLE to go on. */
 function coerceNullable(
   value: unknown,
@@ -258,7 +283,7 @@ function coerceNullable(
   if (!schemaAllowsNull(u)) {
     return NOT_NULLABLE;
   }
-  const branch = nullableBranch(u);
+  const branch = resolveAcyclicNullableBranch(u);
   if (value === null) {
     return null;
   }
