@@ -137,7 +137,7 @@ export function fillEmptyContainers(value: unknown, schema: unknown): unknown {
 }
 
 /** "array" or "object" when `schema` (or its nullable branch) is one. */
-function containerType(schema: unknown): "array" | "object" | undefined {
+export function containerType(schema: unknown): "array" | "object" | undefined {
   const direct = getSchemaType(schema);
   if (direct === "array" || direct === "object") {
     return direct;

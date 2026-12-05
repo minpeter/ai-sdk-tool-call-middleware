@@ -24,7 +24,6 @@ import {
   findPotentialLinePrefixedToolCallStart,
   findStreamingLinePrefixedToolCall,
 } from "./line-prefixed-tool-call";
-import { hasNonWhitespaceTopLevelText } from "./progress-analysis";
 import { parseXmlContentForStreamProgressWithMeta } from "./stream-progress";
 import {
   emitMorphToolInputProgressDelta,
@@ -44,6 +43,10 @@ import {
   createProcessBufferHandler,
   getToolCallContent,
 } from "./stream-state-machine";
+import {
+  unclosedToolBodyEnding,
+  withoutPartialClosingTag,
+} from "./tool-body-ending";
 import { findPotentialToolTagStart } from "./tool-call-finder";
 
 export function createMorphXmlStreamParser({
@@ -307,12 +310,26 @@ export function createMorphXmlStreamParser({
     const toolSchema = getMorphToolSchema(tools, currentToolCall.name);
     flushText(controller);
     try {
-      if (hasNonWhitespaceTopLevelText(unclosedContent)) {
+      // Same rule as the generate path: keep the call only when every
+      // argument element was closed and only the tool's closing tag is
+      // missing; a value cut off at finish never becomes a call.
+      const ending = unclosedToolBodyEnding(
+        unclosedContent,
+        currentToolCall.name,
+        toolSchema
+      );
+      if (ending !== "complete") {
         throw new Error(
-          "Cannot reconcile unclosed XML tool call with top-level plain text."
+          ending === "text"
+            ? "Cannot reconcile unclosed XML tool call with top-level plain text."
+            : "XML tool call ended before its last argument was closed."
         );
       }
-      const parsedResult = parse(unclosedContent, toolSchema, parseConfig);
+      const parsedResult = parse(
+        withoutPartialClosingTag(unclosedContent, currentToolCall.name),
+        toolSchema,
+        parseConfig
+      );
       const finalInput = stringifyToolInputWithSchema({
         toolName: currentToolCall.name,
         args: parsedResult,
