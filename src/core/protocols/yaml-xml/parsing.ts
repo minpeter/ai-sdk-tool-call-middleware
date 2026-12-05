@@ -1,7 +1,7 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import YAML from "yaml";
 import { isPrototypeSensitiveKey } from "../../../shared/prototype-keys";
-import { unescapeXml } from "../../../shared/xml-escape";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 import { safeToolCallMetadataText } from "../../utils/primitives/protocol-utils";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 
@@ -327,7 +327,11 @@ function parseXmlChildrenAsArgs(
     if (isPrototypeSensitiveKey(key)) {
       return null;
     }
-    mergeXmlChildArg(args, key, unescapeXml((match[2] ?? "").trim()));
+    mergeXmlChildArg(
+      args,
+      key,
+      decodeIfFullyXmlEscaped((match[2] ?? "").trim())
+    );
   }
 
   return args;
