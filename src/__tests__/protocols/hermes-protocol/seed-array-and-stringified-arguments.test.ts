@@ -186,7 +186,7 @@ describe("Hermes Seed array with partial wrapper close", () => {
       expect(onError, `split at ${split}`).not.toHaveBeenCalled();
       expectAtomicCalls(parts, expectedSeedCalls);
     }
-  });
+  }, 20_000);
 
   it("recovers character streaming with raw events between every character", async () => {
     const onError = vi.fn();

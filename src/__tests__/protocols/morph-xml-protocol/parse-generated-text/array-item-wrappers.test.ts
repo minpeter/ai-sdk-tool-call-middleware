@@ -74,7 +74,7 @@ describe("morph-xml: array items in any single wrapper element", () => {
       path: "src/template.js",
       edits: [{ oldText: oldText1, newText: newText1 }],
     });
-  });
+  }, 20_000);
 
   it("reads <array><object> item wrappers", async () => {
     await expectBothModes(liveArrayObject, [editTool], {

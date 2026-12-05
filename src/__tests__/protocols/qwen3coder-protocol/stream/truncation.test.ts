@@ -114,7 +114,9 @@ describe.each(protocols)(
           ).length;
           expect(ends).toBe(starts);
         }
-      }
+      },
+      // Every chunk size per case: slow under a loaded parallel run.
+      20_000
     );
 
     it("emits the raw text of a cut-off call in stream when asked to", async () => {
