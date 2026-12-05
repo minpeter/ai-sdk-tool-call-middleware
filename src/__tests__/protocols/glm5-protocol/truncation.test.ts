@@ -18,6 +18,18 @@ const tools: LanguageModelV4FunctionTool[] = [
       required: ["path", "content"],
     },
   },
+  {
+    type: "function",
+    name: "set_flags",
+    inputSchema: {
+      type: "object",
+      properties: {
+        count: { type: "integer" },
+        enabled: { type: "boolean" },
+        tags: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
 ];
 
 const WRITE =
@@ -112,6 +124,54 @@ describe("glm5 truncation at the end of the output", () => {
       `${WRITE}<arg_value>done</arg_value></tool_ca`,
       expected
     );
+  });
+
+  it("emits the call when a cut </tool_call> has the blanks a full one allows", async () => {
+    const expected = [
+      {
+        toolName: "write_file",
+        input: { path: "/tmp/a.txt", content: "done" },
+      },
+    ];
+    for (const cut of [
+      "</tool_call ",
+      "</tool_call\n",
+      "</ tool_call",
+      "</ tool_ca",
+      "< /tool_call",
+      "< ",
+    ]) {
+      await expectSameCalls(
+        `${WRITE}<arg_value>done</arg_value>${cut}`,
+        expected
+      );
+    }
+    // Not the start of `</tool_call>`: the call is still cut.
+    await expectSameCalls(`${WRITE}<arg_value>done</arg_value></tool `, []);
+  });
+
+  it("reports a cut value that does not parse as unfinished, not malformed", async () => {
+    for (const value of ["tr", '["a", "b', "12</arg_value> more"]) {
+      const key = value.startsWith("[")
+        ? "tags"
+        : value === "tr"
+          ? "enabled"
+          : "count";
+      const result = await expectSameCalls(
+        `<tool_call>set_flags<arg_key>${key}</arg_key><arg_value>${value}`,
+        []
+      );
+      expect(result.generated.dropReasons).toEqual(["unfinished-tool-call"]);
+      for (const streamed of result.streams) {
+        expect(streamed.dropReasons).toEqual(["unfinished-tool-call"]);
+      }
+    }
+    // An unknown tool is still malformed.
+    const unknown = await expectSameCalls(
+      "<tool_call>missing_tool<arg_key>a</arg_key><arg_value>b",
+      []
+    );
+    expect(unknown.generated.dropReasons).toEqual(["malformed-glm5-tool-call"]);
   });
 
   it("keeps earlier closed calls and drops only the cut one", async () => {
