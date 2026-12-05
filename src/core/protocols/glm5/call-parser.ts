@@ -23,6 +23,11 @@ interface Glm5CallBodyOptions {
    */
   allowUndeclaredTool?: boolean;
   body: string;
+  /**
+   * The body ends at the call's `</tool_call>`. Defaults to `complete`; a
+   * final parse of a call that was never closed passes false.
+   */
+  closedBody?: boolean;
   complete: boolean;
   protocolOptions: ResolvedGlm5ProtocolOptions;
   tools: LanguageModelV4FunctionTool[];
@@ -93,6 +98,10 @@ function resolveCallName(
   return null;
 }
 
+function endsAtToolCallClose(options: Glm5CallBodyOptions): boolean {
+  return options.closedBody ?? options.complete;
+}
+
 export function parseGlm5CallBody(
   options: Glm5CallBodyOptions
 ): Glm5CallSnapshot | null {
@@ -132,6 +141,7 @@ export function parseGlm5CallBody(
     args,
     argsStart: extractedName.argsStart,
     body: options.body,
+    closedBody: endsAtToolCallClose(options),
     complete: options.complete,
     protocolOptions: options.protocolOptions,
     recoveries,

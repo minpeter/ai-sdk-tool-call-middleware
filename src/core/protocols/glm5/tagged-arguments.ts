@@ -42,6 +42,7 @@ interface ParsedGlm5TaggedArguments {
 
 function findNextTaggedArgument(options: {
   body: string;
+  closedBody: boolean;
   complete: boolean;
   recoveries: string[];
   tagCursor: number;
@@ -84,10 +85,14 @@ function findNextTaggedArgument(options: {
   const valueCloseIndex = findGlm5StructuralValueClose(
     options.body,
     options.tags,
-    valueOpenIndex + 1
+    valueOpenIndex + 1,
+    options.closedBody
   );
   const valueClose = options.tags[valueCloseIndex];
   if (valueClose) {
+    if (valueClose.name === "arg_key") {
+      options.recoveries.push("recovered-arg-value-closed-by-arg-key-close");
+    }
     return {
       kind: "found",
       value: {
@@ -212,6 +217,8 @@ export function parseGlm5TaggedArguments(options: {
   args: Record<string, unknown>;
   argsStart: number;
   body: string;
+  /** The body ends at the call's `</tool_call>`, not at a cut or a chunk. */
+  closedBody: boolean;
   complete: boolean;
   protocolOptions: ResolvedGlm5ProtocolOptions;
   recoveries: string[];
@@ -224,6 +231,7 @@ export function parseGlm5TaggedArguments(options: {
   while (tagCursor < options.tags.length) {
     const found = findNextTaggedArgument({
       body: options.body,
+      closedBody: options.closedBody,
       complete: options.complete,
       recoveries: options.recoveries,
       tagCursor,
