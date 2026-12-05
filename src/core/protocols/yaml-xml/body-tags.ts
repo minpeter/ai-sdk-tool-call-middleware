@@ -124,6 +124,44 @@ export function matchClosingTag(
 }
 
 /**
+ * The self-closing tag `<name/>` at `at`, with a few blanks allowed before
+ * and after the name: the index after its `>`, -1 when there is none, or
+ * PARTIAL when the text ends before that is known. This is the yaml-xml tag
+ * grammar for both the body scanner and the tag finder.
+ */
+export function matchSelfClosingToolTag(
+  text: string,
+  at: number,
+  name: string
+): number {
+  const nameStart = skipTagBlanks(text, at + 1);
+  if (nameStart < 0) {
+    return -1;
+  }
+  if (nameStart >= text.length) {
+    return PARTIAL;
+  }
+  const nameEnd = matchTagName(text, nameStart, name);
+  if (nameEnd < 0) {
+    return nameEnd;
+  }
+  const slash = skipTagBlanks(text, nameEnd);
+  if (slash < 0) {
+    return -1;
+  }
+  if (slash >= text.length) {
+    return PARTIAL;
+  }
+  if (text.charCodeAt(slash) !== SLASH) {
+    return -1;
+  }
+  if (slash + 1 >= text.length) {
+    return PARTIAL;
+  }
+  return text.charCodeAt(slash + 1) === GT ? slash + 2 : -1;
+}
+
+/**
  * A known tool's open tag at `at`, in the shapes the tag finder accepts:
  * `<name>`, or a self-closing `<name/>` with blanks allowed around the name.
  * True, false, or PARTIAL when the text ends before that is known.
@@ -133,35 +171,16 @@ export function matchToolOpenTag(
   at: number,
   toolNames: ReadonlySet<string>
 ): boolean | typeof PARTIAL {
-  const nameStart = skipTagBlanks(text, at + 1);
-  if (nameStart < 0) {
-    return false;
-  }
-  if (nameStart >= text.length) {
-    return PARTIAL;
-  }
   let partial = false;
   for (const name of toolNames) {
-    const nameEnd = matchTagName(text, nameStart, name);
-    if (nameEnd === PARTIAL) {
-      partial = true;
-      continue;
-    }
-    if (nameEnd < 0) {
-      continue;
-    }
-    if (nameStart === at + 1 && text.charCodeAt(nameEnd) === GT) {
+    const nameEnd = matchTagName(text, at + 1, name);
+    if (nameEnd >= 0 && text.charCodeAt(nameEnd) === GT) {
       return true;
     }
-    const slash = skipTagBlanks(text, nameEnd);
-    if (slash < 0) {
-      continue;
-    }
-    if (slash + 1 >= text.length) {
-      partial ||= slash >= text.length || text.charCodeAt(slash) === SLASH;
-      continue;
-    }
-    if (text.charCodeAt(slash) === SLASH && text.charCodeAt(slash + 1) === GT) {
+    const end = matchSelfClosingToolTag(text, at, name);
+    if (end === PARTIAL) {
+      partial = true;
+    } else if (end >= 0) {
       return true;
     }
   }

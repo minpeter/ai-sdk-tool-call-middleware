@@ -76,19 +76,25 @@ async function stream(text: string, chunks?: string[]): Promise<Parsed> {
   };
 }
 
+/**
+ * Same calls and same visible text in both modes. Generate drops text parts
+ * that are only whitespace, so whitespace-only text between calls is passed
+ * separately as `generatedText`.
+ */
 async function expectBothModes(
   text: string,
   calls: Parsed["calls"],
-  visibleText = ""
+  visibleText = "",
+  generatedText = visibleText
 ) {
   const generated = generate(text);
   expect(generated.calls).toEqual(calls);
-  expect(generated.text.trim()).toBe(visibleText.trim());
+  expect(generated.text).toBe(generatedText);
   // One character at a time, and in a single chunk.
   for (const chunks of [undefined, [text]]) {
     const streamed = await stream(text, chunks);
     expect(streamed.calls).toEqual(calls);
-    expect(streamed.text.trim()).toBe(visibleText.trim());
+    expect(streamed.text).toBe(visibleText);
   }
 }
 
@@ -163,7 +169,8 @@ describe("yaml-xml: the tool's own tags inside values", () => {
     await expectBothModes(
       "<probe>\nv: a</probe> <probe>\nv: b</probe>\n<probe>v: c</probe>",
       [probe({ v: "a" }), probe({ v: "b" }), probe({ v: "c" })],
-      " \n"
+      " \n",
+      ""
     );
   });
 
@@ -171,8 +178,37 @@ describe("yaml-xml: the tool's own tags inside values", () => {
     await expectBothModes(
       "<probe>\nv: x\n</probe>\n<other>\nx: y\n</other>",
       [probe({ v: "x" }), { toolName: "other", input: { x: "y" } }],
-      "\n"
+      "\n",
+      ""
     );
+  });
+});
+
+describe("yaml-xml: one tag grammar inside a body and outside", () => {
+  it("does not take a self-closing tag with a line break or a long gap as a call anywhere", async () => {
+    for (const tag of ["<other\n/>", `<other${" ".repeat(20)}/>`]) {
+      await expectBothModes(tag, [], tag, tag);
+      // Inside a call's body it is not a call either, so it does not end
+      // the body; the call is cut at the end of the output.
+      await expectBothModes(
+        `<probe>\nv: 1\n${tag}\n`,
+        [],
+        "",
+        `<probe>\nv: 1\n${tag}\n`
+      );
+    }
+  });
+
+  it("takes the same self-closing tag as a call in a body and outside", async () => {
+    for (const tag of ["<other/>", "<other  />", "< other />"]) {
+      await expectBothModes(tag, [{ toolName: "other", input: {} }]);
+      await expectBothModes(
+        `<probe>\nv: 1\n${tag}\n`,
+        [probe({ v: "1" }), { toolName: "other", input: {} }],
+        "\n",
+        ""
+      );
+    }
   });
 });
 

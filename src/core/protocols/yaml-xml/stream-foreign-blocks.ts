@@ -4,7 +4,6 @@ import type {
 } from "@ai-sdk/provider";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { enqueueToolInputEndAndCall } from "../../utils/streaming/tool-input-streaming";
-import { findEarliestToolTag } from "../../utils/xml/xml-tool-tag-scanner";
 import type { ForeignToolCallPart } from "./foreign-recovery";
 import {
   FOREIGN_TOOL_CALL_CLOSE_RE,
@@ -12,6 +11,7 @@ import {
   findForeignToolCallOpenStart,
   recoverGatedForeignCalls,
 } from "./foreign-recovery";
+import { findEarliestYamlToolTag } from "./tag-finding";
 
 type StreamController =
   TransformStreamDefaultController<LanguageModelV4StreamPart>;
@@ -89,8 +89,8 @@ export function createYamlStreamForeignBlocks({
     if (start === -1) {
       return false;
     }
-    const { index: realTagIndex } = findEarliestToolTag(buffer, toolNames);
-    if (realTagIndex !== -1 && realTagIndex < start) {
+    const realTag = findEarliestYamlToolTag(buffer, toolNames);
+    if (realTag !== null && realTag.index < start) {
       return false;
     }
     const closeMatch = FOREIGN_TOOL_CALL_CLOSE_RE.exec(lower.slice(start));
@@ -106,7 +106,7 @@ export function createYamlStreamForeignBlocks({
       setBuffer(getBuffer().slice(end));
       return true;
     }
-    if (findEarliestToolTag(block.slice(1), toolNames).index !== -1) {
+    if (findEarliestYamlToolTag(block, toolNames, 1) !== null) {
       return false;
     }
     if (consumeSensitiveBlock(controller, block, start, end)) {
@@ -144,7 +144,7 @@ export function createYamlStreamForeignBlocks({
     const start = findForeignBlockHoldStart(buffer);
     if (
       start === null ||
-      findEarliestToolTag(buffer, toolNames).index <= start
+      (findEarliestYamlToolTag(buffer, toolNames)?.index ?? -1) <= start
     ) {
       return true;
     }

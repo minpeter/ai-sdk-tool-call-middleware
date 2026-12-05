@@ -1,5 +1,6 @@
-import { findNextToolTag } from "../../utils/xml/xml-tool-tag-scanner";
+import { findSelfClosingTag } from "../../utils/xml/xml-tool-tag-scanner";
 import { YamlBodyScanner } from "./body-scanner";
+import { matchSelfClosingToolTag } from "./body-tags";
 
 export interface ToolCallMatch {
   /**
@@ -26,6 +27,53 @@ interface NextToolTag {
 }
 
 /**
+ * The next `<name>` or self-closing `<name/>` at or after `from`, in the tag
+ * grammar the body scanner uses (`matchSelfClosingToolTag`). The shared
+ * scanner's pattern also takes line breaks and long runs of blanks around
+ * the name; those stay text here, so a body never runs past a tag that would
+ * start a call outside it.
+ */
+export function findNextYamlToolTag(
+  text: string,
+  from: number,
+  name: string
+): NextToolTag | null {
+  const openTag = `<${name}>`;
+  const openIndex = text.indexOf(openTag, from);
+  let self = findSelfClosingTag(text, name, from);
+  while (self !== null && (openIndex === -1 || self.index < openIndex)) {
+    if (matchSelfClosingToolTag(text, self.index, name) >= 0) {
+      return {
+        index: self.index,
+        length: self.length,
+        name,
+        selfClosing: true,
+      };
+    }
+    self = findSelfClosingTag(text, name, self.index + 1);
+  }
+  return openIndex === -1
+    ? null
+    : { index: openIndex, length: openTag.length, name, selfClosing: false };
+}
+
+/** The earliest tool tag of any name at or after `from` (see above). */
+export function findEarliestYamlToolTag(
+  text: string,
+  toolNames: readonly string[],
+  from = 0
+): NextToolTag | null {
+  let best: NextToolTag | null = null;
+  for (const name of toolNames) {
+    const next = findNextYamlToolTag(text, from, name);
+    if (next && (best === null || next.index < best.index)) {
+      best = next;
+    }
+  }
+  return best;
+}
+
+/**
  * Finds the earliest tool tag at or after a position. Each name's next tag
  * is cached and only searched again once the position passes it, so a full
  * left-to-right pass stays linear per tool name.
@@ -40,15 +88,7 @@ function createNextToolTagFinder(
     for (const name of toolNames) {
       let next = cache.get(name);
       if (next === undefined || (next !== null && next.index < from)) {
-        const match = findNextToolTag(text, from, name);
-        next = match
-          ? {
-              index: match.tagStart,
-              length: match.tagLength,
-              name,
-              selfClosing: match.isSelfClosing,
-            }
-          : null;
+        next = findNextYamlToolTag(text, from, name);
         cache.set(name, next);
       }
       if (next && (best === null || next.index < best.index)) {

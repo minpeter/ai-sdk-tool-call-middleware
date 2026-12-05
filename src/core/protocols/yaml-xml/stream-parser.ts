@@ -19,10 +19,7 @@ import {
   shouldEmitRawToolCallTextOnError,
   stringifyToolInputWithSchema,
 } from "../../utils/streaming/tool-input-streaming";
-import {
-  findEarliestToolTag,
-  findPotentialPartialToolTagStart,
-} from "../../utils/xml/xml-tool-tag-scanner";
+import { findPotentialPartialToolTagStart } from "../../utils/xml/xml-tool-tag-scanner";
 import type { ParserOptions } from "../protocol-interface";
 import type { YamlBodyScan } from "./body-scanner";
 import { YamlBodyScanner } from "./body-scanner";
@@ -35,6 +32,7 @@ import {
   YAML_BLOCK_SCALAR_HEADER_RE,
 } from "./parsing";
 import { createYamlStreamForeignBlocks } from "./stream-foreign-blocks";
+import { findEarliestYamlToolTag } from "./tag-finding";
 
 interface ActiveYamlToolCall {
   emittedInput: string;
@@ -397,15 +395,12 @@ export function createYamlXmlStreamParser({
       return true;
     }
 
-    const { index, name, selfClosing, tagLength } = findEarliestToolTag(
-      buffer,
-      toolNames
-    );
-
-    if (index === -1) {
+    const tag = findEarliestYamlToolTag(buffer, toolNames);
+    if (tag === null) {
       flushSafeText(controller);
       return false;
     }
+    const { index, name, selfClosing, length: tagLength } = tag;
 
     const heldFrom = parseNextToolTagInForeignBlock
       ? null
