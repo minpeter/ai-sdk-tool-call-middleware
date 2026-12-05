@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { coerceBySchema } from "../../schema-coerce";
+import { coerceBySchema, schemaAllowsNull } from "../../schema-coerce";
 
 // zod `.nullable()` emits `anyOf: [<branch>, { type: "null" }]`.
 const nullable = (branch: Record<string, unknown>) => ({
@@ -41,5 +41,38 @@ describe("coerceBySchema with nullable schemas", () => {
 
   it("leaves `null` text alone when the schema does not allow null", () => {
     expect(coerceBySchema("null", { type: "string" })).toBe("null");
+  });
+});
+
+describe("nullable schema shapes", () => {
+  it.each([
+    ["const: null", { anyOf: [{ type: "number" }, { const: null }] }],
+    ["enum: [null]", { anyOf: [{ type: "number" }, { enum: [null] }] }],
+    ["oneOf", { oneOf: [{ type: "number" }, { type: "null" }] }],
+  ])("recognizes a null branch written as %s", (_name, schema) => {
+    expect(coerceBySchema("null", schema)).toBeNull();
+    expect(coerceBySchema("5", schema)).toBe(5);
+  });
+
+  it("does not treat a type-less numeric enum as able to hold an empty string", () => {
+    const schema = { anyOf: [{ enum: [1, 2] }, { type: "null" }] };
+    expect(coerceBySchema("", schema)).toBeNull();
+    expect(
+      coerceBySchema("", { anyOf: [{ enum: ["a", ""] }, { type: "null" }] })
+    ).toBe("");
+  });
+});
+
+describe("schemaAllowsNull", () => {
+  it.each([
+    [{ type: "number", nullable: true }, true],
+    [{ const: null }, true],
+    [{ enum: ["a", null] }, true],
+    [{ anyOf: [{ type: "string" }, { type: "null" }] }, true],
+    [{ allOf: [{ type: ["string", "null"] }, { nullable: true }] }, true],
+    [{ type: "object" }, false],
+    [{ enum: ["a"] }, false],
+  ])("%j -> %s", (schema, expected) => {
+    expect(schemaAllowsNull(schema)).toBe(expected);
   });
 });

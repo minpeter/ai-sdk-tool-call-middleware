@@ -75,8 +75,6 @@ const expectedAlarmInput = {
   time: "07:30",
   days: ["mon", "tue", "wed", "thu", "fri"],
   volume: 0.8,
-  // Nullable strings intentionally preserve the model's literal "null";
-  // converting that spelling to null would be a separate coercion policy.
   // A literal `null` for a nullable field is null, not the string "null".
   label: null,
 };

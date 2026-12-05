@@ -4,6 +4,11 @@ import {
   parseXmlChildrenValue,
 } from "./loose-structured-string";
 import {
+  nullableBranch,
+  schemaAllowsNull,
+  schemaAllowsStringType,
+} from "./nullable";
+import {
   coercePrimitiveToString,
   coerceStringByEnumWhitespace,
   coerceStringToPrimitive,
@@ -24,6 +29,8 @@ import {
   applyStrictRequiredKeyRename,
   getStrictObjectSchemaInfo,
 } from "./strict-object-key-rename";
+
+export { schemaAllowsNull } from "./nullable";
 
 export function unwrapJsonSchema(schema: unknown): unknown {
   return unwrapSchema(schema);
@@ -226,55 +233,6 @@ function coerceByStrictAllOfObjectSchemas(
     }
   }
   return output;
-}
-
-function isNullSchema(schema: unknown): boolean {
-  const s = unwrapJsonSchema(schema);
-  if (!s || typeof s !== "object") {
-    return false;
-  }
-  const t = (s as Record<string, unknown>).type;
-  if (Array.isArray(t)) {
-    return t.length === 1 && t[0] === "null";
-  }
-  return t === "null";
-}
-
-function schemaAllowsNull(u: Record<string, unknown>): boolean {
-  if (u.nullable === true || u.type === "null") {
-    return true;
-  }
-  if (Array.isArray(u.type) && u.type.includes("null")) {
-    return true;
-  }
-  return [u.anyOf, u.oneOf].some(
-    (branches) => Array.isArray(branches) && branches.some(isNullSchema)
-  );
-}
-
-/** The only non-null branch of `anyOf`/`oneOf` (zod `.nullable()`), if any. */
-function nullableBranch(u: Record<string, unknown>): unknown {
-  for (const branches of [u.anyOf, u.oneOf]) {
-    if (!(Array.isArray(branches) && branches.some(isNullSchema))) {
-      continue;
-    }
-    const others = branches.filter((branch) => !isNullSchema(branch));
-    if (others.length === 1) {
-      return others[0];
-    }
-  }
-}
-
-function schemaAllowsStringType(schema: unknown): boolean {
-  const s = unwrapJsonSchema(schema);
-  if (!s || typeof s !== "object") {
-    return true;
-  }
-  const t = (s as Record<string, unknown>).type;
-  if (t === undefined) {
-    return getSchemaType(s) === undefined;
-  }
-  return t === "string" || (Array.isArray(t) && t.includes("string"));
 }
 
 /**
