@@ -350,6 +350,23 @@ export function recoverCompleteCallArrayBeforePartialEnd(
  * unbalanced, fails recovery, and the caller falls through to the error
  * fallback. Returns true when at least one call was emitted.
  */
+export function salvageCompleteToolCallsFromUnclosedBody(
+  rawToolCallContent: string,
+  tools: LanguageModelV4FunctionTool[],
+  toolCallEnd: string,
+  resolver: ProtocolToolCallResolver
+): ReturnType<typeof recoverKnownToolCallsFromText> {
+  const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+    rawToolCallContent,
+    toolCallEnd,
+    tools,
+    resolver
+  );
+  return arrayRecovery.matchedArrayShape
+    ? arrayRecovery.recoveredCalls
+    : recoverKnownToolCallsFromText(rawToolCallContent, tools, resolver);
+}
+
 function salvageIncompleteToolCalls(
   state: StreamState,
   controller: StreamController,
@@ -358,15 +375,12 @@ function salvageIncompleteToolCalls(
   toolCallEnd: string,
   resolver: ProtocolToolCallResolver
 ): boolean {
-  const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+  const recoveredCalls = salvageCompleteToolCallsFromUnclosedBody(
     rawToolCallContent,
-    toolCallEnd,
     tools,
+    toolCallEnd,
     resolver
   );
-  const recoveredCalls = arrayRecovery.matchedArrayShape
-    ? arrayRecovery.recoveredCalls
-    : recoverKnownToolCallsFromText(rawToolCallContent, tools, resolver);
   if (!recoveredCalls || recoveredCalls.length === 0) {
     return false;
   }

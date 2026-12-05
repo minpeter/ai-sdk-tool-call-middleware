@@ -14,6 +14,7 @@ import { processToolCallJson } from "./call-parsing";
 import {
   recoverCompleteCallArrayBeforePartialEnd,
   recoverCompleteKnownCallBeforeNestedStart,
+  salvageCompleteToolCallsFromUnclosedBody,
 } from "./stream-lifecycle";
 
 function dropSensitiveOrphanToolCall(options: {
@@ -143,6 +144,44 @@ function findUnclosedJsonToolCallStart(
   return startIndex;
 }
 
+function stripPartialEnd(body: string, toolCallEnd: string): string {
+  const max = Math.min(toolCallEnd.length - 1, body.length);
+  for (let length = max; length > 0; length -= 1) {
+    if (body.endsWith(toolCallEnd.slice(0, length))) {
+      return body.slice(0, -length);
+    }
+  }
+  return body;
+}
+
+/**
+ * The final `<tool_call>` never closed. Like the stream parser at finish,
+ * keep calls whose JSON is complete and whose leftovers are only markup
+ * (`{…}</｜DSML｜ parameter>`, `{…}</think>`, `{…}<tool_call>{…}`).
+ * Truncated JSON never resolves, so it stays text.
+ */
+function recoverUnclosedToolCalls(options: {
+  body: string;
+  resolveToolCall: ProtocolToolCallResolver;
+  toolCallEnd: string;
+  tools: LanguageModelV4FunctionTool[];
+}): { input: string; toolName: string }[] | null {
+  const json = stripPartialEnd(options.body, options.toolCallEnd);
+  if (!json.includes("<tool_call>")) {
+    const resolved = options.resolveToolCall(json, options.tools);
+    if (resolved.ok) {
+      return [{ input: resolved.input, toolName: resolved.toolName }];
+    }
+  }
+  const salvaged = salvageCompleteToolCallsFromUnclosedBody(
+    options.body,
+    options.tools,
+    options.toolCallEnd,
+    options.resolveToolCall
+  );
+  return salvaged && salvaged.length > 0 ? salvaged : null;
+}
+
 export function parseHermesGeneratedText({
   text,
   tools,
@@ -186,7 +225,24 @@ export function parseHermesGeneratedText({
           processedElements
         );
       }
-      addTextSegment(text.slice(unclosedStartIndex), processedElements);
+      const recoveredCalls = recoverUnclosedToolCalls({
+        body: text.slice(unclosedStartIndex + toolCallStart.length),
+        resolveToolCall,
+        toolCallEnd,
+        tools,
+      });
+      if (recoveredCalls) {
+        for (const call of recoveredCalls) {
+          processedElements.push({
+            type: "tool-call",
+            toolCallId: generateToolCallId(),
+            toolName: call.toolName,
+            input: call.input,
+          });
+        }
+      } else {
+        addTextSegment(text.slice(unclosedStartIndex), processedElements);
+      }
       currentIndex = text.length;
       break;
     }

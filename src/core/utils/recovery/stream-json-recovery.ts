@@ -32,7 +32,56 @@ type StreamController =
 interface HeldTextBlock {
   content: string;
   id: string;
-  startPart: LanguageModelV4StreamPart;
+  /** Null when held from the middle of a block that already started. */
+  startPart: LanguageModelV4StreamPart | null;
+}
+
+/** A block streaming through unheld, watched for a mid-block JSON call. */
+interface WatchedTextBlock {
+  id: string;
+  /** Text not yet forwarded: a possible `{"name":` prefix at its end. */
+  pending: string;
+  /** Text already forwarded, for the protocol's recovery gate. */
+  prefix: string;
+}
+
+const NAME_ENVELOPE_KEYS = ["name", "tool", "function"];
+const NAME_ENVELOPE_HEAD_REGEX = /^\{\s*"([A-Za-z]*)("?)\s*(:?)/;
+
+/**
+ * Where a bare `{"name": …` call candidate starts in `text`, and whether its
+ * head is complete (`{"name":`) or could still become one at the end of the
+ * text. Mirrors the name envelope the generate-side recovery accepts.
+ */
+function findNameEnvelopeStart(
+  text: string
+): { confirmed: boolean; index: number } | null {
+  let from = 0;
+  while (true) {
+    const index = text.indexOf("{", from);
+    if (index === -1) {
+      return null;
+    }
+    const head = NAME_ENVELOPE_HEAD_REGEX.exec(text.slice(index, index + 32));
+    if (head) {
+      const [whole, key = "", quote, colon] = head;
+      const atEnd = index + whole.length >= text.length;
+      if (colon && NAME_ENVELOPE_KEYS.includes(key)) {
+        return { confirmed: true, index };
+      }
+      const couldGrow =
+        atEnd &&
+        (quote
+          ? NAME_ENVELOPE_KEYS.includes(key)
+          : NAME_ENVELOPE_KEYS.some((name) => name.startsWith(key)));
+      if (couldGrow) {
+        return { confirmed: false, index };
+      }
+    } else if (text.slice(index).trim() === "{") {
+      return { confirmed: false, index };
+    }
+    from = index + 1;
+  }
 }
 
 function fenceStillViable(leading: string): boolean {
@@ -110,12 +159,18 @@ export function createStreamJsonRecoveryTransform({
   }
 
   let held: HeldTextBlock | null = null;
+  /** The forwarded text of a block held from its middle. */
+  let heldPrefix = "";
+  let watched: WatchedTextBlock | null = null;
+  let seenToolCall = false;
 
   const flushHeld = (controller: StreamController, closeBlock: boolean) => {
     if (!held) {
       return;
     }
-    controller.enqueue(held.startPart);
+    if (held.startPart) {
+      controller.enqueue(held.startPart);
+    }
     if (held.content.length > 0) {
       controller.enqueue({
         type: "text-delta",
@@ -174,7 +229,10 @@ export function createStreamJsonRecoveryTransform({
     if (!held) {
       return;
     }
-    if (allowsRecovery?.(held.content) === false) {
+    if (
+      allowsRecovery?.(held.content) === false ||
+      (!held.startPart && allowsRecovery?.(heldPrefix) === false)
+    ) {
       flushHeld(controller, closeBlock);
       return;
     }
@@ -185,13 +243,16 @@ export function createStreamJsonRecoveryTransform({
     const hasToolCall =
       recovered.kind === "recovered" &&
       recovered.content.some((part) => part.type === "tool-call");
-    if (recovered.kind === "recovered" && hasToolCall) {
+    if (
+      (recovered.kind === "recovered" && hasToolCall) ||
+      recovered.kind === "dropped-sensitive-candidate"
+    ) {
+      if (!held.startPart) {
+        // Held from mid-block: close the part that already streamed.
+        controller.enqueue({ type: "text-end", id: held.id });
+      }
       held = null;
-      emitRecoveredParts(controller, recovered);
-      return;
-    }
-    if (recovered.kind === "dropped-sensitive-candidate") {
-      held = null;
+      seenToolCall ||= hasToolCall;
       emitRecoveredParts(controller, recovered);
       return;
     }
@@ -221,6 +282,94 @@ export function createStreamJsonRecoveryTransform({
     return recoverableTagStillViable(leading);
   };
 
+  const flushWatched = (controller: StreamController) => {
+    if (watched && watched.pending.length > 0) {
+      controller.enqueue({
+        type: "text-delta",
+        id: watched.id,
+        delta: watched.pending,
+      });
+    }
+    watched = null;
+  };
+
+  /**
+   * Generate recovers a bare `{"name": …}` call anywhere in a text without
+   * protocol calls. A block that did not start like a call is forwarded as
+   * it streams, but once such a candidate starts in it (and no tool call has
+   * been seen) the rest of the block is held and recovered at its end.
+   */
+  const watchDelta = (controller: StreamController, delta: string) => {
+    if (!watched) {
+      return;
+    }
+    watched.pending += delta;
+    const found = seenToolCall ? null : findNameEnvelopeStart(watched.pending);
+    const forwardUntil = found ? found.index : watched.pending.length;
+    if (forwardUntil > 0) {
+      const forwarded = watched.pending.slice(0, forwardUntil);
+      controller.enqueue({
+        type: "text-delta",
+        id: watched.id,
+        delta: forwarded,
+      });
+      watched.prefix += forwarded;
+      watched.pending = watched.pending.slice(forwardUntil);
+    }
+    if (found?.confirmed) {
+      held = { startPart: null, id: watched.id, content: watched.pending };
+      heldPrefix = watched.prefix;
+      watched = null;
+    }
+  };
+
+  /** Returns true when the delta belonged to a held or watched block. */
+  const handleTextDelta = (
+    controller: StreamController,
+    part: Extract<LanguageModelV4StreamPart, { type: "text-delta" }>
+  ): boolean => {
+    if (watched && part.id === watched.id) {
+      watchDelta(controller, part.delta);
+      return true;
+    }
+    if (!(held && part.id === held.id)) {
+      return false;
+    }
+    held.content += part.delta;
+    if (heldBlockStillViable(held.content)) {
+      return true;
+    }
+    const { id, startPart, content } = held;
+    if (!startPart) {
+      flushHeld(controller, false);
+      return true;
+    }
+    // Stream the block from here, watching for a later candidate.
+    controller.enqueue(startPart);
+    held = null;
+    watched = { id, pending: "", prefix: "" };
+    watchDelta(controller, content);
+    return true;
+  };
+
+  const handleTextEnd = (
+    controller: StreamController,
+    part: Extract<LanguageModelV4StreamPart, { type: "text-end" }>
+  ) => {
+    if (held && part.id === held.id) {
+      resolveHeld(controller, true);
+      return;
+    }
+    if (watched && part.id === watched.id) {
+      flushWatched(controller);
+    }
+    // Otherwise a text-end for a block that already streamed through
+    // (protocol parsers re-identify published text, so the provider's
+    // original block close can arrive while a re-identified block is held).
+    // Forward it without disturbing the held block.
+    controller.enqueue(part);
+  };
+
   return new TransformStream<
     LanguageModelV4StreamPart,
     LanguageModelV4StreamPart
@@ -228,33 +377,23 @@ export function createStreamJsonRecoveryTransform({
     transform(part, controller) {
       if (part.type === "text-start") {
         flushHeld(controller, false);
+        flushWatched(controller);
         held = { startPart: part, id: part.id, content: "" };
         return;
       }
 
-      if (part.type === "text-delta" && held && part.id === held.id) {
-        held.content += part.delta;
-        if (!heldBlockStillViable(held.content)) {
-          flushHeld(controller, false);
-        }
+      if (part.type === "text-delta" && handleTextDelta(controller, part)) {
         return;
       }
 
       if (part.type === "text-end") {
-        if (held && part.id === held.id) {
-          resolveHeld(controller, true);
-          return;
-        }
-        // A text-end for a block that already streamed through (protocol
-        // parsers re-identify published text, so the provider's original
-        // block close can arrive while a re-identified block is held).
-        // Forward it without disturbing the held block.
-        controller.enqueue(part);
+        handleTextEnd(controller, part);
         return;
       }
 
       if (part.type === "finish") {
         resolveHeld(controller, true);
+        flushWatched(controller);
         controller.enqueue(part);
         return;
       }
@@ -262,9 +401,11 @@ export function createStreamJsonRecoveryTransform({
       // Raw chunks and heartbeat pings carry no content, so they do not end
       // the held block: flushing here would publish a bare-JSON tool call as
       // text the moment a provider interleaves a keep-alive.
-      if (held && !isSideChannelStreamPart(part)) {
+      if (!isSideChannelStreamPart(part)) {
         flushHeld(controller, false);
+        flushWatched(controller);
       }
+      seenToolCall ||= part.type === "tool-call";
       trackBufferedTextAnnotations(part, held?.id);
       controller.enqueue(part);
     },
@@ -273,6 +414,7 @@ export function createStreamJsonRecoveryTransform({
       // Defensive: a stream that ends without a finish part still must not
       // swallow held text.
       resolveHeld(controller, true);
+      flushWatched(controller);
     },
   });
 }
