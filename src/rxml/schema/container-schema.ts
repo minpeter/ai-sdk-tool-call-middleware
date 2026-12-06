@@ -62,12 +62,12 @@ function collectArrayItemSchemas(
   }
 
   for (const candidate of collectNonNullUnionBranches(record)) {
-    collectArrayItemSchemas(candidate, index, out, new Set(seen));
+    collectArrayItemSchemas(candidate, index, out, seen);
   }
 
   if (Array.isArray(record.allOf)) {
     for (const candidate of record.allOf) {
-      collectArrayItemSchemas(candidate, index, out, new Set(seen));
+      collectArrayItemSchemas(candidate, index, out, seen);
     }
   }
 }
@@ -179,7 +179,7 @@ function collectObjectPropertySchemas(
   const unionBranches = collectNonNullUnionBranches(record);
   if (unionBranches.length > 0) {
     for (const candidate of unionBranches) {
-      collectObjectPropertySchemas(candidate, name, out, new Set(seen));
+      collectObjectPropertySchemas(candidate, name, out, seen);
     }
     if (out.length > 0) {
       return;
@@ -188,7 +188,7 @@ function collectObjectPropertySchemas(
 
   if (Array.isArray(record.allOf)) {
     for (const candidate of record.allOf) {
-      collectObjectPropertySchemas(candidate, name, out, new Set(seen));
+      collectObjectPropertySchemas(candidate, name, out, seen);
     }
     if (out.length > 0) {
       return;

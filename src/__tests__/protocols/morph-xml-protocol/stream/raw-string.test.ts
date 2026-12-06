@@ -714,6 +714,30 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
         ],
         expectedText: "",
       },
+      {
+        label:
+          "shielded string property followed by sibling string property before outer close",
+        text: "<write><body>p</write> q</body><path>a</path></write>",
+        expectedCalls: [
+          {
+            toolName: "write",
+            input: { body: "p</write> q", path: "a" },
+          },
+        ],
+        expectedText: "",
+      },
+      {
+        label:
+          "shielded string property followed by self-closing tool tag before outer close",
+        text: "<write><body>hello</write></body><write/></write>",
+        expectedCalls: [
+          {
+            toolName: "write",
+            input: { body: "hello</write>" },
+          },
+        ],
+        expectedText: "",
+      },
     ];
 
     for (const { label, text, expectedCalls, expectedText } of cases) {
@@ -829,5 +853,64 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
       { path: "a", body: "hello" },
       { path: "b", body: "world" },
     ]);
+
+    // Split-chunk aborted open-tag tail (<path attr="1" followed by <foo/>)
+    // while awaiting deferred outer close must match generate and whole-chunk stream.
+    const abortedTailChunks = [
+      '<write><body>hello</write></body><path attr="1"',
+      "<foo/></write>",
+    ];
+    const abortedTailText = abortedTailChunks.join("");
+    const genAborted = protocol.parseGeneratedText({
+      text: abortedTailText,
+      tools: writeTools,
+    });
+    const abortedStream = new ReadableStream<LanguageModelV4StreamPart>({
+      start(ctrl) {
+        for (const delta of abortedTailChunks) {
+          ctrl.enqueue({ type: "text-delta", id: "t", delta });
+        }
+        ctrl.enqueue({
+          type: "finish",
+          finishReason: stopFinishReason,
+          usage: zeroUsage,
+        });
+        ctrl.close();
+      },
+    });
+    const abortedOut = await convertReadableStreamToArray(
+      pipeWithTransformer(
+        abortedStream,
+        protocol.createStreamParser({ tools: writeTools })
+      )
+    );
+    expect(
+      abortedOut
+        .filter(
+          (p): p is Extract<LanguageModelV4StreamPart, { type: "tool-call" }> =>
+            p.type === "tool-call"
+        )
+        .map((p) => ({ toolName: p.toolName, input: JSON.parse(p.input) }))
+    ).toEqual(
+      genAborted
+        .filter((p) => p.type === "tool-call")
+        .map((p) => ({ toolName: p.toolName, input: JSON.parse(p.input) }))
+    );
+    expect(
+      abortedOut
+        .filter(
+          (
+            p
+          ): p is Extract<LanguageModelV4StreamPart, { type: "text-delta" }> =>
+            p.type === "text-delta"
+        )
+        .map((p) => p.delta)
+        .join("")
+    ).toBe(
+      genAborted
+        .filter((p) => p.type === "text")
+        .map((p) => p.text)
+        .join("")
+    );
   });
 });

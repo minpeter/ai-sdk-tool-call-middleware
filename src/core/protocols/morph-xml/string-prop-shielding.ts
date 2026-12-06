@@ -54,7 +54,7 @@ function closeActiveShieldProp(
     openStart: prop.openStart,
     closeEnd,
   });
-  if (prop.sawDeferredToolClose) {
+  if (prop.sawDeferredToolClose || state.awaitingOuterClose) {
     state.awaitingOuterClose = true;
     state.childTagDepth = 0;
     state.lastOutsideTagEnd = closeEnd;
@@ -106,6 +106,9 @@ function stepShieldToolTag(
 ): void {
   if (tok.kind === "open") {
     if (tok.selfClosing) {
+      if (state.awaitingOuterClose && state.childTagDepth === 0) {
+        state.lastOutsideTagEnd = tok.nextPos;
+      }
       return;
     }
     if (state.awaitingOuterClose) {

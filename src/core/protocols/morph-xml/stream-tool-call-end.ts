@@ -250,7 +250,12 @@ function consumeOpenTagTail(
         state.scanOpenTagTailPropName === DEFERRED_CHILD_TAIL_SENTINEL;
       state.scanOpenTagTailLastNonWs = null;
       state.scanOpenTagTailPropName = null;
-      if (wasDeferredChild && (state.scanDeferredChildDepth ?? 0) === 0) {
+      if (
+        (wasDeferredChild ||
+          (state.scanDeferredAwaitingClose &&
+            state.scanStringPropName == null)) &&
+        (state.scanDeferredChildDepth ?? 0) === 0
+      ) {
         return { deferredEnd: true, pos };
       }
       return { pos };

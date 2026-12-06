@@ -34,8 +34,7 @@ function coerceXmlStringToArray(
     !(
       xmlChildren &&
       (Object.hasOwn(xmlChildren, "item") ||
-        itemsType === "object" ||
-        itemsType === "array")
+        (itemsType !== "string" && itemsType !== undefined))
     )
   ) {
     return null;

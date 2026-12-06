@@ -228,6 +228,18 @@ describe("schema-coerce: anyOf/oneOf union coercion", () => {
         stringArraySchema
       )
     ).toEqual(["<b>bold</b>", "plain"]);
+    expect(
+      coerceBySchema("<id>1</id><id>2</id>", {
+        type: "array",
+        items: { type: "integer" },
+      })
+    ).toEqual([1, 2]);
+    expect(
+      coerceBySchema("<flag>true</flag><flag>false</flag>", {
+        type: "array",
+        items: { type: "boolean" },
+      })
+    ).toEqual([true, false]);
 
     const jsonChildSchema = {
       type: "object",
