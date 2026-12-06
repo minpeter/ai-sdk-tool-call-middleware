@@ -2,6 +2,7 @@ import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { extractToolNames } from "../../utils/primitives/protocol-utils";
 import { tryRepairXmlSelfClosingRootWithBody } from "../../utils/xml/xml-root-repair";
 import { findLinePrefixedToolCalls } from "./line-prefixed-tool-call";
+import { getTopLevelStrictStringPropertyNames } from "./schema-introspection";
 import { consumeWhitespace, nextTagToken } from "./xml-tag-token-scanner";
 
 export interface FoundXmlToolCall {
@@ -96,20 +97,38 @@ function appendUnclosedTrailingCandidate(
   }
 }
 
-/**
- * Single-pass O(N) CDATA/comment-aware scanner for one tool name.
- * Tracks open-tag depth via a stack so repeated unterminated `<toolName>`
- * openers never trigger quadratic rescanning, and tool-shaped XML inside
- * `<![CDATA[...]]>` or `<!--...-->` is ignored.
- */
-function findToolCallsForName(
+type TagToken = ReturnType<typeof nextTagToken>;
+
+function recordStringPropTag(
+  tok: Exclude<TagToken, { kind: "eof" } | { kind: "special" }>,
+  stacks: Map<string, number[]>,
+  matchedCloseEnd: Map<number, number>
+): void {
+  if (tok.kind === "open" && !tok.selfClosing) {
+    let stack = stacks.get(tok.name);
+    if (!stack) {
+      stack = [];
+      stacks.set(tok.name, stack);
+    }
+    stack.push(tok.start);
+    return;
+  }
+  if (tok.kind === "close") {
+    const openStart = stacks.get(tok.name)?.pop();
+    if (openStart !== undefined) {
+      matchedCloseEnd.set(openStart, tok.nextPos);
+    }
+  }
+}
+
+function buildMatchedStringPropEnds(
   text: string,
-  toolName: string
-): FoundXmlToolCall[] {
-  const toolCalls: FoundXmlToolCall[] = [];
-  const startTag = `<${toolName}>`;
-  const openStack: OpenToolFrame[] = [];
-  let nestedClosed: FoundXmlToolCall[] = [];
+  toolName: string,
+  stringProps: ReadonlySet<string>
+): { lastToolCloseStart: number; matchedCloseEnd: Map<number, number> } {
+  const stacks = new Map<string, number[]>();
+  const matchedCloseEnd = new Map<number, number>();
+  let lastToolCloseStart = -1;
   let pos = 0;
 
   while (pos < text.length) {
@@ -118,6 +137,116 @@ function findToolCallsForName(
       break;
     }
     pos = tok.nextPos;
+    if (tok.kind === "special") {
+      continue;
+    }
+    if (tok.kind === "close" && tok.name === toolName) {
+      lastToolCloseStart = tok.start;
+    }
+    if (stringProps.has(tok.name)) {
+      recordStringPropTag(tok, stacks, matchedCloseEnd);
+    }
+  }
+
+  return { lastToolCloseStart, matchedCloseEnd };
+}
+
+function getShieldedStringPropEnd(
+  propIndex: {
+    lastToolCloseStart: number;
+    matchedCloseEnd: Map<number, number>;
+  } | null,
+  stringProps: ReadonlySet<string> | null | undefined,
+  openDepth: number,
+  tok: TagToken
+): number | undefined {
+  if (
+    !(
+      propIndex &&
+      openDepth === 1 &&
+      tok.kind === "open" &&
+      !tok.selfClosing &&
+      stringProps?.has(tok.name)
+    )
+  ) {
+    return undefined;
+  }
+  const propCloseEnd = propIndex.matchedCloseEnd.get(tok.start);
+  return propCloseEnd !== undefined &&
+    propCloseEnd <= propIndex.lastToolCloseStart
+    ? propCloseEnd
+    : undefined;
+}
+
+function handleCloseToolToken(options: {
+  nestedClosed: FoundXmlToolCall[];
+  openStack: OpenToolFrame[];
+  text: string;
+  tok: { nextPos: number; start: number };
+  toolCalls: FoundXmlToolCall[];
+  toolName: string;
+}): FoundXmlToolCall[] {
+  const opened = options.openStack.pop();
+  if (!opened) {
+    return options.nestedClosed;
+  }
+  const closedCall: FoundXmlToolCall = {
+    toolName: options.toolName,
+    startIndex: opened.start,
+    endIndex: options.tok.nextPos,
+    content: options.text.slice(opened.contentStart, options.tok.start),
+    segment: options.text.slice(opened.start, options.tok.nextPos),
+  };
+  if (options.openStack.length === 0) {
+    options.toolCalls.push(closedCall);
+    return [];
+  }
+  if (opened.isTopCandidate) {
+    options.nestedClosed.push(closedCall);
+  }
+  return options.nestedClosed;
+}
+
+/**
+ * Single-pass O(N) CDATA/comment-aware scanner for one tool name.
+ * Tracks open-tag depth via a stack so repeated unterminated `<toolName>`
+ * openers never trigger quadratic rescanning, tool-shaped XML inside
+ * `<![CDATA[...]]>` or `<!--...-->` is ignored, and balanced top-level
+ * string-property elements (`<body>...</body>`) shield literal `</toolName>`
+ * text when a later `</toolName>` closes the outer call.
+ */
+function findToolCallsForName(
+  text: string,
+  toolName: string,
+  stringProps?: ReadonlySet<string> | null
+): FoundXmlToolCall[] {
+  const toolCalls: FoundXmlToolCall[] = [];
+  const startTag = `<${toolName}>`;
+  const openStack: OpenToolFrame[] = [];
+  let nestedClosed: FoundXmlToolCall[] = [];
+  const propIndex =
+    stringProps && stringProps.size > 0 && text.includes(`/${toolName}`)
+      ? buildMatchedStringPropEnds(text, toolName, stringProps)
+      : null;
+  let pos = 0;
+
+  while (pos < text.length) {
+    const tok = nextTagToken(text, pos);
+    if (tok.kind === "eof") {
+      break;
+    }
+    pos = tok.nextPos;
+
+    const shieldedEnd = getShieldedStringPropEnd(
+      propIndex,
+      stringProps,
+      openStack.length,
+      tok
+    );
+    if (shieldedEnd !== undefined) {
+      pos = shieldedEnd;
+      continue;
+    }
 
     if (tok.kind === "open" && tok.name === toolName) {
       appendOpenToolToken({
@@ -133,23 +262,14 @@ function findToolCallsForName(
     }
 
     if (tok.kind === "close" && tok.name === toolName && openStack.length > 0) {
-      const opened = openStack.pop();
-      if (!opened) {
-        continue;
-      }
-      const closedCall: FoundXmlToolCall = {
+      nestedClosed = handleCloseToolToken({
+        nestedClosed,
+        openStack,
+        text,
+        tok,
+        toolCalls,
         toolName,
-        startIndex: opened.start,
-        endIndex: tok.nextPos,
-        content: text.slice(opened.contentStart, tok.start),
-        segment: text.slice(opened.start, tok.nextPos),
-      };
-      if (openStack.length === 0) {
-        toolCalls.push(closedCall);
-        nestedClosed = [];
-      } else if (opened.isTopCandidate) {
-        nestedClosed.push(closedCall);
-      }
+      });
     }
   }
 
@@ -188,14 +308,35 @@ function keepUnclosedCallsOnlyAtEnd(
   });
 }
 
+export function buildToolStringPropsMap(
+  tools: LanguageModelV4FunctionTool[]
+): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>();
+  for (const tool of tools) {
+    const props = getTopLevelStrictStringPropertyNames(
+      tool.inputSchema,
+      tool.name
+    );
+    if (props && props.size > 0) {
+      map.set(tool.name, props);
+    }
+  }
+  return map;
+}
+
 export function findToolCalls(
   text: string,
-  toolNames: string[]
+  toolNames: string[],
+  stringPropsByTool?: ReadonlyMap<string, ReadonlySet<string>>
 ): FoundXmlToolCall[] {
   const toolCalls: FoundXmlToolCall[] = [];
 
   for (const toolName of toolNames) {
-    const calls = findToolCallsForName(text, toolName);
+    const calls = findToolCallsForName(
+      text,
+      toolName,
+      stringPropsByTool?.get(toolName)
+    );
     toolCalls.push(...calls);
   }
 
@@ -305,7 +446,8 @@ export function findToolCallsWithFallbacks(
 ): { parseText: string; toolCalls: ReturnType<typeof findToolCalls> } {
   let parseText = text;
   const toolNames = extractToolNames(tools);
-  let toolCalls = findToolCalls(parseText, toolNames);
+  const stringPropsByTool = buildToolStringPropsMap(tools);
+  let toolCalls = findToolCalls(parseText, toolNames, stringPropsByTool);
   const linePrefixedCalls = findLinePrefixedToolCalls(parseText, tools);
 
   if (linePrefixedCalls.length > 0) {
@@ -336,7 +478,11 @@ export function findToolCallsWithFallbacks(
   if (toolCalls.every((call) => call.unclosed)) {
     const repaired = tryRepairXmlSelfClosingRootWithBody(parseText, toolNames);
     if (repaired) {
-      const repairedCalls = findToolCalls(repaired, toolNames);
+      const repairedCalls = findToolCalls(
+        repaired,
+        toolNames,
+        stringPropsByTool
+      );
       if (repairedCalls.some((call) => !call.unclosed)) {
         parseText = repaired;
         toolCalls = repairedCalls;

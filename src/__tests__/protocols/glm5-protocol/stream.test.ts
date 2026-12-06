@@ -921,6 +921,15 @@ describe("glm5Protocol streaming/non-streaming equivalence", () => {
         "</tool_call>",
       ].join(""),
     },
+    {
+      name: "stray </arg_key> immediately after </arg_value>",
+      text: [
+        "<tool_call>get-weather",
+        "<arg_key>city</arg_key><arg_value>Seoul</arg_value></arg_key>",
+        "<arg_key>days</arg_key><arg_value>3</arg_value></arg_key>",
+        "</tool_call>",
+      ].join(""),
+    },
   ];
 
   it.each(cases)("produces identical final calls: $name", async ({ text }) => {

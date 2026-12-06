@@ -3,12 +3,31 @@
  */
 
 import { getSchemaType, unwrapJsonSchema } from "../../schema-coerce";
-import { nullableBranch } from "../../schema-coerce/nullable";
+import { isNullOnlySchema, nullableBranch } from "../../schema-coerce/nullable";
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function collectNonNullUnionBranches(
+  record: Record<string, unknown>
+): unknown[] {
+  const out: unknown[] = [];
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = record[key];
+    if (!Array.isArray(branches)) {
+      continue;
+    }
+    for (const branch of branches) {
+      const unwrapped = unwrapJsonSchema(branch);
+      if (unwrapped !== false && !isNullOnlySchema(unwrapped)) {
+        out.push(branch);
+      }
+    }
+  }
+  return out;
 }
 
 /** The array schema itself, or a nullable array's array branch. */
@@ -44,42 +63,126 @@ export function itemSchemaAt(arraySchema: unknown, index: number): unknown {
     : record?.items;
 }
 
-/** "array" or "object" when `schema` (or its nullable branch) is one. */
-export function containerType(schema: unknown): "array" | "object" | undefined {
+function commonUnionContainerType(
+  unionBranches: unknown[],
+  seen: Set<object>
+): "array" | "object" | undefined {
+  let common: "array" | "object" | undefined;
+  for (const candidate of unionBranches) {
+    const candidateType = containerType(candidate, new Set(seen));
+    if (!candidateType) {
+      return;
+    }
+    if (common === undefined) {
+      common = candidateType;
+    } else if (common !== candidateType) {
+      return;
+    }
+  }
+  return common;
+}
+
+/** "array" or "object" when `schema` (or all its non-null union branches) is one. */
+export function containerType(
+  schema: unknown,
+  seen = new Set<object>()
+): "array" | "object" | undefined {
   const direct = getSchemaType(schema);
   if (direct === "array" || direct === "object") {
     return direct;
   }
   const unwrapped = asRecord(unwrapJsonSchema(schema));
-  const branch = unwrapped ? nullableBranch(unwrapped) : undefined;
-  const branchType = branch === undefined ? undefined : getSchemaType(branch);
-  return branchType === "array" || branchType === "object"
-    ? branchType
-    : undefined;
+  if (!unwrapped || seen.has(unwrapped)) {
+    return;
+  }
+  seen.add(unwrapped);
+
+  const branch = nullableBranch(unwrapped);
+  if (branch !== undefined) {
+    return containerType(branch, seen);
+  }
+
+  const unionBranches = collectNonNullUnionBranches(unwrapped);
+  if (unionBranches.length > 0) {
+    return commonUnionContainerType(unionBranches, seen);
+  }
+
+  if (Array.isArray(unwrapped.allOf)) {
+    for (const candidate of unwrapped.allOf) {
+      const candidateType = containerType(candidate, new Set(seen));
+      if (candidateType) {
+        return candidateType;
+      }
+    }
+  }
+}
+
+function collectObjectPropertySchemas(
+  objectSchema: unknown,
+  name: string,
+  out: unknown[],
+  seen: Set<object>
+): void {
+  const record = asRecord(unwrapJsonSchema(objectSchema));
+  if (!record || seen.has(record)) {
+    return;
+  }
+  seen.add(record);
+
+  const properties = asRecord(record.properties);
+  if (properties && Object.hasOwn(properties, name)) {
+    out.push(properties[name]);
+    return;
+  }
+
+  const branch = nullableBranch(record);
+  if (branch !== undefined) {
+    collectObjectPropertySchemas(branch, name, out, seen);
+    if (out.length > 0) {
+      return;
+    }
+  }
+
+  const unionBranches = collectNonNullUnionBranches(record);
+  if (unionBranches.length > 0) {
+    for (const candidate of unionBranches) {
+      collectObjectPropertySchemas(candidate, name, out, new Set(seen));
+    }
+    if (out.length > 0) {
+      return;
+    }
+  }
+
+  if (Array.isArray(record.allOf)) {
+    for (const candidate of record.allOf) {
+      collectObjectPropertySchemas(candidate, name, out, new Set(seen));
+    }
+    if (out.length > 0) {
+      return;
+    }
+  }
+
+  const additional = asRecord(record.additionalProperties);
+  if (additional) {
+    out.push(additional);
+  }
 }
 
 /**
- * The schema of property `name` of an object schema, or of a nullable
- * object's object branch.
+ * The schema of property `name` of an object schema, or of a nullable /
+ * union (`anyOf`/`oneOf`/`allOf`) object schema's matching branches.
  */
 export function objectPropertySchema(
   objectSchema: unknown,
   name: string
 ): unknown {
-  let record = asRecord(unwrapJsonSchema(objectSchema));
-  if (
-    record &&
-    record.properties === undefined &&
-    record.additionalProperties === undefined
-  ) {
-    const branch = nullableBranch(record);
-    if (branch !== undefined) {
-      record = asRecord(unwrapJsonSchema(branch));
-    }
+  const matched: unknown[] = [];
+  collectObjectPropertySchemas(objectSchema, name, matched, new Set<object>());
+  if (matched.length === 0) {
+    return;
   }
-  const properties = asRecord(record?.properties);
-  if (properties && Object.hasOwn(properties, name)) {
-    return properties[name];
+  if (matched.length === 1) {
+    return matched[0];
   }
-  return asRecord(record?.additionalProperties);
+  return { anyOf: matched };
 }

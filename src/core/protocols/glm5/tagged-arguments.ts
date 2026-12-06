@@ -141,22 +141,31 @@ function buildUnclosedTaggedArgument(options: {
   if (options.complete) {
     options.recoveries.push(MISSING_VALUE_CLOSE_RECOVERY);
   } else {
-    // Hold back any unclosed `<arg_key>` inside a streaming value until we see
-    // whether it opens the next declared argument (implicit missing </arg_value>).
+    // Hold back any unclosed `<arg_key>` or tentative `</arg_value>` (e.g.
+    // followed by a stray `</arg_key>` before `<arg_key>` arrives) so streamed
+    // deltas never leak closing markup if the value closes there.
     const pendingKeyOpenIdx = options.schema
       ? findGlm5Tag(options.tags, options.valueOpenIndex + 1, "arg_key", false)
       : -1;
     const pendingKeyOpen = options.tags[pendingKeyOpenIdx];
-    if (pendingKeyOpen) {
-      rawValue = options.body.slice(
-        options.valueOpen.end,
-        pendingKeyOpen.start
-      );
-    } else {
+    const pendingValueCloseIdx = findGlm5Tag(
+      options.tags,
+      options.valueOpenIndex + 1,
+      "arg_value",
+      true
+    );
+    const pendingValueClose = options.tags[pendingValueCloseIdx];
+    const cutoff =
+      pendingKeyOpen && pendingValueClose
+        ? Math.min(pendingKeyOpen.start, pendingValueClose.start)
+        : (pendingKeyOpen?.start ?? pendingValueClose?.start ?? null);
+    if (cutoff === null) {
       const overlap = glm5PartialTagOverlap(rawValue);
       if (overlap > 0) {
         rawValue = rawValue.slice(0, -overlap);
       }
+    } else {
+      rawValue = options.body.slice(options.valueOpen.end, cutoff);
     }
   }
   return {
@@ -169,6 +178,50 @@ function buildUnclosedTaggedArgument(options: {
       rawKey: options.rawKey,
       rawValue,
       valueIsComplete: options.complete,
+    },
+  };
+}
+
+function buildClosedTaggedArgument(options: {
+  body: string;
+  complete: boolean;
+  rawKey: string;
+  recoveries: string[];
+  tags: Glm5StructuralTag[];
+  valueClose: Glm5StructuralTag;
+  valueCloseIndex: number;
+  valueOpen: Glm5StructuralTag;
+}): TaggedArgumentSearch {
+  if (options.valueClose.name === "arg_key") {
+    options.recoveries.push(VALUE_CLOSED_BY_ARG_KEY_RECOVERY);
+  }
+  const following = options.tags[options.valueCloseIndex + 1];
+  const strayKeyClose =
+    options.valueClose.name === "arg_value" &&
+    following?.name === "arg_key" &&
+    following.closing
+      ? following
+      : undefined;
+  if (strayKeyClose) {
+    options.recoveries.push("recovered-stray-arg-key-close");
+  }
+  const nextCursor = strayKeyClose
+    ? options.valueCloseIndex + 2
+    : options.valueCloseIndex + 1;
+  return {
+    kind: "found",
+    value: {
+      closeIsTentative:
+        !options.complete && options.tags[nextCursor] === undefined,
+      consumedUntil: strayKeyClose ? strayKeyClose.end : options.valueClose.end,
+      hasPartialValue: false,
+      nextTagCursor: nextCursor,
+      rawKey: options.rawKey,
+      rawValue: options.body.slice(
+        options.valueOpen.end,
+        options.valueClose.start
+      ),
+      valueIsComplete: true,
     },
   };
 }
@@ -258,22 +311,16 @@ function findNextTaggedArgument(options: {
     }
   }
   if (valueClose) {
-    if (valueClose.name === "arg_key") {
-      options.recoveries.push(VALUE_CLOSED_BY_ARG_KEY_RECOVERY);
-    }
-    return {
-      kind: "found",
-      value: {
-        closeIsTentative:
-          !options.complete && options.tags[valueCloseIndex + 1] === undefined,
-        consumedUntil: valueClose.end,
-        hasPartialValue: false,
-        nextTagCursor: valueCloseIndex + 1,
-        rawKey,
-        rawValue: options.body.slice(valueOpen.end, valueClose.start),
-        valueIsComplete: true,
-      },
-    };
+    return buildClosedTaggedArgument({
+      body: options.body,
+      complete: options.complete,
+      rawKey,
+      recoveries: options.recoveries,
+      tags: options.tags,
+      valueClose,
+      valueCloseIndex,
+      valueOpen,
+    });
   }
 
   return buildUnclosedTaggedArgument({

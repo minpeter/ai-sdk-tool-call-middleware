@@ -208,3 +208,41 @@ export function isStringOrNullableStringSchemaProperty(
     getSchemaObjectProperty(toolSchema, name)
   );
 }
+
+const strictStringPropNamesCache = new WeakMap<object, Set<string>>();
+
+/**
+ * Top-level property names of `toolSchema` that only accept string (or
+ * string | null) values, excluding `toolName` itself. Inside `<prop>...</prop>`,
+ * a literal `</toolName>` is content rather than the end of the tool call.
+ */
+export function getTopLevelStrictStringPropertyNames(
+  toolSchema: unknown,
+  toolName: string
+): Set<string> | null {
+  if (!toolSchema || typeof toolSchema !== "object") {
+    return null;
+  }
+  let cached = strictStringPropNamesCache.get(toolSchema);
+  if (!cached) {
+    cached = new Set<string>();
+    const propertyNames = getObjectSchemaPropertyNames(toolSchema);
+    if (propertyNames) {
+      for (const name of propertyNames) {
+        if (isStringOrNullableStringSchemaProperty(toolSchema, name)) {
+          cached.add(name);
+        }
+      }
+    }
+    strictStringPropNamesCache.set(toolSchema, cached);
+  }
+  if (cached.size === 0) {
+    return null;
+  }
+  if (!cached.has(toolName)) {
+    return cached;
+  }
+  const filtered = new Set(cached);
+  filtered.delete(toolName);
+  return filtered.size > 0 ? filtered : null;
+}

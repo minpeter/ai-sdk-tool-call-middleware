@@ -6,6 +6,7 @@ import {
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
 import { maskCdataSections } from "./cdata";
+import { maskParamBodies } from "./param-masking";
 
 import type { StreamController, StreamingCallState } from "./stream-types";
 
@@ -223,7 +224,10 @@ export function createQwenStreamCallConsumption({
       return { done: false, remainder: "" };
     }
 
-    const maskedBuffer = maskCdataSections(callState.buffer, finalText);
+    const maskedBuffer = maskParamBodies(
+      maskCdataSections(callState.buffer, finalText),
+      finalText
+    );
     const closeMatch = getCloseTagPattern(callState.endTagName).exec(
       maskedBuffer
     );

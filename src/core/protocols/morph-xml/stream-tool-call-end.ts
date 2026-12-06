@@ -14,6 +14,8 @@ export interface ToolCallEndScanState {
    * original buffer offset accounting exact.
    */
   scanCarryDroppedLength: number;
+  /** True once a `</toolName>` was deferred while inside an open string property. */
+  scanDeferredEnd?: boolean;
   /**
    * Elements named like the tool opened inside the call and not yet closed
    * (array items wrapped in `<edit>` inside tool `edit`): their closing tags
@@ -22,17 +24,23 @@ export interface ToolCallEndScanState {
   scanDepth: number;
   /**
    * When scanning inside the attribute tail of a nested opening tag
-   * (`<toolName ...`), tracks the last non-whitespace character seen so far
-   * (or `""` if none yet) without retaining the whole attribute text in
-   * `scanCarry`. `null` when not inside an open-tag tail.
+   * (`<toolName ...` or `<stringProp ...`), tracks the last non-whitespace
+   * character seen so far (or `""` if none yet) without retaining the whole
+   * attribute text in `scanCarry`. `null` when not inside an open-tag tail.
    */
   scanOpenTagTailLastNonWs: string | null;
+  /** Property name when the open-tag tail belongs to a string property tag, or `null` for `toolName`. */
+  scanOpenTagTailPropName?: string | null;
   /**
    * The terminator of the construct the scan stopped inside, whose text is
    * skipped: `]]>` for a CDATA section, `>` for a comment, declaration or
    * processing instruction (`<!…>`, `<?…>`), as in the generate path.
    */
   scanSkipUntil: string | null;
+  /** Nesting depth of the currently open top-level string property element. */
+  scanStringPropDepth?: number;
+  /** Name of the currently open top-level string property element, if any. */
+  scanStringPropName?: string | null;
 }
 
 // Module-level cache keyed by tool name, mirroring selfClosingTagCache in
@@ -202,16 +210,106 @@ function skippedConstructAt(
   return { kind: "next", pos: lt + 2 };
 }
 
+function scanInsideStringPropAt(
+  region: string,
+  lt: number,
+  toolName: string,
+  propName: string,
+  state: ToolCallEndScanState
+): TagScanStep {
+  const propEnd = getEndTagPattern(propName);
+  propEnd.lastIndex = lt;
+  const closeProp = propEnd.exec(region);
+  if (closeProp) {
+    const nextDepth = (state.scanStringPropDepth ?? 1) - 1;
+    state.scanStringPropDepth = nextDepth;
+    if (nextDepth <= 0) {
+      state.scanStringPropName = null;
+      state.scanStringPropDepth = 0;
+    }
+    return { kind: "next", pos: lt + closeProp[0].length };
+  }
+  const propOpen = getOpenTagPattern(propName);
+  propOpen.lastIndex = lt;
+  const openProp = propOpen.exec(region);
+  if (openProp) {
+    if (!SELF_CLOSING_END_RE.test(openProp[0])) {
+      state.scanStringPropDepth = (state.scanStringPropDepth ?? 1) + 1;
+    }
+    return { kind: "next", pos: lt + openProp[0].length };
+  }
+  const toolEnd = getEndTagPattern(toolName);
+  toolEnd.lastIndex = lt;
+  const closeTool = toolEnd.exec(region);
+  if (closeTool) {
+    state.scanDeferredEnd = true;
+    return { kind: "next", pos: lt + closeTool[0].length };
+  }
+  const suffix = region.slice(lt);
+  if (
+    couldBeEndTagPrefix(suffix, propName) ||
+    couldBeEndTagPrefix(suffix, toolName)
+  ) {
+    return { kind: "carry" };
+  }
+  const openPrefix = classifyOpenTagPrefix(suffix, propName);
+  if (openPrefix?.kind === "prefix") {
+    return { kind: "carry" };
+  }
+  if (openPrefix?.kind === "tail") {
+    state.scanOpenTagTailLastNonWs = openPrefix.lastNonWs;
+    state.scanOpenTagTailPropName = propName;
+    return { kind: "next", pos: region.length };
+  }
+  return { kind: "next", pos: lt + 1 };
+}
+
+function tryEnterStringPropAt(
+  region: string,
+  lt: number,
+  suffix: string,
+  stringProps: ReadonlySet<string>,
+  state: ToolCallEndScanState
+): TagScanStep | null {
+  let sawPrefix = false;
+  for (const propName of stringProps) {
+    const openTag = getOpenTagPattern(propName);
+    openTag.lastIndex = lt;
+    const open = openTag.exec(region);
+    if (open) {
+      if (!SELF_CLOSING_END_RE.test(open[0])) {
+        state.scanStringPropName = propName;
+        state.scanStringPropDepth = 1;
+      }
+      return { kind: "next", pos: lt + open[0].length };
+    }
+    const prefix = classifyOpenTagPrefix(suffix, propName);
+    if (prefix?.kind === "prefix") {
+      sawPrefix = true;
+    } else if (prefix?.kind === "tail") {
+      state.scanOpenTagTailLastNonWs = prefix.lastNonWs;
+      state.scanOpenTagTailPropName = propName;
+      return { kind: "next", pos: region.length };
+    }
+  }
+  return sawPrefix ? { kind: "carry" } : null;
+}
+
 /** The tag (or tag prefix) at `lt`, outside skipped constructs. */
 function scanTagAt(
   region: string,
   lt: number,
   toolName: string,
-  state: ToolCallEndScanState
+  state: ToolCallEndScanState,
+  stringProps?: ReadonlySet<string> | null
 ): TagScanStep {
   const skipped = skippedConstructAt(region, lt, state);
   if (skipped) {
     return skipped;
+  }
+  const activeProp = state.scanStringPropName ?? null;
+  if (activeProp !== null) {
+    return scanInsideStringPropAt(region, lt, toolName, activeProp, state);
   }
   const endTag = getEndTagPattern(toolName);
   endTag.lastIndex = lt;
@@ -233,6 +331,18 @@ function scanTagAt(
     return { kind: "next", pos: lt + open[0].length };
   }
   const suffix = region.slice(lt);
+  if (state.scanDepth === 0 && stringProps && stringProps.size > 0) {
+    const propStep = tryEnterStringPropAt(
+      region,
+      lt,
+      suffix,
+      stringProps,
+      state
+    );
+    if (propStep) {
+      return propStep;
+    }
+  }
   if (couldBeEndTagPrefix(suffix, toolName)) {
     return { kind: "carry" };
   }
@@ -242,13 +352,33 @@ function scanTagAt(
   }
   if (openPrefix?.kind === "tail") {
     state.scanOpenTagTailLastNonWs = openPrefix.lastNonWs;
+    state.scanOpenTagTailPropName = null;
     return { kind: "next", pos: region.length };
   }
   return { kind: "next", pos: lt + 1 };
 }
 
+function commitOpenTagTailClose(
+  lastNonWs: string,
+  state: ToolCallEndScanState
+): void {
+  if (lastNonWs !== "/") {
+    const tailProp = state.scanOpenTagTailPropName ?? null;
+    if (tailProp === null) {
+      state.scanDepth += 1;
+    } else if (state.scanStringPropName === tailProp) {
+      state.scanStringPropDepth = (state.scanStringPropDepth ?? 1) + 1;
+    } else {
+      state.scanStringPropName = tailProp;
+      state.scanStringPropDepth = 1;
+    }
+  }
+  state.scanOpenTagTailLastNonWs = null;
+  state.scanOpenTagTailPropName = null;
+}
+
 /**
- * Advances inside an already-matched `<\s*toolName[\s/]` open-tag tail until
+ * Advances inside an already-matched `<\s*tag[\s/]` open-tag tail until
  * `>` (completing the tag), `<` (aborting it as plain text), or end of chunk.
  */
 function consumeOpenTagTail(
@@ -261,13 +391,11 @@ function consumeOpenTagTail(
     const ch = region[pos];
     if (ch === "<") {
       state.scanOpenTagTailLastNonWs = null;
+      state.scanOpenTagTailPropName = null;
       return pos;
     }
     if (ch === ">") {
-      if (lastNonWs !== "/") {
-        state.scanDepth += 1;
-      }
-      state.scanOpenTagTailLastNonWs = null;
+      commitOpenTagTailClose(lastNonWs, state);
       return pos + 1;
     }
     if (!END_TAG_WS_RE.test(ch)) {
@@ -304,7 +432,8 @@ function collapseCarryWhitespace(carry: string): {
 export function scanForToolCallEnd(
   region: string,
   toolName: string,
-  state: ToolCallEndScanState
+  state: ToolCallEndScanState,
+  stringProps?: ReadonlySet<string> | null
 ): { index: number; length: number } | null {
   let i = 0;
   while (i < region.length) {
@@ -331,7 +460,7 @@ export function scanForToolCallEnd(
     if (lt === -1) {
       break;
     }
-    const step = scanTagAt(region, lt, toolName, state);
+    const step = scanTagAt(region, lt, toolName, state, stringProps);
     if (step.kind === "end") {
       return { index: lt, length: step.length };
     }

@@ -8,7 +8,10 @@ import {
   getSchemaType,
   unwrapJsonSchema,
 } from "../../schema-coerce";
-import { nullableBranch } from "../../schema-coerce/nullable";
+import {
+  isStringOrNullableStringSchema,
+  nullableBranch,
+} from "../../schema-coerce/nullable";
 import { isPrototypeSensitiveKey } from "../../shared/prototype-keys";
 import { decodedElementText, elementHasCdata } from "../core/element-text";
 import type { RXMLNode } from "../core/types";
@@ -44,8 +47,9 @@ export function assertSafeXmlObjectKeysDeep(value: unknown): void {
 }
 
 /**
- * Whether values of `schema` are strings read raw: `type: "string"`, or a
- * nullable string (`["string", "null"]`, zod `.nullable()`).
+ * Whether values of `schema` are strings read raw: `type: "string"`, a
+ * nullable string (`["string", "null"]`, zod `.nullable()`), or a union whose
+ * non-null branches are all strings.
  */
 export function isStringValueSchema(schema: unknown): boolean {
   if (getSchemaType(schema) === "string") {
@@ -55,8 +59,7 @@ export function isStringValueSchema(schema: unknown): boolean {
   if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
     return false;
   }
-  const branch = nullableBranch(unwrapped as Record<string, unknown>);
-  return branch !== undefined && getSchemaType(branch) === "string";
+  return isStringOrNullableStringSchema(unwrapped);
 }
 
 /**
@@ -340,6 +343,25 @@ function visitArrayItems(
   }
 }
 
+function visitCombinatorSchemas(
+  u: Record<string, unknown>,
+  visit: (s: unknown) => void
+): void {
+  const branch = nullableBranch(u);
+  if (branch !== undefined) {
+    visit(branch);
+    return;
+  }
+  for (const key of ["anyOf", "oneOf", "allOf"] as const) {
+    const branches = u[key];
+    if (Array.isArray(branches)) {
+      for (const candidate of branches) {
+        visit(candidate);
+      }
+    }
+  }
+}
+
 /**
  * Extract string-typed property names from schema
  */
@@ -358,11 +380,7 @@ export function getStringTypedProperties(schema: unknown): Set<string> {
     const type = getSchemaType(unwrapped);
 
     if (type === undefined) {
-      // A nullable container: its non-null branch.
-      const branch = nullableBranch(u);
-      if (branch !== undefined) {
-        visit(branch);
-      }
+      visitCombinatorSchemas(u, visit);
     } else if (type === "object") {
       const props = u.properties as Record<string, unknown> | undefined;
       if (props && typeof props === "object") {

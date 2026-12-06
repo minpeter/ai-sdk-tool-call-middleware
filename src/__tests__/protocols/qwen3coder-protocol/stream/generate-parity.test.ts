@@ -455,4 +455,54 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
       }
     }
   });
+
+  it("shields literal <tool_call>/close tags inside named parameter bodies and handles wrapperless <function><name> in both modes", async () => {
+    const docTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "publish_doc",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            body: { type: "string" },
+          },
+          required: ["title", "body"],
+        },
+      },
+    ];
+    const bodyText =
+      'Example: <tool_call>ping</tool_call>, # end </publish_doc>, and {"ok": true}.';
+    const shieldedCases = [
+      {
+        label: "literal <tool_call>ping</tool_call> inside <parameter=body>",
+        text: `<tool_call>\n<function=publish_doc>\n<parameter=title>Parser Guide</parameter>\n<parameter=body>${bodyText}</parameter>\n</function>\n</tool_call>`,
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: { title: "Parser Guide", body: bodyText },
+          },
+        ],
+      },
+      {
+        label: "wrapperless nameless <function><name>publish_doc</name>",
+        text: `<function><name>publish_doc</name><parameter=title>Guide</parameter><parameter=body>${bodyText}</parameter></function>`,
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: { title: "Guide", body: bodyText },
+          },
+        ],
+      },
+    ];
+    for (const { label, text, expected } of shieldedCases) {
+      const generated = generateOutput(protocol, text, docTools);
+      expect(generated.calls, label).toEqual(expected);
+      for (const size of PARITY_CHUNK_SIZES) {
+        const streamed = await streamOutput(protocol, text, docTools, size);
+        expect(streamed.calls, `${label} chunk=${size}`).toEqual(expected);
+        expect(streamed.text, `${label} chunk=${size}`).toBe(generated.text);
+      }
+    }
+  });
 });

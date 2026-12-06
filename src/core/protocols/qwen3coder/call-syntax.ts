@@ -347,6 +347,8 @@ export function normalizeStreamToolCallInnerOpenVariants(
  * tool-input deltas while the closing markup is still arriving.
  */
 const TRAILING_WHITESPACE_RE = /\s+$/u;
+const CALL_BOUNDARY_RE =
+  /<\s*\/?\s*(?:tool_call|function|call|tool|invoke)(?=[\s/>=]|$)/i;
 
 const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "</parameter>",
@@ -407,11 +409,13 @@ export function sanitizePartialParamValueForProgress(
     return null;
   }
   let { value } = partial;
-  // Complete sections are already unwrapped, so an opener left in the value
-  // is unterminated (or literal CDATA content, where holding back is safe).
   const cdataOpen = value.indexOf("<![CDATA[");
   if (cdataOpen !== -1) {
     value = value.slice(0, cdataOpen);
+  }
+  const boundaryTag = CALL_BOUNDARY_RE.exec(value);
+  if (boundaryTag) {
+    value = value.slice(0, boundaryTag.index);
   }
   const cut = trailingPotentialTagStartIndex(toLowerCaseSameLength(value), [
     ...QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES,

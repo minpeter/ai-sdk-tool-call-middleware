@@ -4,6 +4,7 @@ import type {
 } from "@ai-sdk/provider";
 import { findEarliestToolTag } from "../../utils/xml/xml-tool-tag-scanner";
 import type { ParserOptions } from "../protocol-interface";
+import { getTopLevelStrictStringPropertyNames } from "./schema-introspection";
 import { scanForToolCallEnd } from "./stream-tool-call-end";
 
 export interface StreamingToolCallState {
@@ -48,12 +49,17 @@ export interface StreamingToolCallState {
   scanCarry: string;
   /** Redundant whitespace dropped from `scanCarry` (see ToolCallEndScanState). */
   scanCarryDroppedLength: number;
+  /** True once a `</toolName>` was deferred inside an open string property. */
+  scanDeferredEnd?: boolean;
   /** Open elements named like the tool (see ToolCallEndScanState). */
   scanDepth: number;
-  /** In-progress nested `<toolName ...` attribute tail state. */
+  /** In-progress nested `<toolName ...` / `<stringProp ...` attribute tail state. */
   scanOpenTagTailLastNonWs: string | null;
+  scanOpenTagTailPropName?: string | null;
   /** Terminator of the skipped construct the scan stopped inside, if any. */
   scanSkipUntil: string | null;
+  scanStringPropDepth?: number;
+  scanStringPropName?: string | null;
   /**
    * Live-streaming state for the trailing unclosed string property value.
    * Set when the last full progress computation identified a strictly
@@ -79,6 +85,36 @@ export interface LazyToolContent {
   appendedTail?: string;
   get: () => string;
   length: number;
+}
+
+export function createStreamingToolCallState(
+  toolName: string,
+  toolCallId: string
+): StreamingToolCallState {
+  return {
+    name: toolName,
+    toolCallId,
+    contentFlat: "",
+    contentLength: 0,
+    contentParts: [],
+    emittedInput: "",
+    hasEmittedStart: true,
+    lastProgressContentLength: null,
+    lastProgressGtIndex: null,
+    lastProgressFullInput: null,
+    lastProgressPendingOpenAngle: false,
+    lastProgressTrailingStringTag: null,
+    pendingToolInputParts: [],
+    scanCarry: "",
+    scanCarryDroppedLength: 0,
+    scanDepth: 0,
+    scanOpenTagTailLastNonWs: null,
+    scanSkipUntil: null,
+    streamingValue: "",
+    streamingValueArgsBase: null,
+    streamingValueBodyStart: null,
+    streamingValueNextEmitLength: 0,
+  };
 }
 
 export function appendToolCallContent(
@@ -166,17 +202,27 @@ function processToolCallInBuffer(params: ProcessToolCallInBufferParams): {
   appendToolCallContent(currentToolCall, buffer);
   setBuffer("");
 
+  const toolSchema = tools.find(
+    (t) => t.name === currentToolCall.name
+  )?.inputSchema;
+  const stringProps = getTopLevelStrictStringPropertyNames(
+    toolSchema,
+    currentToolCall.name
+  );
   const endMatch = scanForToolCallEnd(
     region,
     currentToolCall.name,
-    currentToolCall
+    currentToolCall,
+    stringProps
   );
   if (!endMatch) {
-    emitToolInputProgress(controller, currentToolCall, {
-      length: currentToolCall.contentLength,
-      get: () => getToolCallContent(currentToolCall),
-      appendedTail: prevCarryDroppedLength === 0 ? region : buffer,
-    });
+    if (!currentToolCall.scanDeferredEnd) {
+      emitToolInputProgress(controller, currentToolCall, {
+        length: currentToolCall.contentLength,
+        get: () => getToolCallContent(currentToolCall),
+        appendedTail: prevCarryDroppedLength === 0 ? region : buffer,
+      });
+    }
     return { buffer: "", currentToolCall, shouldBreak: true };
   }
 

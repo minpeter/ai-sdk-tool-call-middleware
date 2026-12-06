@@ -29,6 +29,7 @@ import {
   applyStrictRequiredKeyRename,
   getStrictObjectSchemaInfo,
 } from "./strict-object-key-rename";
+import { coerceByUnionSchemas } from "./union-coercion";
 
 export { schemaAllowsNull } from "./nullable";
 
@@ -296,11 +297,57 @@ function coerceNullable(
 }
 
 export function coerceBySchema(value: unknown, schema?: unknown): unknown {
+  return coerceBySchemaInternal(value, schema, new Set<object>());
+}
+
+function coerceUntypedOrUnion(
+  value: unknown,
+  u: Record<string, unknown>,
+  unwrapped: object,
+  seen: Set<object>
+): { handled: boolean; value: unknown } {
+  if (!(Array.isArray(u.anyOf) || Array.isArray(u.oneOf))) {
+    return { handled: false, value };
+  }
+  const nextSeen = new Set(seen);
+  nextSeen.add(unwrapped);
+  return {
+    handled: true,
+    value: coerceByUnionSchemas(value, u, coerceBySchemaInternal, nextSeen),
+  };
+}
+
+function coercePlainObjectValue(
+  value: unknown,
+  schemaType: string | undefined,
+  u: Record<string, unknown>
+): { handled: boolean; value: unknown } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { handled: false, value };
+  }
+  const record = value as Record<string, unknown>;
+  if (schemaType === "object") {
+    return { handled: true, value: coerceObjectToObject(record, u) };
+  }
+  if (isPrimitiveSchemaType(schemaType)) {
+    const primitiveResult = coerceObjectToPrimitive(record, schemaType, u);
+    if (primitiveResult !== null) {
+      return { handled: true, value: primitiveResult };
+    }
+  }
+  return { handled: false, value };
+}
+
+function coerceBySchemaInternal(
+  value: unknown,
+  schema: unknown,
+  seen: Set<object>
+): unknown {
   const unwrapped = unwrapJsonSchema(schema);
   if (!unwrapped || typeof unwrapped !== "object") {
-    if (typeof value === "string") {
-      return coerceStringWithoutSchema(value);
-    }
+    return typeof value === "string" ? coerceStringWithoutSchema(value) : value;
+  }
+  if (seen.has(unwrapped)) {
     return value;
   }
 
@@ -320,6 +367,18 @@ export function coerceBySchema(value: unknown, schema?: unknown): unknown {
     return valueAfterAllOf;
   }
 
+  if (schemaType === undefined) {
+    const unionResult = coerceUntypedOrUnion(
+      valueAfterAllOf,
+      u,
+      unwrapped,
+      seen
+    );
+    if (unionResult.handled) {
+      return unionResult.value;
+    }
+  }
+
   if (typeof valueAfterAllOf === "string") {
     return coerceStringValue(valueAfterAllOf, schemaType, u);
   }
@@ -329,29 +388,9 @@ export function coerceBySchema(value: unknown, schema?: unknown): unknown {
     return primitiveString;
   }
 
-  if (
-    schemaType === "object" &&
-    valueAfterAllOf &&
-    typeof valueAfterAllOf === "object" &&
-    !Array.isArray(valueAfterAllOf)
-  ) {
-    return coerceObjectToObject(valueAfterAllOf as Record<string, unknown>, u);
-  }
-
-  if (
-    valueAfterAllOf &&
-    typeof valueAfterAllOf === "object" &&
-    !Array.isArray(valueAfterAllOf) &&
-    isPrimitiveSchemaType(schemaType)
-  ) {
-    const primitiveResult = coerceObjectToPrimitive(
-      valueAfterAllOf as Record<string, unknown>,
-      schemaType,
-      u
-    );
-    if (primitiveResult !== null) {
-      return primitiveResult;
-    }
+  const objectResult = coercePlainObjectValue(valueAfterAllOf, schemaType, u);
+  if (objectResult.handled) {
+    return objectResult.value;
   }
 
   if (schemaType === "array") {

@@ -18,6 +18,7 @@ import {
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
 import { maskCdataSections } from "./cdata";
+import { classifyNamelessCallChildNameStart } from "./param-masking";
 import { getAttributeValue, getShorthandValue } from "./param-tag-primitives";
 import { createQwenStreamCallConsumption } from "./stream-call-consumption";
 import { createQwenStreamCallLifecycle } from "./stream-call-lifecycle";
@@ -25,7 +26,8 @@ import type { QwenStreamMutableState } from "./stream-finish-reconciliation";
 import { reconcileQwenStreamFinish } from "./stream-finish-reconciliation";
 import { createQwenStreamFinishReporting } from "./stream-finish-reporting";
 import { createQwenStreamTextBuffer } from "./stream-text-boundary";
-import type { StreamController, StreamingCallState } from "./stream-types";
+import type { StreamController } from "./stream-types";
+import { createStreamingCallState } from "./stream-types";
 
 export function createQwen3CoderStreamParser({
   tools,
@@ -130,6 +132,31 @@ export function createQwen3CoderStreamParser({
     }
   };
 
+  const resolveImplicitCallHeader = (
+    controller: StreamController,
+    openTag: string,
+    selfClosing: boolean,
+    rest: string
+  ): { resolvedToolName: string | null } | null => {
+    const inlineToolName =
+      getAttributeValue(openTag, "name") ?? getShorthandValue(openTag);
+    if (inlineToolName?.trim()) {
+      return { resolvedToolName: inlineToolName };
+    }
+    const childNameState = selfClosing
+      ? "none"
+      : classifyNamelessCallChildNameStart(rest, finishing);
+    if (childNameState === "partial") {
+      return null;
+    }
+    if (childNameState === "none") {
+      flushText(controller, openTag);
+      state.buffer = rest;
+      return null;
+    }
+    return { resolvedToolName: null };
+  };
+
   const startImplicitCallIfPresent = (controller: StreamController) => {
     if (state.toolCall || state.implicitCall) {
       return;
@@ -140,37 +167,37 @@ export function createQwen3CoderStreamParser({
       return;
     }
     const { openTag, callTagName } = match;
-
-    const inlineToolName =
-      getAttributeValue(openTag, "name") ?? getShorthandValue(openTag);
-    if (!inlineToolName || inlineToolName.trim().length === 0) {
-      return;
-    }
     const selfClosing =
       QWEN3CODER_TOOL_PARSER_STREAM_SELF_CLOSING_TAG_RE.test(openTag);
+    const rest = state.buffer.slice(openTag.length);
+    const header = resolveImplicitCallHeader(
+      controller,
+      openTag,
+      selfClosing,
+      rest
+    );
+    if (!header) {
+      return;
+    }
 
-    state.buffer = state.buffer.slice(openTag.length);
+    state.buffer = rest;
+    const { resolvedToolName } = header;
 
-    const newCall: StreamingCallState = {
+    const newCall = createStreamingCallState({
       endTagName: callTagName,
       toolCallId: generateToolCallId(),
-      toolName: inlineToolName,
-      hasEmittedStart: false,
-      partialParam: null,
-      emittedInput: "",
-      pendingToolInputParts: [],
+      toolName: resolvedToolName,
       raw: openTag,
-      args: Object.create(null) as Record<string, unknown>,
-      buffer: "",
       placement: "top-level",
-    };
+    });
 
-    maybeEmitToolInputStart(controller, newCall);
-
-    if (selfClosing) {
-      finalizeCall(controller, newCall, inlineToolName, newCall.raw);
-      markCallEnd();
-      return;
+    if (resolvedToolName) {
+      maybeEmitToolInputStart(controller, newCall);
+      if (selfClosing) {
+        finalizeCall(controller, newCall, resolvedToolName, newCall.raw);
+        markCallEnd();
+        return;
+      }
     }
 
     state.implicitCall = newCall;
@@ -291,18 +318,12 @@ export function createQwen3CoderStreamParser({
           toolCall.mode = "multi";
         } else if (signalMatch) {
           toolCall.mode = "single";
-          const activeCall: StreamingCallState = {
+          const activeCall = createStreamingCallState({
             endTagName: "tool_call",
             toolCallId: generateToolCallId(),
             toolName: toolCall.outerNameAttr,
-            hasEmittedStart: false,
-            partialParam: null,
-            emittedInput: "",
-            pendingToolInputParts: [],
             raw: toolCall.outerOpenTag,
-            args: Object.create(null) as Record<string, unknown>,
-            buffer: "",
-          };
+          });
           toolCall.activeCall = activeCall;
           if (toolCall.outerNameAttr) {
             maybeEmitToolInputStart(controller, activeCall);
@@ -413,18 +434,12 @@ export function createQwen3CoderStreamParser({
             getAttributeValue(openTag, "name") ??
             getShorthandValue(openTag) ??
             toolCall.outerNameAttr;
-          const immediateCall: StreamingCallState = {
+          const immediateCall = createStreamingCallState({
             endTagName: callTagName,
             toolCallId: generateToolCallId(),
             toolName: toolNameAttr,
-            hasEmittedStart: false,
-            partialParam: null,
-            emittedInput: "",
-            pendingToolInputParts: [],
             raw: openTag,
-            args: Object.create(null) as Record<string, unknown>,
-            buffer: "",
-          };
+          });
           const ok = finalizeCall(
             controller,
             immediateCall,
@@ -440,19 +455,13 @@ export function createQwen3CoderStreamParser({
 
         const toolNameAttr =
           getAttributeValue(openTag, "name") ?? getShorthandValue(openTag);
-        const newCall: StreamingCallState = {
+        const newCall = createStreamingCallState({
           endTagName: callTagName,
           toolCallId: generateToolCallId(),
           toolName: toolNameAttr,
-          hasEmittedStart: false,
-          partialParam: null,
-          emittedInput: "",
-          pendingToolInputParts: [],
           raw: openTag,
-          args: Object.create(null) as Record<string, unknown>,
-          buffer: "",
           placement: "in-container",
-        };
+        });
 
         if (toolNameAttr) {
           maybeEmitToolInputStart(controller, newCall);

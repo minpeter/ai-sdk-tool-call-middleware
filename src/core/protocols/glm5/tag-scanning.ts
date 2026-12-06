@@ -169,6 +169,26 @@ export function findGlm5Tag(
  * next `<arg_key>` follows, or when `closedBody` says the body ends at the
  * call's `</tool_call>`.
  */
+function isStrayArgKeyCloseAfterValueClose(
+  body: string,
+  tags: Glm5StructuralTag[],
+  index: number,
+  closedBody: boolean
+): boolean {
+  const next = tags[index + 1];
+  if (!(next?.name === "arg_key" && next.closing)) {
+    return false;
+  }
+  const afterNext = tags[index + 2];
+  const gapAfterNext = body.slice(next.end, afterNext?.start ?? body.length);
+  const afterNextIsKeyOpen =
+    afterNext?.name === "arg_key" && !afterNext.closing;
+  return (
+    gapAfterNext.trim().length === 0 &&
+    (afterNextIsKeyOpen || (!afterNext && closedBody))
+  );
+}
+
 export function findGlm5StructuralValueClose(
   body: string,
   tags: Glm5StructuralTag[],
@@ -186,7 +206,12 @@ export function findGlm5StructuralValueClose(
       continue;
     }
     const nextIsKeyOpen = next?.name === "arg_key" && !next.closing;
-    if (tag.name === "arg_value" && (!next || nextIsKeyOpen)) {
+    if (
+      tag.name === "arg_value" &&
+      (!next ||
+        nextIsKeyOpen ||
+        isStrayArgKeyCloseAfterValueClose(body, tags, index, closedBody))
+    ) {
       return index;
     }
     if (tag.name === "arg_key" && (nextIsKeyOpen || (!next && closedBody))) {

@@ -125,7 +125,7 @@ describe("morph-xml stream: progress for nullable strings", () => {
       [
         unionTool,
         "<fn><numOrStr>123</numOrStr><objOrStr><a>1</a></objOrStr></fn>",
-        { numOrStr: 123, objOrStr: { a: "1" } },
+        { numOrStr: 123, objOrStr: { a: 1 } },
       ],
     ] as const) {
       for (const chunkSize of [1, 3, 7]) {

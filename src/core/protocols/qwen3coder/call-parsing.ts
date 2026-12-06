@@ -13,8 +13,13 @@ import {
   skipAsciiWhitespace,
   TOOL_CALL_CLOSE_RE,
   TOOL_CALL_OPEN_RE,
+  toLowerCaseSameLength,
 } from "./call-syntax";
-import { cdataMaskedLower, matchAllOutsideCdata } from "./cdata";
+import { cdataMaskedLower, maskCdataSections } from "./cdata";
+import {
+  maskParamBodies,
+  matchAllOutsideCdataAndParams,
+} from "./param-masking";
 import type { Qwen3CoderParamTagOptions } from "./param-tag-parsing";
 import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import {
@@ -105,7 +110,9 @@ function extractToolCallInnerXml(segment: string): {
   inner: string;
   outerOpenTag: string;
 } | null {
-  const masked = cdataMaskedLower(segment);
+  const masked = toLowerCaseSameLength(
+    maskParamBodies(maskCdataSections(segment, true), true)
+  );
   const openMatch = TOOL_CALL_OPEN_RE.exec(masked);
   const closeMatch = TOOL_CALL_CLOSE_RE.exec(masked);
   if (!(openMatch && closeMatch)) {
@@ -281,7 +288,9 @@ export function findImplicitCallOpenIndices(lowerText: string): number[] {
 }
 
 function splitImplicitCallBlocks(xml: string): string[] {
-  const lower = cdataMaskedLower(xml);
+  const lower = toLowerCaseSameLength(
+    maskParamBodies(maskCdataSections(xml, true), true)
+  );
   const starts = findImplicitCallOpenIndices(lower);
   if (starts.length === 0) {
     return [];
@@ -346,7 +355,11 @@ function parseQwen3CoderToolParserClosedMatches(
   tools: LanguageModelV4FunctionTool[],
   atEnd: boolean
 ): Qwen3CoderParsedCall[] | null | undefined {
-  const callBlockMatches = matchAllOutsideCdata(inner, CALL_BLOCK_RE);
+  const callBlockMatches = matchAllOutsideCdataAndParams(
+    inner,
+    maskParamBodies(maskCdataSections(inner, true), true),
+    CALL_BLOCK_RE
+  );
   if (callBlockMatches.length === 0) {
     return;
   }
