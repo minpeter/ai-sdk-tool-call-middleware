@@ -221,6 +221,42 @@ describe("glm5Protocol string whitespace handling", () => {
 
     expect(toolCallInput(output)).toEqual({ message: "\n  exact \n" });
   });
+
+  it("keeps brace/bracket strings verbatim on nullable string schemas", () => {
+    const nullableStringTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "echo",
+        inputSchema: {
+          type: "object",
+          properties: {
+            msg: { anyOf: [{ type: "string" }, { type: "null" }] },
+          },
+          required: ["msg"],
+        },
+      },
+    ];
+    for (const val of ["{id}", '{"a":1}', "[1,2]", "[not json]"]) {
+      const text = `<tool_call>echo<arg_key>msg</arg_key><arg_value>${val}</arg_value></tool_call>`;
+      expect(
+        toolCallInput(
+          glm5Protocol().parseGeneratedText({
+            text,
+            tools: nullableStringTools,
+          })
+        ),
+        val
+      ).toEqual({ msg: val });
+    }
+    expect(
+      toolCallInput(
+        glm5Protocol().parseGeneratedText({
+          text: "<tool_call>echo<arg_key>msg</arg_key><arg_value>null</arg_value></tool_call>",
+          tools: nullableStringTools,
+        })
+      )
+    ).toEqual({ msg: null });
+  });
 });
 
 describe("glm5Protocol conservative recovery", () => {

@@ -178,6 +178,60 @@ function recoverUnclosedToolCalls(options: {
   return salvaged && salvaged.length > 0 ? salvaged : null;
 }
 
+function handleUnclosedJsonToolCallSpan(options: {
+  currentIndex: number;
+  processedElements: LanguageModelV4Content[];
+  resolveToolCall: ProtocolToolCallResolver;
+  text: string;
+  toolCallEnd: string;
+  toolCallStart: string;
+  tools: LanguageModelV4FunctionTool[];
+  unclosedStartIndex: number;
+}): { done: boolean; nextIndex: number } {
+  const {
+    currentIndex,
+    processedElements,
+    resolveToolCall,
+    text,
+    toolCallEnd,
+    toolCallStart,
+    tools,
+    unclosedStartIndex,
+  } = options;
+  const recoveredCalls = recoverUnclosedToolCalls({
+    body: text.slice(unclosedStartIndex + toolCallStart.length),
+    resolveToolCall,
+    toolCallEnd,
+    toolCallStart,
+    tools,
+  });
+  if (recoveredCalls) {
+    if (unclosedStartIndex > currentIndex) {
+      addTextSegment(
+        text.slice(currentIndex, unclosedStartIndex),
+        processedElements
+      );
+    }
+    for (const call of recoveredCalls) {
+      processedElements.push({
+        type: "tool-call",
+        toolCallId: generateToolCallId(),
+        toolName: call.toolName,
+        input: call.input,
+      });
+    }
+    return { done: true, nextIndex: text.length };
+  }
+  // Unclosed span could not be recovered as a call; advance past just this
+  // opener so any later valid `<tool_call>...</tool_call>` blocks are still
+  // parsed instead of being swallowed into plain text.
+  const skipTo = unclosedStartIndex + toolCallStart.length;
+  if (skipTo > currentIndex) {
+    addTextSegment(text.slice(currentIndex, skipTo), processedElements);
+  }
+  return { done: false, nextIndex: skipTo };
+}
+
 export function parseHermesGeneratedText({
   text,
   tools,
@@ -209,33 +263,22 @@ export function parseHermesGeneratedText({
     }
     const unclosedStartIndex = findUnclosedJsonToolCallStart(text, span, tools);
     if (unclosedStartIndex !== null) {
-      if (unclosedStartIndex > currentIndex) {
-        addTextSegment(
-          text.slice(currentIndex, unclosedStartIndex),
-          processedElements
-        );
-      }
-      const recoveredCalls = recoverUnclosedToolCalls({
-        body: text.slice(unclosedStartIndex + toolCallStart.length),
+      const outcome = handleUnclosedJsonToolCallSpan({
+        currentIndex,
+        processedElements,
         resolveToolCall,
+        text,
         toolCallEnd,
         toolCallStart,
         tools,
+        unclosedStartIndex,
       });
-      if (recoveredCalls) {
-        for (const call of recoveredCalls) {
-          processedElements.push({
-            type: "tool-call",
-            toolCallId: generateToolCallId(),
-            toolName: call.toolName,
-            input: call.input,
-          });
-        }
-      } else {
-        addTextSegment(text.slice(unclosedStartIndex), processedElements);
+      currentIndex = outcome.nextIndex;
+      if (outcome.done) {
+        break;
       }
-      currentIndex = text.length;
-      break;
+      searchFrom = currentIndex;
+      continue;
     }
 
     if (!span.found) {

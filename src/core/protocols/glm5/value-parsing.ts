@@ -2,8 +2,10 @@ import { parse as parseRJSON } from "../../../rjson";
 import {
   coerceBySchema,
   getSchemaType,
+  schemaAllowsNull,
   unwrapJsonSchema,
 } from "../../../schema-coerce";
+import { nullableBranch } from "../../../schema-coerce/nullable";
 import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import {
@@ -156,6 +158,29 @@ function checkedGlm5TextValue(
  * model XML-escaped as a whole (`i &lt;= 10`) is decoded; see
  * `decodeIfFullyXmlEscaped`. JSON values are never decoded.
  */
+function isStringOrNullableStringSchema(schema: unknown): boolean {
+  if (getSchemaType(schema) === "string") {
+    return true;
+  }
+  const unwrapped = unwrapJsonSchema(schema);
+  if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
+    return false;
+  }
+  const record = unwrapped as Record<string, unknown>;
+  if (!schemaAllowsNull(record)) {
+    return false;
+  }
+  if (
+    Array.isArray(record.type) &&
+    record.type.includes("string") &&
+    record.type.every((t) => t === "string" || t === "null")
+  ) {
+    return true;
+  }
+  const branch = nullableBranch(record);
+  return branch !== undefined && getSchemaType(branch) === "string";
+}
+
 export function parseCompletedGlm5Value(
   rawValue: string,
   propertySchema: unknown,
@@ -168,7 +193,7 @@ export function parseCompletedGlm5Value(
     value: rawValue,
   });
   const schemaType = getSchemaType(propertySchema);
-  if (schemaType === "string") {
+  if (isStringOrNullableStringSchema(propertySchema)) {
     const decoded = decodeIfFullyXmlEscaped(normalized);
     return checkedGlm5TextValue(
       coerceBySchema(decoded, propertySchema),

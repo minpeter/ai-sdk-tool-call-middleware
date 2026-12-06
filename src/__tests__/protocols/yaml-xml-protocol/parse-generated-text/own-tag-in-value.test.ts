@@ -450,4 +450,28 @@ describe("YamlBodyScanner", () => {
     });
     expect(reads).toBeLessThan(body.length * 12);
   });
+
+  it("stays linear when streaming blanks before and after block indicator on a quoted key", () => {
+    const body = `\n"k":${" ".repeat(2000)}|${" ".repeat(2000)}\n  hi\n</probe>`;
+    const { charCodeAt } = String.prototype;
+    let reads = 0;
+    const spy = vi
+      .spyOn(String.prototype, "charCodeAt")
+      .mockImplementation(function (this: string, index) {
+        reads += 1;
+        return charCodeAt.call(this, index);
+      });
+    let result: ReturnType<YamlBodyScanner["scan"]>;
+    try {
+      result = scanInChunks(body, 1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(result).toEqual({
+      kind: "closed",
+      contentEnd: body.length - "</probe>".length,
+      closeEnd: body.length,
+    });
+    expect(reads).toBeLessThan(body.length * 16);
+  });
 });

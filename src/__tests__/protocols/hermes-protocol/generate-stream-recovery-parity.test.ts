@@ -277,6 +277,86 @@ describe("hermes: generate and stream recover the same calls", () => {
       [{ toolName: "tool_search", input: { query: "ok" } }],
       { generateText: "" }
     );
+    await expectParity(
+      '<tool_call>{"name":"tool_search","arguments":{"query":"a"}} // </tool_call>\n</tool',
+      [{ toolName: "tool_search", input: { query: "a" } }],
+      { generateText: "" }
+    );
+  });
+
+  it("handles split closing tag after in-string </tool_call> and orphan prose <tool_call> before real calls", async () => {
+    const hermes = hermesProtocol();
+    const splitInput =
+      '<tool_call>{"name":"tool_search","arguments":{"query":"</tool_call>"}}</tool_call>Hello after!';
+    const splitPoint = splitInput.indexOf("_call>Hello after!");
+    const parser = hermes.createStreamParser({ tools, options: {} });
+    const stream = new ReadableStream({
+      start(c) {
+        c.enqueue({ type: "text-start" as const, id: "t1" });
+        c.enqueue({
+          type: "text-delta" as const,
+          id: "t1",
+          delta: splitInput.slice(0, splitPoint),
+        });
+        c.enqueue({
+          type: "text-delta" as const,
+          id: "t1",
+          delta: splitInput.slice(splitPoint),
+        });
+        c.enqueue({ type: "text-end" as const, id: "t1" });
+        c.enqueue({
+          type: "finish" as const,
+          finishReason: { unified: "stop" as const, raw: "stop" },
+          usage: {
+            inputTokens: {
+              total: 1,
+              noCache: 1,
+              cacheRead: 0,
+              cacheWrite: 0,
+            },
+            outputTokens: { total: 1, text: 1, reasoning: 0 },
+          },
+        });
+        c.close();
+      },
+    });
+    const reader = stream.pipeThrough(parser).getReader();
+    const calls: Array<{ toolName: string; input: unknown }> = [];
+    let text = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value.type === "tool-call") {
+        calls.push({
+          toolName: value.toolName,
+          input: JSON.parse(value.input),
+        });
+      } else if (value.type === "text-delta") {
+        text += value.delta;
+      }
+    }
+    expect(calls).toEqual([
+      { toolName: "tool_search", input: { query: "</tool_call>" } },
+    ]);
+    expect(text).toBe("Hello after!");
+
+    // Orphan `<tool_call>` inside prose with an apostrophe must not prevent
+    // subsequent real `<tool_call>` blocks from being parsed in generate mode.
+    const proseThenCalls =
+      "We'll mention `<tool_call>` in prose before calling:\n" +
+      '<tool_call>{"name":"tool_search","arguments":{"query":"Seoul"}}</tool_call>\n' +
+      '<tool_call>{"name":"tool_search","arguments":{"query":"Tokyo"}}</tool_call>';
+    const genOut = hermes.parseGeneratedText({ text: proseThenCalls, tools });
+    expect(
+      genOut
+        .filter((p) => p.type === "tool-call")
+        .map((p) => ({ toolName: p.toolName, input: JSON.parse(p.input) }))
+    ).toEqual([
+      { toolName: "tool_search", input: { query: "Seoul" } },
+      { toolName: "tool_search", input: { query: "Tokyo" } },
+    ]);
   });
 });
 

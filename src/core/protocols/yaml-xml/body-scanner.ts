@@ -378,7 +378,7 @@ export class YamlBodyScanner extends YamlBodyScannerBase {
         this.construct = null;
         const step = this.classifyValue(
           text,
-          p + 1,
+          Math.max(p + 1, this.valueScanAt),
           this.keyColumn,
           this.constructIndent,
           final

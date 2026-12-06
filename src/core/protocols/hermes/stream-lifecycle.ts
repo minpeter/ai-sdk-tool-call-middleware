@@ -436,15 +436,19 @@ function emitIncompleteToolCall(
     return;
   }
 
-  if (state.currentToolCallJson) {
+  const rawToolCallContent = `${state.currentToolCallJson}${trailingBuffer}`;
+  const candidateJson = stripPartialToolCallEnd(
+    rawToolCallContent,
+    toolCallEnd
+  );
+
+  if (candidateJson) {
     try {
-      const resolved = resolver(state.currentToolCallJson, tools);
+      const resolved = resolver(candidateJson, tools);
       if (!resolved.ok) {
         throw resolved.error;
       }
-      if (
-        containsTagOutsideRjsonStrings(state.currentToolCallJson, toolCallStart)
-      ) {
+      if (containsTagOutsideRjsonStrings(candidateJson, toolCallStart)) {
         throw new Error("Tool call body contains nested call separators");
       }
       emitResolvedToolCall(
@@ -462,8 +466,6 @@ function emitIncompleteToolCall(
       // Fall through to balanced-JSON salvage, then text/error fallback.
     }
   }
-
-  const rawToolCallContent = `${state.currentToolCallJson}${trailingBuffer}`;
 
   if (
     salvageIncompleteToolCalls(
