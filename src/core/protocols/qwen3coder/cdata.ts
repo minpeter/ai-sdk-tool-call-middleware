@@ -87,21 +87,6 @@ export function cdataMaskedLower(text: string, final = true): string {
 }
 
 /**
- * `text.matchAll(re)` that ignores matches starting inside CDATA sections.
- * `re` must be global; each match's text is sliced from the original.
- */
-export function matchAllOutsideCdata(
-  text: string,
-  re: RegExp
-): Array<{ index: number; text: string }> {
-  const masked = maskCdataSections(text);
-  return Array.from(masked.matchAll(re), (match) => {
-    const index = match.index ?? 0;
-    return { index, text: text.slice(index, index + match[0].length) };
-  });
-}
-
-/**
  * Replaces every complete CDATA section in `value` with its content, left
  * to right. An opener with no terminator stays as literal text.
  */

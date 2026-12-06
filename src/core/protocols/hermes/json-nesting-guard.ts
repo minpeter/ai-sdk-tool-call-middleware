@@ -1,7 +1,4 @@
-export {
-  exceedsToolCallJsonNestingDepth,
-  MAX_TOOL_CALL_JSON_NESTING_DEPTH,
-} from "../../utils/security/json-nesting-depth";
+export { exceedsToolCallJsonNestingDepth } from "../../utils/security/json-nesting-depth";
 
 export interface JsonDepthScanState {
   depth: number;

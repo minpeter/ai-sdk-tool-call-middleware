@@ -15,7 +15,7 @@ export const RECOVERABLE_QWEN_CALL_TAGS = [
 ] as const;
 
 const QWEN_CALL_TAGS_PATTERN = RECOVERABLE_QWEN_CALL_TAGS.join("|");
-export const QWEN_CALL_BLOCK_OPEN_REGEX = new RegExp(
+const QWEN_CALL_BLOCK_OPEN_REGEX = new RegExp(
   `<\\s*(${QWEN_CALL_TAGS_PATTERN})\\b[^>]*>`,
   "gi"
 );
@@ -31,7 +31,7 @@ const QWEN_TAG_SHORTHAND_VALUE_REGEX =
   /^<\s*[A-Za-z_][\w.-]*\b\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>/<]+))/i;
 const QWEN_NAME_ATTR_REGEX = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
-export function isSelfClosingTag(openTag: string): boolean {
+function isSelfClosingTag(openTag: string): boolean {
   return SELF_CLOSING_TAG_REGEX.test(openTag);
 }
 
@@ -46,10 +46,7 @@ function readQwenTagValue(openTag: string): string | null {
   return nameAttr ? unescapeXml(nameAttr[1] ?? nameAttr[2] ?? "") : null;
 }
 
-export function readQwenCallToolName(
-  openTag: string,
-  body: string
-): string | null {
+function readQwenCallToolName(openTag: string, body: string): string | null {
   const tagValue = readQwenTagValue(openTag);
   if (tagValue?.trim()) {
     return tagValue.trim();
@@ -60,9 +57,7 @@ export function readQwenCallToolName(
   return childValue?.trim() ? unescapeXml(childValue).trim() : null;
 }
 
-export function readFunctionBlockParams(
-  body: string
-): Record<string, unknown> | null {
+function readFunctionBlockParams(body: string): Record<string, unknown> | null {
   const params: Record<string, unknown> = {};
   QWEN_PARAM_OPEN_REGEX.lastIndex = 0;
   let match = QWEN_PARAM_OPEN_REGEX.exec(body);
@@ -99,7 +94,7 @@ export function readFunctionBlockParams(
   return params;
 }
 
-export function findQwenCallCloseTag(
+function findQwenCallCloseTag(
   text: string,
   startIndex: number,
   tagName: string,

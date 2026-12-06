@@ -33,7 +33,7 @@ export function generateOutput(
   };
 }
 
-export function splitIntoChunks(text: string, size: number): string[] {
+function splitIntoChunks(text: string, size: number): string[] {
   const chunks: string[] = [];
   for (let i = 0; i < text.length; i += size) {
     chunks.push(text.slice(i, i + size));

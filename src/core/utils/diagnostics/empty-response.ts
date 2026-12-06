@@ -24,7 +24,7 @@ export interface EmptyResponse {
   reasoning: boolean;
 }
 
-export function describeEmptyResponse({
+function describeEmptyResponse({
   finishReason,
   reasoning,
 }: EmptyResponse): string {

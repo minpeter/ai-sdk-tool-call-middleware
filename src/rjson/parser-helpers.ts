@@ -1,6 +1,6 @@
 import type { Token, TokenType } from "./lexer";
 
-export interface ParseWarning {
+interface ParseWarning {
   line: number;
   message: string;
 }
@@ -49,7 +49,7 @@ export interface ParseManyOpts<T> {
   skip: TokenType[];
 }
 
-export function popToken(tokens: Token[], state: ParseState): Token {
+function popToken(tokens: Token[], state: ParseState): Token {
   const token = tokens[state.pos];
   state.pos += 1;
 
@@ -61,7 +61,7 @@ export function popToken(tokens: Token[], state: ParseState): Token {
   return token;
 }
 
-export function strToken(token: Token): string {
+function strToken(token: Token): string {
   switch (token.type) {
     case "atom":
     case "string":
@@ -128,11 +128,7 @@ export function skipPunctuation(
   }
 }
 
-export function raiseError(
-  state: ParseState,
-  token: Token,
-  message: string
-): void {
+function raiseError(state: ParseState, token: Token, message: string): void {
   if (state.tolerant) {
     state.warnings.push({
       message,

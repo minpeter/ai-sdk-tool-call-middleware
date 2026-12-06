@@ -54,7 +54,7 @@ function minIndex(indices: Array<number | null>): number | null {
  * trailing prefix of one. `complete` is true once the tag name is followed by
  * a boundary character, so it can no longer turn into other text.
  */
-export function findCallOpener(
+function findCallOpener(
   lower: string
 ): { index: number; complete: boolean } | null {
   let best: { index: number; complete: boolean } | null = null;
@@ -73,7 +73,7 @@ export function findCallOpener(
 }
 
 /** The earliest standalone parameter tag (or trailing prefix of one). */
-export function findStandaloneParamIndex(lower: string): number | null {
+function findStandaloneParamIndex(lower: string): number | null {
   return minIndex(
     STANDALONE_PARAM_PREFIXES_LOWER.map((prefix) =>
       getPotentialTagStartIndex(lower, prefix)

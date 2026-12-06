@@ -10,7 +10,7 @@ import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/proto
 
 const FOREIGN_SALVAGE_MARKUP_ONLY_RE = /^\s*(?:<[^<>\n]*>\s*)*$/;
 
-export const FOREIGN_TOOL_CALL_CLOSE_RE = /<\/tool_call\s*>/i;
+const FOREIGN_TOOL_CALL_CLOSE_RE = /<\/tool_call\s*>/i;
 const FOREIGN_TOOL_CALL_OPEN_MARKER = "<tool_call";
 const ASCII_UPPERCASE_RUN_RE = /[A-Z]+/g;
 

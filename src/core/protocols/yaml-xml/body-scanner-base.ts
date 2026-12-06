@@ -37,7 +37,7 @@ export const MODE_DOUBLE = 2;
 export const MODE_SINGLE = 3;
 export const MODE_FLOW = 4;
 export const MODE_SKIP_LINE = 5;
-export const MODE_AFTER_KEY_QUOTE = 6;
+const MODE_AFTER_KEY_QUOTE = 6;
 
 export type ConstructMode =
   | typeof MODE_DOUBLE

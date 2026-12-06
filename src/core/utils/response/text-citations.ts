@@ -76,7 +76,7 @@ function shiftIntoSegment(
  * remain after tool-call parsing. Each entry of the result lines up with
  * `segmentTexts`.
  */
-export function remapCitationsToSegments(
+function remapCitationsToSegments(
   citations: LanguageModelV4Citation[],
   providerText: string,
   segmentTexts: string[]

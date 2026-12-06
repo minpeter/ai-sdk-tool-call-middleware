@@ -11,7 +11,7 @@ import {
   zeroUsage,
 } from "../../test-helpers";
 
-export interface ParsedCall {
+interface ParsedCall {
   input: unknown;
   toolName: string;
 }

@@ -21,7 +21,7 @@ export function findLastToolCallCloseIndex(masked: string): number {
   }
   return lastIndex;
 }
-export const LEADING_CALL_CLOSE_TAG_RE =
+const LEADING_CALL_CLOSE_TAG_RE =
   /^\s*<\s*\/\s*(?:tool_call|function|call|tool|invoke)\s*>/i;
 
 /**

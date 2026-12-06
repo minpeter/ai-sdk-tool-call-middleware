@@ -3,7 +3,7 @@
  * Keeps recursive parsers/stringifiers from stack-overflowing on pathological
  * input; matches MAX_ARGUMENT_SHAPE_DEPTH / bare-call nesting limits.
  */
-export const MAX_TOOL_CALL_JSON_NESTING_DEPTH = 256;
+const MAX_TOOL_CALL_JSON_NESTING_DEPTH = 256;
 
 interface NestingScanState {
   depth: number;

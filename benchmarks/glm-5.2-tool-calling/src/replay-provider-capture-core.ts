@@ -22,13 +22,13 @@ export type ReplayParserChoice = "auto" | "glm5" | "native";
 
 export type ReplayParserMode = "glm5" | "native";
 
-export interface CaptureReplayCall {
+interface CaptureReplayCall {
   arguments: unknown;
   name: string;
   safeName: string;
 }
 
-export interface ChunkInvarianceResult {
+interface ChunkInvarianceResult {
   checked: boolean;
   normalizedSnapshotSha256?: string;
   sseByteChunkVariants: number;
@@ -655,7 +655,7 @@ function isDeltaPart(
   return part.type === "text-delta" || part.type === "tool-input-delta";
 }
 
-export function rechunkStreamDeltas(
+function rechunkStreamDeltas(
   parts: LanguageModelV4StreamPart[],
   strategy: DeltaChunkStrategy
 ): LanguageModelV4StreamPart[] {
@@ -708,7 +708,7 @@ function normalizedId(
 
 /** Normalize only generated IDs and adjacent delta segmentation. */
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: Exhaustive V4 lifecycle narrowing keeps every compared semantic field explicit.
-export function normalizeCallTextLifecycle(
+function normalizeCallTextLifecycle(
   parts: LanguageModelV4StreamPart[]
 ): NormalizedStreamSnapshot {
   const lifecycle: Record<string, unknown>[] = [];

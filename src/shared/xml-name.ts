@@ -8,7 +8,7 @@
  * point instead of two UTF-16 halves.
  */
 export const XML_NAME_CHAR_SOURCE = String.raw`[\p{L}\p{M}\p{N}_.:-]`;
-export const XML_NAME_START_SOURCE = String.raw`[\p{L}_:]`;
+const XML_NAME_START_SOURCE = String.raw`[\p{L}_:]`;
 export const XML_NAME_SOURCE = `${XML_NAME_START_SOURCE}${XML_NAME_CHAR_SOURCE}*`;
 
 const NAME_AT_REGEX = new RegExp(XML_NAME_SOURCE, "uy");

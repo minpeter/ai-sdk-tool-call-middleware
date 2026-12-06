@@ -18,7 +18,6 @@ import {
 } from "./stream-deferred-end";
 
 export type {
-  DeferredToolCallEnd,
   ScanRegionOffsetBase,
   ToolCallEndMatch,
   ToolCallEndScanState,
