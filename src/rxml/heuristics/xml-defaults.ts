@@ -86,6 +86,12 @@ export const balanceTagsHeuristic: ToolCallHeuristic = {
   },
 };
 
+/**
+ * Publicly exported RXML fallback heuristic kept for backward compatibility
+ * (see `xml-defaults.unit.test.ts`): Codex-style shell tools with an array
+ * `command` property occasionally emit duplicate string tags (e.g. `workdir`),
+ * where only the last occurrence should survive reparse.
+ */
 export const dedupeShellStringTagsHeuristic: ToolCallHeuristic = {
   id: "dedupe-shell-string-tags",
   phase: "fallback-reparse",

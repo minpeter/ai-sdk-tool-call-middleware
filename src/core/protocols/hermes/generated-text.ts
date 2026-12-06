@@ -5,6 +5,7 @@ import type {
 import { generateToolCallId } from "../../utils/primitives/id";
 import { addTextSegment } from "../../utils/primitives/protocol-utils";
 import { extractSensitiveIncompleteToolCallDropSpans } from "../../utils/recovery/generated-text-sensitive-candidates";
+import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import type {
   ParserOptions,
   ProtocolToolCallResolver,
@@ -80,6 +81,24 @@ function handleOrphanToolCallSpan(options: {
       });
       return options.nestedStartIndex;
     }
+
+    // Mirror stream's `recoverNestedStreamingToolCall`: abandon this orphaned
+    // opener and jump directly to `nestedStartIndex` so prose/stray quotes in
+    // between cannot re-enter and trap the real nested call.
+    const droppedToolCall = options.text.slice(
+      options.spanStartIndex,
+      options.nestedStartIndex
+    );
+    const keepEnd = toolCallTextHasPrototypeSensitiveKey(droppedToolCall)
+      ? options.spanStartIndex
+      : options.nestedStartIndex;
+    if (keepEnd > options.currentIndex) {
+      addTextSegment(
+        options.text.slice(options.currentIndex, keepEnd),
+        options.processedElements
+      );
+    }
+    return options.nestedStartIndex;
   }
   const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
     options.text.slice(bodyStart),
@@ -418,7 +437,8 @@ export function extractHermesToolCallSegments({
     }
 
     if (!span.found) {
-      searchFrom = span.startIdx + toolCallStart.length;
+      searchFrom =
+        span.nestedStartIndex ?? span.startIdx + toolCallStart.length;
       continue;
     }
 

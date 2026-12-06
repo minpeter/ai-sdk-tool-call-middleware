@@ -684,6 +684,32 @@ describe("glm5Protocol streaming lifecycle", () => {
     expect(onError).toHaveBeenCalled();
   });
 
+  it("enforces an explicit nesting depth limit (> 256) deterministically in generate and stream", async () => {
+    const deepArray = `${"[".repeat(300)}0${"]".repeat(300)}`;
+    const text =
+      "<tool_call>aggregate<arg_key>items</arg_key><arg_value>[1]</arg_value>" +
+      `<arg_key>config</arg_key><arg_value>${deepArray}</arg_value></tool_call>`;
+    const protocol = glm5Protocol();
+    const generated = protocol.parseGeneratedText({ text, tools: glm5Tools });
+    expect(generated.some((part) => part.type === "tool-call")).toBe(false);
+
+    const onError = vi.fn();
+    const output = await runProtocolTextDeltaStream({
+      protocol,
+      tools: glm5Tools,
+      chunks: [
+        "<tool_call>aggregate<arg_key>items</arg_key><arg_value>[1]</arg_value>",
+        `<arg_key>config</arg_key><arg_value>${deepArray}</arg_value></tool_call>`,
+      ],
+      options: { onError },
+    });
+    const timeline = extractToolInputTimeline(output);
+    expect(output.some((part) => part.type === "tool-call")).toBe(false);
+    expect(timeline.starts.length).toBe(timeline.ends.length);
+    expect(output.at(-1)?.type).toBe("finish");
+    expect(onError).toHaveBeenCalled();
+  });
+
   it("keeps stream/non-stream parity across structural delimiter pairs", async () => {
     const tokens = [
       "plain",
@@ -920,6 +946,30 @@ describe("glm5Protocol streaming/non-streaming equivalence", () => {
         "<arg_key>unknown</arg_key><arg_value>drop</arg_value>",
         "</tool_call>",
       ].join(""),
+    },
+    {
+      name: "stray </arg_key> immediately after </arg_value>",
+      text: [
+        "<tool_call>get-weather",
+        "<arg_key>city</arg_key><arg_value>Seoul</arg_value></arg_key>",
+        "<arg_key>days</arg_key><arg_value>3</arg_value></arg_key>",
+        "</tool_call>",
+      ].join(""),
+    },
+    {
+      name: "multiline newline-prefixed tool name and parallel calls",
+      text: [
+        "<tool_call>\nget-weather\n<arg_key>city</arg_key>\n<arg_value>Seoul</arg_value>\n<arg_key>days</arg_key>\n<arg_value>3</arg_value>\n</tool_call>\n",
+        '<tool_call>\n    "ping"\n</tool_call>',
+      ].join(""),
+    },
+    {
+      name: "leading newline before <arg_key> without a tool name fails closed",
+      text: "<tool_call>\n<arg_key>city</arg_key><arg_value>Seoul</arg_value></tool_call>",
+    },
+    {
+      name: "nested multiline declared tool call inside value stays rejected",
+      text: "<tool_call>\necho\n<arg_key>message</arg_key><arg_value><tool_call>\nping\n</tool_call></arg_value></tool_call>",
     },
   ];
 

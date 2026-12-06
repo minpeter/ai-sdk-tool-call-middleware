@@ -1,4 +1,7 @@
-import { parseLooseStructuredString } from "./loose-structured-string";
+import {
+  parseLooseStructuredString,
+  parseXmlChildrenValue,
+} from "./loose-structured-string";
 import {
   DIGIT_KEY_REGEX,
   isPrimitiveMatchForSchemaType,
@@ -15,6 +18,34 @@ const NEWLINE_SPLIT_REGEX = /\n+/;
 const COMMA_SPLIT_REGEX = /,\s*/;
 
 export type SchemaCoerceFn = (value: unknown, schema?: unknown) => unknown;
+
+function coerceXmlStringToArray(
+  s: string,
+  prefixItems: unknown[] | undefined,
+  itemsSchema: unknown,
+  coerceValue: SchemaCoerceFn
+): unknown {
+  if (!s.startsWith("<")) {
+    return null;
+  }
+  const xmlChildren = parseXmlChildrenValue(s);
+  const itemsType = getSchemaType(itemsSchema);
+  if (
+    !(
+      xmlChildren &&
+      (Object.hasOwn(xmlChildren, "item") ||
+        (itemsType !== "string" && itemsType !== undefined))
+    )
+  ) {
+    return null;
+  }
+  return coerceObjectToArray(
+    xmlChildren,
+    prefixItems,
+    itemsSchema,
+    coerceValue
+  );
+}
 
 export function coerceStringToArray(
   s: string,
@@ -42,6 +73,16 @@ export function coerceStringToArray(
     const parsed = parseLooseStructuredString(s);
     if (Array.isArray(parsed)) {
       return coerceArrayItems(parsed);
+    }
+
+    const coercedXml = coerceXmlStringToArray(
+      s,
+      prefixItems,
+      itemsSchema,
+      coerceValue
+    );
+    if (coercedXml !== null) {
+      return coercedXml;
     }
 
     const csv = s.includes("\n")

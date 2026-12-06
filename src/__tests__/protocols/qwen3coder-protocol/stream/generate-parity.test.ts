@@ -4,6 +4,7 @@ import type {
 } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 import { kExaone2Protocol } from "../../../../core/protocols/k-exaone/k-exaone-2-protocol";
+import { sanitizePartialParamValueForProgress } from "../../../../core/protocols/qwen3coder/param-tag-closing";
 import { qwen3CoderProtocol } from "../../../../core/protocols/qwen3coder/protocol";
 import {
   generateOutput,
@@ -407,5 +408,215 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
     expect(generateOutput(protocol, formatted, ticketTools).calls).toEqual(
       expected
     );
+  });
+
+  it("matches generate and stream for closed <tool_call name> schema-tag/zero-arg blocks and unclosed nameless <function>", async () => {
+    const extraTools: LanguageModelV4FunctionTool[] = [
+      ...tools,
+      {
+        type: "function",
+        name: "ping",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+    const parityCases = [
+      {
+        label: "closed <tool_call name> with schema-property tag",
+        text: '<tool_call name="read"><path>a.txt</path></tool_call>',
+        expected: [{ toolName: "read", input: { path: "a.txt" } }],
+      },
+      {
+        label: "closed zero-arg <tool_call name>",
+        text: '<tool_call name="ping"></tool_call>',
+        expected: [{ toolName: "ping", input: {} }],
+      },
+      {
+        label: "unclosed nameless implicit <function>",
+        text: "<function>hello world",
+        expected: [],
+      },
+      {
+        label: "non-boundary <function_call> tag stays text in both modes",
+        text: "hi <function_call><name>read</name><parameter=path>a</parameter></function_call> bye",
+        expected: [],
+      },
+      {
+        label: "prose <functions> tag stays text in both modes",
+        text: "see <functions>hello</functions> after",
+        expected: [],
+      },
+    ];
+    for (const { label, text, expected } of parityCases) {
+      const generated = generateOutput(protocol, text, extraTools);
+      expect(generated.calls, label).toEqual(expected);
+      for (const size of PARITY_CHUNK_SIZES) {
+        const streamed = await streamOutput(protocol, text, extraTools, size);
+        expect(streamed.calls, `${label} chunk=${size}`).toEqual(expected);
+        expect(streamed.text, `${label} chunk=${size}`).toBe(generated.text);
+      }
+    }
+  });
+
+  it("shields literal <tool_call>/close tags inside named parameter bodies and handles wrapperless <function><name> in both modes", async () => {
+    const docTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "publish_doc",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            body: { type: "string" },
+          },
+          required: ["title", "body"],
+        },
+      },
+    ];
+    const bodyText =
+      'Example: <tool_call>ping</tool_call>, # end </publish_doc>, and {"ok": true}.';
+    const shieldedCases = [
+      {
+        label: "literal <tool_call>ping</tool_call> inside <parameter=body>",
+        text: `<tool_call>\n<function=publish_doc>\n<parameter=title>Parser Guide</parameter>\n<parameter=body>${bodyText}</parameter>\n</function>\n</tool_call>`,
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: { title: "Parser Guide", body: bodyText },
+          },
+        ],
+      },
+      {
+        label: "wrapperless nameless <function><name>publish_doc</name>",
+        text: `<function><name>publish_doc</name><parameter=title>Guide</parameter><parameter=body>${bodyText}</parameter></function>`,
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: { title: "Guide", body: bodyText },
+          },
+        ],
+      },
+      {
+        label: "echoed </parameter=NAME> and </parameter=parameter> close tags",
+        text: `<tool_call><function=publish_doc>\n<parameter=title>\nParser Guide\n</parameter=parameter>\n<parameter=body>\n${bodyText}\n</parameter=body>\n</function></tool_call>`,
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: { title: "Parser Guide", body: bodyText },
+          },
+        ],
+      },
+      {
+        label:
+          "mismatched </parameter=other> inside literal body does not prematurely close <parameter=body>",
+        text: "<tool_call><function=publish_doc><parameter=title>Guide</parameter=title><parameter=body>Keep </parameter=other> verbatim and <tool_call>ping</tool_call></parameter=body></function></tool_call>",
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: {
+              title: "Guide",
+              body: "Keep </parameter=other> verbatim and <tool_call>ping</tool_call>",
+            },
+          },
+        ],
+      },
+    ];
+    for (const { label, text, expected } of shieldedCases) {
+      const generated = generateOutput(protocol, text, docTools);
+      expect(generated.calls, label).toEqual(expected);
+      for (const size of PARITY_CHUNK_SIZES) {
+        const streamed = await streamOutput(protocol, text, docTools, size);
+        expect(streamed.calls, `${label} chunk=${size}`).toEqual(expected);
+        expect(streamed.text, `${label} chunk=${size}`).toBe(generated.text);
+      }
+    }
+  });
+
+  it("keeps parity on trailing-quote parameter names, stray </parameter> across calls, and spaced < name> tags", async () => {
+    const multiTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "weather",
+        inputSchema: {
+          type: "object",
+          properties: { city: { type: "string" } },
+          required: ["city"],
+        },
+      },
+      {
+        type: "function",
+        name: "delete_file",
+        inputSchema: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        },
+      },
+      {
+        type: "function",
+        name: "a",
+        inputSchema: {
+          type: "object",
+          properties: { x: { type: "string" } },
+        },
+      },
+      {
+        type: "function",
+        name: "b",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+    const regressionCases = [
+      {
+        label:
+          "trailing stray quote on shorthand parameter name before sibling call",
+        text: '<tool_call><function=weather><parameter=city">Seoul</parameter=city></function><function=delete_file><parameter=path>/tmp/a</parameter></function></tool_call>',
+        expected: [
+          { toolName: "weather", input: { city: "Seoul" } },
+          { toolName: "delete_file", input: { path: "/tmp/a" } },
+        ],
+      },
+      {
+        label:
+          "stray </parameter> in second call does not swallow call boundary",
+        text: "<tool_call>\n<function=a>\n<parameter=x>\nhello\n</function>\n</tool_call>\n<tool_call>\n<function=b>\n</parameter>\n</function>\n</tool_call>",
+        expected: [
+          { toolName: "a", input: { x: "hello" } },
+          { toolName: "b", input: {} },
+        ],
+      },
+      {
+        label: "whitespace after '<' in nameless <function>< name>...</name>",
+        text: "<function>< name>weather</name><parameter=city>Seoul</parameter></function>",
+        expected: [{ toolName: "weather", input: { city: "Seoul" } }],
+      },
+    ];
+    for (const { label, text, expected } of regressionCases) {
+      const generated = generateOutput(protocol, text, multiTools);
+      expect(generated.calls, label).toEqual(expected);
+      for (const size of PARITY_CHUNK_SIZES) {
+        const streamed = await streamOutput(protocol, text, multiTools, size);
+        expect(streamed.calls, `${label} chunk=${size}`).toEqual(expected);
+      }
+    }
+  });
+
+  it("holds back trailing close-tag prefixes before trailing spaces and stays linear on whitespace runs", () => {
+    expect(
+      sanitizePartialParamValueForProgress(
+        { name: "text", value: "hello</parameter " },
+        ["</function>"]
+      )
+    ).toEqual({ name: "text", value: "hello" });
+
+    const start = performance.now();
+    sanitizePartialParamValueForProgress(
+      { name: "a", value: `<${" ".repeat(20_000)}x` },
+      []
+    );
+    sanitizePartialParamValueForProgress(
+      { name: "a", value: `</parameter=${" ".repeat(20_000)}<` },
+      []
+    );
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });

@@ -6,6 +6,7 @@ import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-nor
 import type { ToolResponsePromptTemplateResult } from "../utils/history/tool-result-user-content";
 
 const K_EXAONE_2_TOOL_CALL_FORMAT = `# Tool Call Format
+Write literal null for nullable parameters rather than leaving the tag empty.
 <tool_call>
 <function=example_tool_name>
 <parameter=arg1>

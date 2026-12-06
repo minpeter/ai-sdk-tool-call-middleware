@@ -18,7 +18,11 @@ import {
   unclosedToolBodyEnding,
   withoutPartialClosingTag,
 } from "./tool-body-ending";
-import { findToolCalls, findToolCallsWithFallbacks } from "./tool-call-finder";
+import {
+  buildToolStringPropsMap,
+  findToolCalls,
+  findToolCallsWithFallbacks,
+} from "./tool-call-finder";
 
 interface ProcessToolCallParams {
   options?: ParserOptions;
@@ -228,7 +232,7 @@ export function extractMorphXmlToolCallSegments({
 
   // A call the text ends inside is kept by the parser only when nothing but
   // its closing tag is missing; only those count as call segments.
-  return findToolCalls(text, toolNames)
+  return findToolCalls(text, toolNames, buildToolStringPropsMap(tools))
     .filter(
       (tc) =>
         !tc.unclosed ||

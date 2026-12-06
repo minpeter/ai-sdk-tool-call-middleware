@@ -120,7 +120,6 @@ export function createGlm5CloseTagScanner(
     closeCandidateCount: 0,
     cursor: 0,
     firstClose: null,
-    nestedToolCallDepth: 0,
     nestedToolCallOutsideArgValue: false,
     nestedToolCallSeen: false,
     pendingClose: null,
@@ -138,7 +137,7 @@ export function appendGlm5ScannedStreamBody(
   queueGlm5CloseScannerText(call.closeScanner, text);
 }
 
-export function queueGlm5CloseScannerText(
+function queueGlm5CloseScannerText(
   scanner: Glm5CloseTagScanner,
   text: string
 ): void {
@@ -163,16 +162,12 @@ export function scanGlm5ToolCallClose(
       const index = scanner.cursor;
       scanner.cursor += 1;
 
-      if (scanner.candidateStart < 0) {
-        if (character === "<") {
-          scanner.candidateParts = ["<"];
-          scanner.candidateStart = index;
-        }
-        continue;
-      }
       if (character === "<") {
         scanner.candidateParts = ["<"];
         scanner.candidateStart = index;
+        continue;
+      }
+      if (scanner.candidateStart < 0) {
         continue;
       }
       scanner.candidateParts?.push(character);
@@ -200,7 +195,6 @@ export function scanGlm5ToolCallClose(
           ) {
             scanner.argKeyClose = null;
             scanner.firstClose = null;
-            scanner.nestedToolCallDepth = 0;
             scanner.nestedToolCallSeen = false;
             scanner.pendingClose = null;
           }
@@ -222,7 +216,6 @@ export function scanGlm5ToolCallClose(
         if (scanner.argValueDepth === 0) {
           scanner.nestedToolCallOutsideArgValue = true;
         }
-        scanner.nestedToolCallDepth += 1;
         scanner.nestedToolCallSeen = true;
         continue;
       }
@@ -267,9 +260,6 @@ export function scanGlm5ToolCallClose(
       }
       if (parsed) {
         scanner.pendingClose ??= close;
-      }
-      if (scanner.nestedToolCallDepth > 0) {
-        scanner.nestedToolCallDepth -= 1;
       }
     }
   }

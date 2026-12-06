@@ -520,4 +520,26 @@ content:${contentWithTrailingSpaces}
       ).toBe("");
     }
   });
+
+  it("uses an explicit block indent indicator when repairing unindented block scalars whose first line is indented", () => {
+    const p = yamlXmlProtocol();
+    const text =
+      "<write_file>\npath: a.py\ncontent: |\n  first\nsecond\n</write_file>";
+    const calls = p
+      .parseGeneratedText({ text, tools: writeFileTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => ({
+        toolName: part.toolName,
+        input: JSON.parse(part.input),
+      }));
+    expect(calls).toEqual([
+      {
+        toolName: "write_file",
+        input: {
+          path: "a.py",
+          content: "  first\nsecond\n",
+        },
+      },
+    ]);
+  });
 });

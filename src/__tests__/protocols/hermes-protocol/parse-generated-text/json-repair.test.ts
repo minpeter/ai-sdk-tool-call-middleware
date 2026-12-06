@@ -2413,4 +2413,42 @@ describe("parseGeneratedText JSON repair", () => {
     expect(JSON.parse(tool.input)).toEqual({ content: "ok" });
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it("picks the real later key position when an unescaped string mentions another key", () => {
+    const p = hermesProtocol();
+    const text =
+      '<tool_call>{"name":"write_file","arguments":{"content": "a "b", "path": "fake" c", "path": "real.txt"}}</tool_call>';
+    const tools = [
+      makeSchemaTool("write_file", {
+        type: "object",
+        properties: {
+          content: { type: "string" },
+          path: { type: "string" },
+        },
+        required: ["content", "path"],
+      }),
+    ];
+    const out = p.parseGeneratedText({ text, tools });
+    const tool = expectToolCall(out);
+    expect(JSON.parse(tool.input)).toEqual({
+      content: 'a "b", "path": "fake" c',
+      path: "real.txt",
+    });
+  });
+
+  it("accepts null arguments when the tool inputSchema is boolean true", () => {
+    const p = hermesProtocol();
+    const text = '<tool_call>{"name":"any_tool","arguments":null}</tool_call>';
+    const tools = [
+      {
+        type: "function" as const,
+        name: "any_tool",
+        inputSchema:
+          true as unknown as LanguageModelV4FunctionTool["inputSchema"],
+      },
+    ];
+    const out = p.parseGeneratedText({ text, tools });
+    const tool = expectToolCall(out);
+    expect(JSON.parse(tool.input)).toBeNull();
+  });
 });

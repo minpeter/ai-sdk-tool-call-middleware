@@ -121,6 +121,11 @@ function sharedCatalogMatches(
   return true;
 }
 
+/**
+ * Proxy-semantics compatibility matcher for custom `tools.map` overrides (see
+ * `provider-options.shared-cache-lru.unit.test.ts`): preserves the legacy
+ * element-access transcript when a custom map returns an Array Proxy.
+ */
 function legacySharedCatalogMatches(
   cached: SharedOriginalToolsCacheEntry,
   encodedTools: EncodedOriginalTool[]

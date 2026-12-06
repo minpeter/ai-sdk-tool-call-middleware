@@ -14,7 +14,7 @@ const SCHEMA_KEYED_LINE_RE = new RegExp(
   `^(${XML_NAME_SOURCE})\\s*:\\s?(.*)$`,
   "u"
 );
-const BLOCK_SCALAR_VALUE_HEADER_RE = /^([|>])([1-9+-]{0,2})(?:[ \t]+#.*)?$/;
+const BLOCK_SCALAR_VALUE_HEADER_RE = /^([|>])([1-9+-]{0,2})([ \t]+#.*)?$/;
 const BLOCK_INDENT_DIGIT_RE = /[1-9]/;
 const LINE_SPLIT_RE = /\r?\n/;
 
@@ -71,9 +71,50 @@ export function parseXmlChildrenAsArgs(
   return args;
 }
 
+interface BlockScalarHeader {
+  comment: string;
+  indicators: string;
+  key: string;
+  style: string;
+}
+
+function matchBlockScalarHeader(
+  line: string,
+  schemaPropNames: Set<string>
+): BlockScalarHeader | null {
+  const match = SCHEMA_KEYED_LINE_RE.exec(line);
+  const key = match?.[1];
+  if (!(key && schemaPropNames.has(key))) {
+    return null;
+  }
+  const headerMatch = BLOCK_SCALAR_VALUE_HEADER_RE.exec(
+    (match[2] ?? "").trim()
+  );
+  if (!headerMatch) {
+    return null;
+  }
+  return {
+    key,
+    style: headerMatch[1] ?? "|",
+    indicators: headerMatch[2] ?? "",
+    comment: headerMatch[3] ?? "",
+  };
+}
+
 function blockScalarIndentPad(indicators: string | undefined): string {
   const indentDigit = BLOCK_INDENT_DIGIT_RE.exec(indicators ?? "");
   return " ".repeat(indentDigit ? Number(indentDigit[0]) : 2);
+}
+
+function formatRepairedHeader(
+  line: string,
+  header: BlockScalarHeader,
+  hasUnindentedLine: boolean
+): string {
+  if (!hasUnindentedLine || BLOCK_INDENT_DIGIT_RE.test(header.indicators)) {
+    return line;
+  }
+  return `${header.key}: ${header.style}2${header.indicators}${header.comment}`;
 }
 
 function isNextSchemaKeyLine(
@@ -128,27 +169,22 @@ export function repairUnindentedBlockScalars(
 
   while (i < lines.length) {
     const line = lines[i] ?? "";
-    const match = SCHEMA_KEYED_LINE_RE.exec(line);
-    const key = match?.[1];
-    const headerMatch =
-      key && schemaPropNames.has(key)
-        ? BLOCK_SCALAR_VALUE_HEADER_RE.exec((match?.[2] ?? "").trim())
-        : null;
-    if (!(key && headerMatch)) {
+    const header = matchBlockScalarHeader(line, schemaPropNames);
+    if (!header) {
       out.push(line);
       i += 1;
       continue;
     }
 
-    const pad = blockScalarIndentPad(headerMatch[2]);
-    out.push(line);
+    const pad = blockScalarIndentPad(header.indicators);
     const bodyStart = i + 1;
     const { end, hasUnindentedLine } = scanBlockScalarRange(
       lines,
       bodyStart,
-      key,
+      header.key,
       schemaPropNames
     );
+    out.push(formatRepairedHeader(line, header, hasUnindentedLine));
     for (let j = bodyStart; j < end; j += 1) {
       const bodyLine = lines[j] ?? "";
       if (hasUnindentedLine && bodyLine.length > 0) {

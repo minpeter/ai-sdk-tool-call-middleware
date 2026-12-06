@@ -11,6 +11,7 @@ import {
 } from "../../utils/primitives/protocol-utils";
 import { recoverToolCallFromJsonCandidates } from "../../utils/recovery/generated-text-json-recovery";
 import {
+  hasPrototypeSensitiveStructuralKey,
   toolCallInputHasPrototypeSensitiveKey,
   toolCallTextHasPrototypeSensitiveKey,
 } from "../../utils/security/prototype-sensitive-keys";
@@ -23,7 +24,6 @@ import type { ArgumentKeyPolicy } from "./argument-key-policy";
 import {
   ArgumentKeyPolicyError,
   applyArgumentKeyPolicy,
-  containsPrototypeSensitiveArgumentKey,
   extractArgumentKeyPolicy,
   hasPrototypeSensitiveKeyInJsonLikeObject,
   isArgumentKeyPolicyError,
@@ -62,7 +62,7 @@ function tryParseDoubleEncodedArguments(
     const parsed = parseRJSON(
       normalizeInvalidJsonEscapes(normalizeJsonStringCtrl(args))
     );
-    return isRecord(parsed) && !containsPrototypeSensitiveArgumentKey(parsed)
+    return isRecord(parsed) && !hasPrototypeSensitiveStructuralKey(parsed)
       ? parsed
       : null;
   } catch {
@@ -239,7 +239,10 @@ export function recoverKnownToolCallsFromText(
   tools: LanguageModelV4FunctionTool[],
   resolver?: ProtocolToolCallResolver
 ): Extract<ResolvedProtocolToolCall, { ok: true }>[] | null {
-  if (hasPrototypeSensitiveKeyInJsonLikeObject(text)) {
+  if (
+    hasPrototypeSensitiveKeyInJsonLikeObject(text) ||
+    toolCallTextHasPrototypeSensitiveKey(text)
+  ) {
     return null;
   }
 

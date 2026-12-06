@@ -281,4 +281,51 @@ describe("morph-xml: a call the output ends inside", () => {
       tail.length
     );
   });
+
+  it("shields literal </toolName> inside balanced top-level string properties and preserves parity on unclosed child elements", async () => {
+    const docTools = [stringTool("publish_doc", "title", "body")];
+    const bodyText =
+      'Include <tool_call>ping</tool_call>, # end </publish_doc>, and {"ok": true}.';
+    const shieldedRaw = `<publish_doc><title>Parser Guide</title><body>${bodyText}</body></publish_doc>`;
+    const unclosedChildRaw =
+      "<publish_doc><title>Guide</title><body>line1</publish_doc> trailing text";
+
+    for (const [label, raw, expectedCalls] of [
+      [
+        "literal </publish_doc> inside <body>...</body>",
+        shieldedRaw,
+        [
+          {
+            toolName: "publish_doc",
+            input: { title: "Parser Guide", body: bodyText },
+          },
+        ],
+      ],
+      [
+        "unclosed <body> closed directly by </publish_doc> with trailing prose",
+        unclosedChildRaw,
+        [
+          {
+            toolName: "publish_doc",
+            input: { title: "Guide", body: "line1" },
+          },
+        ],
+      ],
+    ] as const) {
+      const generated = runGenerate(raw, docTools);
+      expect(generated.calls, label).toEqual(expectedCalls);
+      for (const chunkSize of STREAM_CHUNK_SIZES) {
+        const streamed = await runStream(raw, docTools, chunkSize);
+        expect(streamed.calls, `${label} chunk=${chunkSize}`).toEqual(
+          expectedCalls
+        );
+        expect(streamed.text, `${label} text chunk=${chunkSize}`).toBe(
+          generated.text
+        );
+        expect(streamed.errors, `${label} errors chunk=${chunkSize}`).toEqual(
+          []
+        );
+      }
+    }
+  });
 });

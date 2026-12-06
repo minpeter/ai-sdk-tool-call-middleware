@@ -10,8 +10,6 @@ import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/proto
 
 const FOREIGN_SALVAGE_MARKUP_ONLY_RE = /^\s*(?:<[^<>\n]*>\s*)*$/;
 
-const FOREIGN_TOOL_CALL_BLOCK_RE =
-  /<tool_call\b[^>]*>[\s\S]*?(?:<\/tool_call\s*>|$)/i;
 export const FOREIGN_TOOL_CALL_CLOSE_RE = /<\/tool_call\s*>/i;
 const FOREIGN_TOOL_CALL_OPEN_MARKER = "<tool_call";
 const ASCII_UPPERCASE_RUN_RE = /[A-Z]+/g;
@@ -342,27 +340,5 @@ export function addTextOrForeignToolCalls(
       addTextSegment(block, processedElements);
     }
     cursor = end;
-  }
-}
-
-export function addForeignFallbackText(
-  segment: string,
-  processedElements: LanguageModelV4Content[]
-): void {
-  const blockRegex = new RegExp(FOREIGN_TOOL_CALL_BLOCK_RE.source, "gi");
-  let cursor = 0;
-  for (const match of segment.matchAll(blockRegex)) {
-    const block = match[0] ?? "";
-    const start = match.index ?? 0;
-    if (start > cursor) {
-      addTextSegment(segment.slice(cursor, start), processedElements);
-    }
-    if (!toolCallTextHasPrototypeSensitiveKey(block)) {
-      addTextSegment(block, processedElements);
-    }
-    cursor = start + block.length;
-  }
-  if (cursor < segment.length) {
-    addTextSegment(segment.slice(cursor), processedElements);
   }
 }

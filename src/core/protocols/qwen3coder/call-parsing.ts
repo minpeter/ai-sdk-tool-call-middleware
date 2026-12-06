@@ -13,8 +13,13 @@ import {
   skipAsciiWhitespace,
   TOOL_CALL_CLOSE_RE,
   TOOL_CALL_OPEN_RE,
+  toLowerCaseSameLength,
 } from "./call-syntax";
-import { cdataMaskedLower, matchAllOutsideCdata } from "./cdata";
+import { cdataMaskedLower, maskCdataSections } from "./cdata";
+import {
+  maskParamBodies,
+  matchAllOutsideCdataAndParams,
+} from "./param-masking";
 import type { Qwen3CoderParamTagOptions } from "./param-tag-parsing";
 import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import {
@@ -42,6 +47,7 @@ import {
  */
 export interface Qwen3CoderParsedCall {
   args: Record<string, unknown>;
+  consumed?: number;
   raw?: string;
   toolName: string;
   truncated?: true;
@@ -104,7 +110,9 @@ function extractToolCallInnerXml(segment: string): {
   inner: string;
   outerOpenTag: string;
 } | null {
-  const masked = cdataMaskedLower(segment);
+  const masked = toLowerCaseSameLength(
+    maskParamBodies(maskCdataSections(segment, true), true)
+  );
   const openMatch = TOOL_CALL_OPEN_RE.exec(masked);
   const closeMatch = TOOL_CALL_CLOSE_RE.exec(masked);
   if (!(openMatch && closeMatch)) {
@@ -136,12 +144,24 @@ function extractParameters(
   xml: string,
   options: Qwen3CoderParamTagOptions & {
     allowArrayOf?: (paramName: string) => boolean;
+    initialConsumed?: number;
   }
-): { args: Record<string, unknown>; truncated: boolean } {
+): { args: Record<string, unknown>; consumed: number; truncated: boolean } {
   const args = Object.create(null) as Record<string, unknown>;
   let truncated = false;
+  let consumed = options.initialConsumed ?? 0;
 
   const lower = cdataMaskedLower(xml);
+  if (consumed > 0 && options.callEndTagNameLower) {
+    const close = findClosingTagEnd(
+      lower,
+      consumed,
+      options.callEndTagNameLower
+    );
+    if (close) {
+      consumed = Math.max(consumed, close.end);
+    }
+  }
   let index = 0;
   while (true) {
     const lt = lower.indexOf("<", index);
@@ -167,11 +187,13 @@ function extractParameters(
         parsed.value,
         options.allowArrayOf?.(parsed.name) ?? true
       );
+      consumed = Math.max(consumed, parsed.end);
       index = parsed.end;
       continue;
     }
 
     if (parsed.kind === "skip") {
+      consumed = Math.max(consumed, parsed.end);
       index = parsed.end;
       continue;
     }
@@ -179,7 +201,11 @@ function extractParameters(
     index = (parsed.openEnd ?? lt) + 1;
   }
 
-  return { args, truncated };
+  return {
+    args,
+    consumed: Math.max(0, Math.min(consumed, xml.length)),
+    truncated,
+  };
 }
 
 /**
@@ -212,15 +238,16 @@ export function parseSingleFunctionCallXml(
     return null;
   }
 
-  const { args, truncated } = extractParameters(xml, {
+  const { args, consumed, truncated } = extractParameters(xml, {
     callEndTagNameLower,
+    initialConsumed: openingTag ? openingTag.length : 0,
     schemaParamNames: buildSchemaParamNameMap(toolName, tools),
     valueKindOf: createQwen3CoderParamValueKindOf(toolName, tools),
     allowArrayOf: createQwen3CoderParamAllowsArrayOf(toolName, tools),
   });
   return options?.atEnd === true && truncated
-    ? { toolName, args, truncated: true, raw: xml }
-    : { toolName, args };
+    ? { toolName, args, consumed, truncated: true, raw: xml }
+    : { toolName, args, consumed };
 }
 
 export function findImplicitCallOpenIndices(lowerText: string): number[] {
@@ -261,7 +288,9 @@ export function findImplicitCallOpenIndices(lowerText: string): number[] {
 }
 
 function splitImplicitCallBlocks(xml: string): string[] {
-  const lower = cdataMaskedLower(xml);
+  const lower = toLowerCaseSameLength(
+    maskParamBodies(maskCdataSections(xml, true), true)
+  );
   const starts = findImplicitCallOpenIndices(lower);
   if (starts.length === 0) {
     return [];
@@ -301,72 +330,6 @@ function getOpenTagNameLower(openTag: string): string | null {
   return tagName.length > 0 ? tagName : null;
 }
 
-export function splitImplicitCallAndTail(
-  callBlock: string,
-  tools: LanguageModelV4FunctionTool[]
-): {
-  callContent: string;
-  trailingText: string;
-} {
-  const openingTag = getOpeningTag(callBlock);
-  const openingTagName = toSupportedCallEndTagName(
-    openingTag ? getOpenTagNameLower(openingTag) : null
-  );
-  const openingToolName = openingTag
-    ? (getAttributeValue(openingTag, "name") ?? getShorthandValue(openingTag))
-    : null;
-  const schemaParamNames = buildSchemaParamNameMap(openingToolName, tools);
-  const lowerCallBlock = cdataMaskedLower(callBlock);
-  let consumed = 0;
-
-  if (openingTag) {
-    consumed = openingTag.length;
-    if (openingTagName) {
-      const close = findClosingTagEnd(lowerCallBlock, consumed, openingTagName);
-      if (close) {
-        consumed = Math.max(consumed, close.end);
-      }
-    }
-  }
-
-  let index = 0;
-  while (true) {
-    const lt = lowerCallBlock.indexOf("<", index);
-    if (lt === -1) {
-      break;
-    }
-
-    const parsed = parseQwen3CoderToolParserParamTagAt(
-      callBlock,
-      lowerCallBlock,
-      lt,
-      {
-        allowEndOfString: true,
-        callEndTagNameLower: openingTagName,
-        schemaParamNames,
-      }
-    );
-    if (!parsed) {
-      index = lt + 1;
-      continue;
-    }
-
-    if (parsed.kind === "partial") {
-      index = (parsed.openEnd ?? lt) + 1;
-      continue;
-    }
-
-    consumed = Math.max(consumed, parsed.end);
-    index = parsed.end;
-  }
-
-  const clamped = Math.max(0, Math.min(consumed, callBlock.length));
-  return {
-    callContent: callBlock.slice(0, clamped),
-    trailingText: callBlock.slice(clamped),
-  };
-}
-
 function parseQwen3CoderToolParserCallBlocks(
   blocks: string[],
   outerNameAttr: string | null,
@@ -392,7 +355,11 @@ function parseQwen3CoderToolParserClosedMatches(
   tools: LanguageModelV4FunctionTool[],
   atEnd: boolean
 ): Qwen3CoderParsedCall[] | null | undefined {
-  const callBlockMatches = matchAllOutsideCdata(inner, CALL_BLOCK_RE);
+  const callBlockMatches = matchAllOutsideCdataAndParams(
+    inner,
+    maskParamBodies(maskCdataSections(inner, true), true),
+    CALL_BLOCK_RE
+  );
   if (callBlockMatches.length === 0) {
     return;
   }

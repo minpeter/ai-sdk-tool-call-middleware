@@ -17,7 +17,6 @@ import {
   findImplicitCallOpenIndices,
   parseQwen3CoderToolParserToolCallSegment,
   parseSingleFunctionCallXml,
-  splitImplicitCallAndTail,
 } from "./call-parsing";
 import {
   CALL_BLOCK_RE,
@@ -26,12 +25,13 @@ import {
   stripTrailingToolCallCloseTags,
   TOOL_CALL_BLOCK_RE,
   TOOL_CALL_CLOSE_RE,
+  toLowerCaseSameLength,
 } from "./call-syntax";
+import { maskCdataSections } from "./cdata";
 import {
-  cdataMaskedLower,
-  maskCdataSections,
-  matchAllOutsideCdata,
-} from "./cdata";
+  maskParamBodies,
+  matchAllOutsideCdataAndParams,
+} from "./param-masking";
 import { emitTextWithSensitiveStandaloneParamDrops } from "./sensitive-standalone-param";
 
 const TRUNCATED_CALL_MESSAGE =
@@ -206,14 +206,6 @@ export function parseQwen3CoderGeneratedText({
     );
   };
 
-  const emitWrapperlessCallParseFailureAsText = (raw: string) => {
-    emitToolCallParseFailureAsText(
-      raw,
-      "Could not process qwen3CoderProtocol <function> call; keeping original text.",
-      extractQwen3CoderToolNameFromMarkup(raw)
-    );
-  };
-
   const tryParseCallBlocksWithoutWrapperByImplicitStarts = (
     sourceText: string,
     starts: number[],
@@ -231,20 +223,12 @@ export function parseQwen3CoderGeneratedText({
       pushRecoveredTrailingText(leadingText, leadingText);
 
       const full = sourceText.slice(startIndex, endIndex);
-      const { callContent, trailingText } = splitImplicitCallAndTail(
-        full,
-        tools
-      );
-      // The last block at the end of output is parsed whole, so a value
-      // bounded by trailing markup (`</tool_call>`) is not taken as cut off.
       const blockAtEnd = atEnd && i === starts.length - 1;
-      const parsed = parseSingleFunctionCallXml(
-        blockAtEnd ? full : callContent,
-        null,
-        tools,
-        { atEnd: blockAtEnd }
-      );
+      const parsed = parseSingleFunctionCallXml(full, null, tools, {
+        atEnd: blockAtEnd,
+      });
       if (parsed) {
+        const trailingText = full.slice(parsed.consumed ?? full.length);
         if (
           tryEmitToolCalls(
             [parsed],
@@ -256,7 +240,11 @@ export function parseQwen3CoderGeneratedText({
           pushRecoveredTrailingText(trailingText, full);
         }
       } else {
-        emitWrapperlessCallParseFailureAsText(full);
+        emitToolCallParseFailureAsText(
+          full,
+          "Could not process qwen3CoderProtocol <function> call; keeping original text.",
+          extractQwen3CoderToolNameFromMarkup(full)
+        );
       }
 
       index = endIndex;
@@ -290,7 +278,11 @@ export function parseQwen3CoderGeneratedText({
           "Could not process qwen3CoderProtocol <function> call; keeping original text."
         );
       } else {
-        emitWrapperlessCallParseFailureAsText(full);
+        emitToolCallParseFailureAsText(
+          full,
+          "Could not process qwen3CoderProtocol <function> call; keeping original text.",
+          extractQwen3CoderToolNameFromMarkup(full)
+        );
       }
       index = startIndex + full.length;
     }
@@ -299,10 +291,15 @@ export function parseQwen3CoderGeneratedText({
     return true;
   };
 
+  const maskForBoundary = (source: string): string =>
+    maskParamBodies(maskCdataSections(source, true), true);
+
   // Text around closed call blocks: unclosed calls in it (a model that
   // omitted `</function>`) end at the next opener, as in the stream parser.
   const pushTextOrImplicitCalls = (segment: string, atEnd: boolean) => {
-    const starts = findImplicitCallOpenIndices(cdataMaskedLower(segment));
+    const starts = findImplicitCallOpenIndices(
+      toLowerCaseSameLength(maskForBoundary(segment))
+    );
     if (starts.length > 0) {
       tryParseCallBlocksWithoutWrapperByImplicitStarts(segment, starts, atEnd);
       return;
@@ -320,7 +317,12 @@ export function parseQwen3CoderGeneratedText({
     sourceText: string,
     atEnd: boolean
   ): boolean => {
-    const matches = matchAllOutsideCdata(sourceText, CALL_BLOCK_RE);
+    const boundaryMasked = maskForBoundary(sourceText);
+    const matches = matchAllOutsideCdataAndParams(
+      sourceText,
+      boundaryMasked,
+      CALL_BLOCK_RE
+    );
     if (matches.length > 0) {
       return tryParseCallBlocksWithoutWrapperByMatches(
         sourceText,
@@ -329,7 +331,9 @@ export function parseQwen3CoderGeneratedText({
       );
     }
 
-    const starts = findImplicitCallOpenIndices(cdataMaskedLower(sourceText));
+    const starts = findImplicitCallOpenIndices(
+      toLowerCaseSameLength(boundaryMasked)
+    );
     if (starts.length === 0) {
       return false;
     }
@@ -355,7 +359,7 @@ export function parseQwen3CoderGeneratedText({
   // A trailing `<tool_call>` the output ends inside of, closed so the segment
   // parser accepts it; its last call may be cut off (atEnd).
   const tryEmitUnterminatedToolCallSegment = (trailing: string) => {
-    const closed = TOOL_CALL_CLOSE_RE.test(maskCdataSections(trailing));
+    const closed = TOOL_CALL_CLOSE_RE.test(maskForBoundary(trailing));
     tryEmitToolCallSegment(
       closed ? trailing : `${trailing}</tool_call>`,
       trailing,
@@ -367,7 +371,7 @@ export function parseQwen3CoderGeneratedText({
     if (!remainder) {
       return;
     }
-    const lowerRemainder = cdataMaskedLower(remainder);
+    const lowerRemainder = toLowerCaseSameLength(maskForBoundary(remainder));
     const trailingIndex = lowerRemainder.indexOf("<tool_call");
     if (trailingIndex === -1) {
       pushTextOrParseWrapperlessCalls(remainder, true);
@@ -379,7 +383,11 @@ export function parseQwen3CoderGeneratedText({
   };
 
   const tryParseCompleteToolCallBlocks = (): boolean => {
-    const matches = matchAllOutsideCdata(text, TOOL_CALL_BLOCK_RE);
+    const matches = matchAllOutsideCdataAndParams(
+      text,
+      maskForBoundary(text),
+      TOOL_CALL_BLOCK_RE
+    );
     if (matches.length === 0) {
       return false;
     }
@@ -402,7 +410,7 @@ export function parseQwen3CoderGeneratedText({
   };
 
   const tryParseIncompleteToolCall = (): boolean => {
-    const lowerText = cdataMaskedLower(text);
+    const lowerText = toLowerCaseSameLength(maskForBoundary(text));
     const startIndex = lowerText.indexOf("<tool_call");
     if (startIndex === -1) {
       return false;
@@ -416,34 +424,6 @@ export function parseQwen3CoderGeneratedText({
   const tryParseCallBlocksWithoutWrapper = (): boolean =>
     tryParseCallBlocksWithoutWrapperText(text, true);
 
-  const tryParseSingleFunctionCall = (): boolean => {
-    const lowerText = cdataMaskedLower(text);
-    const startIndex = lowerText.indexOf("<function");
-    if (startIndex === -1) {
-      return false;
-    }
-
-    const leadingText = stripTrailingToolCallCloseTags(
-      text.slice(0, startIndex)
-    );
-    pushRecoveredTrailingText(leadingText, leadingText);
-    const trailing = stripLeadingToolCallCloseTags(text.slice(startIndex));
-    const parsed = parseSingleFunctionCallXml(trailing, null, tools, {
-      atEnd: true,
-    });
-    if (!parsed) {
-      emitWrapperlessCallParseFailureAsText(trailing);
-      return true;
-    }
-
-    tryEmitToolCalls(
-      [parsed],
-      trailing,
-      "Could not process qwen3CoderProtocol <function> call; keeping original text."
-    );
-    return true;
-  };
-
   if (tryParseCompleteToolCallBlocks()) {
     return processedElements;
   }
@@ -451,9 +431,6 @@ export function parseQwen3CoderGeneratedText({
     return processedElements;
   }
   if (tryParseCallBlocksWithoutWrapper()) {
-    return processedElements;
-  }
-  if (tryParseSingleFunctionCall()) {
     return processedElements;
   }
 

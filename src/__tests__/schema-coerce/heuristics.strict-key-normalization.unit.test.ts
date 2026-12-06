@@ -127,6 +127,56 @@ describe("Coercion Heuristic Handling", () => {
       });
     });
 
+    it("renames digit-separated, acronym, and mixed-case snake_case keys to camelCase without matching PascalCase", () => {
+      expect(
+        coerceBySchema(
+          { address_line_2: "apt 4" },
+          {
+            type: "object",
+            properties: { addressLine2: { type: "string" } },
+            required: ["addressLine2"],
+            additionalProperties: false,
+          }
+        )
+      ).toEqual({ addressLine2: "apt 4" });
+
+      expect(
+        coerceBySchema(
+          { user_ID: "u1" },
+          {
+            type: "object",
+            properties: { userID: { type: "string" } },
+            required: ["userID"],
+            additionalProperties: false,
+          }
+        )
+      ).toEqual({ userID: "u1" });
+
+      expect(
+        coerceBySchema(
+          { User_Id: "u2" },
+          {
+            type: "object",
+            properties: { userId: { type: "string" } },
+            required: ["userId"],
+            additionalProperties: false,
+          }
+        )
+      ).toEqual({ userId: "u2" });
+
+      expect(
+        coerceBySchema(
+          { user_id: "u1" },
+          {
+            type: "object",
+            properties: { UserId: { type: "string" } },
+            required: ["UserId"],
+            additionalProperties: false,
+          }
+        )
+      ).toEqual({ user_id: "u1" });
+    });
+
     it("renames camelCase key into required snake_case key", () => {
       const input = {
         targetLanguage: "ko",

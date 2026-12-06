@@ -12,6 +12,9 @@ const MAX_XML_CODE_POINT = 0x10_ff_ff;
 const MAX_XML_ENTITY_DECODE_PASSES = 4;
 
 export function decodeJsonUnicodeEscapes(text: string): string {
+  if (!text.includes("\\")) {
+    return text;
+  }
   return text.replace(/\\+u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16))
   );
@@ -37,6 +40,9 @@ function decodeXmlEntity(match: string, entity: string): string {
 }
 
 function decodeXmlEntities(text: string): string {
+  if (!text.includes("&")) {
+    return text;
+  }
   let decoded = text;
   for (let pass = 0; pass < MAX_XML_ENTITY_DECODE_PASSES; pass += 1) {
     const next = decoded
@@ -50,8 +56,22 @@ function decodeXmlEntities(text: string): string {
   return decoded;
 }
 
+const MAX_STRUCTURED_ESCAPE_PASSES = 16;
+
 export function decodeStructuredTextEscapes(text: string): string {
-  return decodeJsonUnicodeEscapes(
-    decodeXmlEntities(decodeJsonUnicodeEscapes(text))
-  );
+  if (!(text.includes("\\") || text.includes("&"))) {
+    return text;
+  }
+  let decoded = text;
+  for (let pass = 0; pass < MAX_STRUCTURED_ESCAPE_PASSES; pass += 1) {
+    const next = decodeXmlEntities(decodeJsonUnicodeEscapes(decoded));
+    if (next === decoded) {
+      return decoded;
+    }
+    decoded = next;
+    if (!(decoded.includes("\\") || decoded.includes("&"))) {
+      return decoded;
+    }
+  }
+  return decoded;
 }

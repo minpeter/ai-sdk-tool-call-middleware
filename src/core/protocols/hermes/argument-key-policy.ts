@@ -432,40 +432,6 @@ function schemaHasTopLevelCombinator(
   );
 }
 
-export function containsPrototypeSensitiveArgumentKey(value: unknown): boolean {
-  const seen = new Set<object>();
-  const stack: unknown[] = [value];
-
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (Array.isArray(current)) {
-      if (seen.has(current)) {
-        continue;
-      }
-      seen.add(current);
-      for (const item of current) {
-        stack.push(item);
-      }
-      continue;
-    }
-    if (!isRecord(current)) {
-      continue;
-    }
-    if (seen.has(current)) {
-      continue;
-    }
-    seen.add(current);
-    for (const key of Object.keys(current)) {
-      if (isPrototypeSensitiveKey(key)) {
-        return true;
-      }
-      stack.push(current[key]);
-    }
-  }
-
-  return false;
-}
-
 export function hasPrototypeSensitiveKeyInJsonLikeObject(
   text: string
 ): boolean {

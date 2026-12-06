@@ -15,3 +15,25 @@ export interface ToolCallContainerState {
   outerOpenTag: string;
   raw: string;
 }
+
+export function createStreamingCallState(options: {
+  endTagName: string;
+  placement?: StreamingCallState["placement"];
+  raw: string;
+  toolCallId: string;
+  toolName: string | null;
+}): StreamingCallState {
+  return {
+    endTagName: options.endTagName,
+    toolCallId: options.toolCallId,
+    toolName: options.toolName,
+    hasEmittedStart: false,
+    partialParam: null,
+    emittedInput: "",
+    pendingToolInputParts: [],
+    raw: options.raw,
+    args: Object.create(null) as Record<string, unknown>,
+    buffer: "",
+    ...(options.placement ? { placement: options.placement } : {}),
+  };
+}

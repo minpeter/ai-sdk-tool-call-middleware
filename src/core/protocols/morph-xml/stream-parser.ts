@@ -45,6 +45,7 @@ import type {
 import {
   appendToolCallContent,
   createProcessBufferHandler,
+  createStreamingToolCallState,
   getToolCallContent,
 } from "./stream-state-machine";
 import {
@@ -87,30 +88,7 @@ export function createMorphXmlStreamParser({
     toolName: string
   ): StreamingToolCallState => {
     flushText(controller);
-    const next: StreamingToolCallState = {
-      name: toolName,
-      toolCallId: generateToolCallId(),
-      contentFlat: "",
-      contentLength: 0,
-      contentParts: [],
-      emittedInput: "",
-      hasEmittedStart: true,
-      lastProgressContentLength: null,
-      lastProgressGtIndex: null,
-      lastProgressFullInput: null,
-      lastProgressPendingOpenAngle: false,
-      lastProgressTrailingStringTag: null,
-      pendingToolInputParts: [],
-      scanCarry: "",
-      scanCarryDroppedLength: 0,
-      scanDepth: 0,
-      scanOpenTagTailLastNonWs: null,
-      scanSkipUntil: null,
-      streamingValue: "",
-      streamingValueArgsBase: null,
-      streamingValueBodyStart: null,
-      streamingValueNextEmitLength: 0,
-    };
+    const next = createStreamingToolCallState(toolName, generateToolCallId());
     controller.enqueue({
       type: "tool-input-start",
       id: next.toolCallId,
@@ -295,25 +273,12 @@ export function createMorphXmlStreamParser({
     });
   };
 
-  const replayUnclosedOuterWithInnerClosedCalls = (
+  const replayGeneratedText = (
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
-    toolCall: StreamingToolCallState,
-    unclosedContent: string
+    text: string
   ) => {
-    // An unclosed outer call containing a closed tool call matches generate's
-    // `keepUnclosedCallsOnlyAtEnd`: abort the outer call and replay the
-    // buffered text through the generated-text parser for full parity.
-    const rawOuter = `<${toolCall.name}>${unclosedContent}`;
-    emitFailedBufferedToolInputLifecycle({
-      bufferedParts: toolCall.pendingToolInputParts,
-      controller,
-      id: toolCall.toolCallId,
-      emitRawToolCallTextOnError: false,
-      endInputOnError: toolCall.hasEmittedStart,
-      hideBufferedInputOnError: true,
-    });
     const replayed = parseMorphXmlGeneratedText({
-      text: rawOuter,
+      text,
       tools,
       options,
       parseOptions,
@@ -350,6 +315,55 @@ export function createMorphXmlStreamParser({
     }
   };
 
+  const replayUnclosedOuterWithInnerClosedCalls = (
+    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
+    toolCall: StreamingToolCallState,
+    unclosedContent: string
+  ) => {
+    const rawOuter = `<${toolCall.name}>${unclosedContent}`;
+    emitFailedBufferedToolInputLifecycle({
+      bufferedParts: toolCall.pendingToolInputParts,
+      controller,
+      id: toolCall.toolCallId,
+      emitRawToolCallTextOnError: false,
+      endInputOnError: toolCall.hasEmittedStart,
+      hideBufferedInputOnError: true,
+    });
+    replayGeneratedText(controller, rawOuter);
+  };
+
+  const finalizeFallbackClosedOuter = (
+    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
+    outer: StreamingToolCallState,
+    unclosedContent: string,
+    rawOuter: string,
+    fallbackCalls: ReturnType<typeof findToolCallsWithFallbacks>["toolCalls"]
+  ) => {
+    const [firstClosed] = fallbackCalls;
+    if (
+      firstClosed &&
+      !firstClosed.unclosed &&
+      firstClosed.startIndex === 0 &&
+      firstClosed.toolName === outer.name
+    ) {
+      handleStreamingToolCallEnd({
+        toolContent: firstClosed.content,
+        currentToolCall: outer,
+        tools,
+        options,
+        ctrl: controller,
+        flushText,
+        parseOptions,
+      });
+      const remainder = rawOuter.slice(firstClosed.endIndex);
+      if (remainder.length > 0) {
+        replayGeneratedText(controller, remainder);
+      }
+      return;
+    }
+    replayUnclosedOuterWithInnerClosedCalls(controller, outer, unclosedContent);
+  };
+
   const finalizeUnclosedToolCall = (
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
   ) => {
@@ -376,10 +390,12 @@ export function createMorphXmlStreamParser({
       const outer = currentToolCall;
       buffer = "";
       currentToolCall = null;
-      replayUnclosedOuterWithInnerClosedCalls(
+      finalizeFallbackClosedOuter(
         controller,
         outer,
-        unclosedContent
+        unclosedContent,
+        rawOuter,
+        fallbackCalls
       );
       return;
     }

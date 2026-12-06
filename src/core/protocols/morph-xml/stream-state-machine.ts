@@ -4,9 +4,11 @@ import type {
 } from "@ai-sdk/provider";
 import { findEarliestToolTag } from "../../utils/xml/xml-tool-tag-scanner";
 import type { ParserOptions } from "../protocol-interface";
+import { getTopLevelStrictStringPropertyNames } from "./schema-introspection";
+import type { ToolCallEndScanState } from "./stream-tool-call-end";
 import { scanForToolCallEnd } from "./stream-tool-call-end";
 
-export interface StreamingToolCallState {
+export interface StreamingToolCallState extends ToolCallEndScanState {
   /**
    * Cached flat join of contentParts; null when parts were appended since
    * the last join. Joining collapses contentParts to a single element so
@@ -41,20 +43,6 @@ export interface StreamingToolCallState {
   name: string;
   pendingToolInputParts: LanguageModelV4StreamPart[];
   /**
-   * Suffix of the accumulated content that could still be the beginning of
-   * the closing tag (`</\s*name\s*>`). Only `scanCarry + newChunk` needs to
-   * be scanned per chunk; everything before it was proven closing-tag-free.
-   */
-  scanCarry: string;
-  /** Redundant whitespace dropped from `scanCarry` (see ToolCallEndScanState). */
-  scanCarryDroppedLength: number;
-  /** Open elements named like the tool (see ToolCallEndScanState). */
-  scanDepth: number;
-  /** In-progress nested `<toolName ...` attribute tail state. */
-  scanOpenTagTailLastNonWs: string | null;
-  /** Terminator of the skipped construct the scan stopped inside, if any. */
-  scanSkipUntil: string | null;
-  /**
    * Live-streaming state for the trailing unclosed string property value.
    * Set when the last full progress computation identified a strictly
    * string-typed trailing tag: the raw value accumulated so far, the args
@@ -79,6 +67,36 @@ export interface LazyToolContent {
   appendedTail?: string;
   get: () => string;
   length: number;
+}
+
+export function createStreamingToolCallState(
+  toolName: string,
+  toolCallId: string
+): StreamingToolCallState {
+  return {
+    name: toolName,
+    toolCallId,
+    contentFlat: "",
+    contentLength: 0,
+    contentParts: [],
+    emittedInput: "",
+    hasEmittedStart: true,
+    lastProgressContentLength: null,
+    lastProgressGtIndex: null,
+    lastProgressFullInput: null,
+    lastProgressPendingOpenAngle: false,
+    lastProgressTrailingStringTag: null,
+    pendingToolInputParts: [],
+    scanCarry: "",
+    scanCarryDroppedLength: 0,
+    scanDepth: 0,
+    scanOpenTagTailLastNonWs: null,
+    scanSkipUntil: null,
+    streamingValue: "",
+    streamingValueArgsBase: null,
+    streamingValueBodyStart: null,
+    streamingValueNextEmitLength: 0,
+  };
 }
 
 export function appendToolCallContent(
@@ -166,28 +184,48 @@ function processToolCallInBuffer(params: ProcessToolCallInBufferParams): {
   appendToolCallContent(currentToolCall, buffer);
   setBuffer("");
 
+  const toolSchema = tools.find(
+    (t) => t.name === currentToolCall.name
+  )?.inputSchema;
+  const stringProps = getTopLevelStrictStringPropertyNames(
+    toolSchema,
+    currentToolCall.name
+  );
+  const bufferStart = currentToolCall.contentLength - buffer.length;
   const endMatch = scanForToolCallEnd(
     region,
     currentToolCall.name,
-    currentToolCall
+    currentToolCall,
+    stringProps,
+    {
+      bufferStart,
+      prevCarryLength,
+      prevCarryDroppedLength,
+    }
   );
   if (!endMatch) {
-    emitToolInputProgress(controller, currentToolCall, {
-      length: currentToolCall.contentLength,
-      get: () => getToolCallContent(currentToolCall),
-      appendedTail: prevCarryDroppedLength === 0 ? region : buffer,
-    });
+    if (!currentToolCall.scanDeferredEnd) {
+      emitToolInputProgress(controller, currentToolCall, {
+        length: currentToolCall.contentLength,
+        get: () => getToolCallContent(currentToolCall),
+        appendedTail: prevCarryDroppedLength === 0 ? region : buffer,
+      });
+    }
     return { buffer: "", currentToolCall, shouldBreak: true };
   }
 
-  // Translate the region-relative match back to absolute content offsets.
-  const bufferStart = currentToolCall.contentLength - buffer.length;
-  const endIdx =
-    endMatch.index === 0
-      ? bufferStart - prevCarryLength - prevCarryDroppedLength
-      : bufferStart + (endMatch.index - prevCarryLength);
-  const endPos =
-    bufferStart + (endMatch.index + endMatch.length - prevCarryLength);
+  // Translate the region-relative match (or deferred absolute offsets) back to content offsets.
+  let endIdx: number;
+  let endPos: number;
+  if (endMatch.deferred) {
+    ({ endIdx, endPos } = endMatch);
+  } else {
+    endIdx =
+      endMatch.index === 0
+        ? bufferStart - prevCarryLength - prevCarryDroppedLength
+        : bufferStart + (endMatch.index - prevCarryLength);
+    endPos = bufferStart + (endMatch.index + endMatch.length - prevCarryLength);
+  }
   const flatContent = getToolCallContent(currentToolCall);
   const content = flatContent.slice(0, endIdx);
   emitToolInputProgress(controller, currentToolCall, {

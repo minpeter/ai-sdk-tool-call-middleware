@@ -552,4 +552,17 @@ describe("hermes prose opener with unmatched apostrophe or comment parity", () =
       6
     );
   });
+
+  it("jumps past an orphaned <tool_call> with stray quotes to the nested valid call in both modes and redacts prototype-sensitive orphans", async () => {
+    await expectParity(
+      '<tool_call> stray "quote prose before <tool_call>{"name":"tool_search","arguments":{"query":"ok"}}</tool_call>',
+      [{ toolName: "tool_search", input: { query: "ok" } }],
+      { generateText: '<tool_call> stray "quote prose before ', streamText: "" }
+    );
+    await expectParity(
+      'Lead <tool_call>{"__proto__":{"x":1}} <tool_call>{"name":"tool_search","arguments":{"query":"safe"}}</tool_call>',
+      [{ toolName: "tool_search", input: { query: "safe" } }],
+      { generateText: "Lead ", streamText: "Lead " }
+    );
+  });
 });

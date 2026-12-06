@@ -171,5 +171,20 @@ describe("Coercion Heuristic Handling", () => {
       const result = coerceBySchema(input, schema) as any[];
       expect(result).toEqual([{ field: ["status", "amount"], op: ["=", ">"] }]);
     });
+
+    it("coerces wrapped scalar primitives against array items and prefixItems", () => {
+      expect(
+        coerceBySchema(5, { type: "array", items: { type: "string" } })
+      ).toEqual(["5"]);
+      expect(
+        coerceBySchema(false, { type: "array", items: { type: "string" } })
+      ).toEqual(["false"]);
+      expect(
+        coerceBySchema(123, {
+          type: "array",
+          prefixItems: [{ type: "string" }],
+        })
+      ).toEqual(["123"]);
+    });
   });
 });

@@ -97,6 +97,9 @@ function schemaAwareStringIsPrototypeSensitive(
   value: string,
   schema: unknown
 ): boolean {
+  if (!toolCallInputHasPrototypeSensitiveKey(value)) {
+    return false;
+  }
   if (
     getSchemaType(schema) === "string" &&
     (isSafeJsonDocumentString(value) ||
@@ -104,7 +107,7 @@ function schemaAwareStringIsPrototypeSensitive(
   ) {
     return false;
   }
-  return toolCallInputHasPrototypeSensitiveKey(value);
+  return true;
 }
 
 export function toolCallInputHasSchemaAwarePrototypeSensitiveValue(

@@ -6,7 +6,6 @@ import type {
 import {
   applyHeuristicPipeline,
   createIntermediateCall,
-  mergePipelineConfigs,
 } from "../../../rxml/heuristics";
 
 describe("heuristic-engine", () => {
@@ -22,74 +21,6 @@ describe("heuristic-engine", () => {
       expect(ctx.parsed).toBeNull();
       expect(ctx.errors).toEqual([]);
       expect(ctx.meta?.originalContent).toBe("<raw>content</raw>");
-    });
-  });
-
-  describe("mergePipelineConfigs", () => {
-    it("merges multiple pipeline configs", () => {
-      const h1: ToolCallHeuristic = {
-        id: "h1",
-        phase: "pre-parse",
-        applies: () => true,
-        run: () => ({}),
-      };
-      const h2: ToolCallHeuristic = {
-        id: "h2",
-        phase: "fallback-reparse",
-        applies: () => true,
-        run: () => ({}),
-      };
-      const h3: ToolCallHeuristic = {
-        id: "h3",
-        phase: "post-parse",
-        applies: () => true,
-        run: () => ({}),
-      };
-
-      const config1: PipelineConfig = { preParse: [h1] };
-      const config2: PipelineConfig = { fallbackReparse: [h2] };
-      const config3: PipelineConfig = { postParse: [h3] };
-
-      const merged = mergePipelineConfigs(config1, config2, config3);
-
-      expect(merged.preParse).toHaveLength(1);
-      expect(merged.fallbackReparse).toHaveLength(1);
-      expect(merged.postParse).toHaveLength(1);
-      expect(merged.preParse?.[0].id).toBe("h1");
-      expect(merged.fallbackReparse?.[0].id).toBe("h2");
-      expect(merged.postParse?.[0].id).toBe("h3");
-    });
-
-    it("concatenates heuristics from same phase", () => {
-      const h1: ToolCallHeuristic = {
-        id: "h1",
-        phase: "pre-parse",
-        applies: () => true,
-        run: () => ({}),
-      };
-      const h2: ToolCallHeuristic = {
-        id: "h2",
-        phase: "pre-parse",
-        applies: () => true,
-        run: () => ({}),
-      };
-
-      const config1: PipelineConfig = { preParse: [h1] };
-      const config2: PipelineConfig = { preParse: [h2] };
-
-      const merged = mergePipelineConfigs(config1, config2);
-
-      expect(merged.preParse).toHaveLength(2);
-      expect(merged.preParse?.[0].id).toBe("h1");
-      expect(merged.preParse?.[1].id).toBe("h2");
-    });
-
-    it("returns empty arrays when no configs provided", () => {
-      const merged = mergePipelineConfigs();
-
-      expect(merged.preParse).toEqual([]);
-      expect(merged.fallbackReparse).toEqual([]);
-      expect(merged.postParse).toEqual([]);
     });
   });
 

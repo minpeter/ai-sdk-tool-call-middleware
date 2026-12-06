@@ -103,6 +103,13 @@ function emitStreamingToolInputProgress(options: {
   }
 }
 
+export function clearPendingToolInputProgressTimer(state: StreamState): void {
+  if (state.pendingToolInputProgressTimer != null) {
+    clearTimeout(state.pendingToolInputProgressTimer);
+    state.pendingToolInputProgressTimer = null;
+  }
+}
+
 export function scheduleStreamingToolInputProgress(options: {
   state: StreamState;
   controller: StreamController;
@@ -110,21 +117,20 @@ export function scheduleStreamingToolInputProgress(options: {
   tools: LanguageModelV4FunctionTool[];
   resolveToolCall?: ProtocolToolCallResolver;
 }) {
-  const { state, controller, toolCallJson, tools } = options;
+  const { state, controller, tools } = options;
   state.pendingToolInputProgressVersion += 1;
-  const version = state.pendingToolInputProgressVersion;
-  setTimeout(() => {
-    if (
-      !state.isInsideToolCall ||
-      state.pendingToolInputProgressVersion !== version ||
-      state.currentToolCallJson !== toolCallJson
-    ) {
+  if (state.pendingToolInputProgressTimer != null) {
+    return;
+  }
+  state.pendingToolInputProgressTimer = setTimeout(() => {
+    state.pendingToolInputProgressTimer = null;
+    if (!state.isInsideToolCall) {
       return;
     }
     emitStreamingToolInputProgress({
       state,
       controller,
-      toolCallJson,
+      toolCallJson: state.currentToolCallJson,
       tools,
       resolveToolCall: options.resolveToolCall,
     });
@@ -135,6 +141,7 @@ export function closeToolInput(
   state: StreamState,
   controller: StreamController
 ) {
+  clearPendingToolInputProgressTimer(state);
   if (!state.activeToolInput) {
     return;
   }
@@ -149,8 +156,8 @@ export function closeToolInput(
  * Emit a fully-resolved streaming tool call (`toolName` plus an
  * already-stringified `input`) onto the stream, reconciling any tool-input
  * deltas already streamed for the in-progress call. Callers are responsible for
- * closing any open text block first. Shared by `emitToolCallFromParsed` and the
- * `resolveToolCall`-driven success path in `emitToolCall`.
+ * closing any open text block first. Shared by the `resolveToolCall`-driven
+ * success path in `emitToolCall` and nested-call recovery.
  */
 export function emitResolvedToolCall(
   state: StreamState,
@@ -168,26 +175,6 @@ export function emitResolvedToolCall(
     toolName,
     input,
   } as LanguageModelV4StreamPart);
-}
-
-export function emitToolCallFromParsed(
-  state: StreamState,
-  controller: StreamController,
-  parsedToolCall: { name: string; arguments: unknown },
-  tools: LanguageModelV4FunctionTool[]
-) {
-  closeTextBlock(state, controller);
-  const toolName =
-    typeof parsedToolCall.name === "string"
-      ? parsedToolCall.name
-      : (state.activeToolInput?.toolName ?? "unknown");
-  const input = stringifyToolInputWithSchema({
-    toolName,
-    args: parsedToolCall.arguments,
-    tools,
-    fallback: canonicalizeToolInput,
-  });
-  emitResolvedToolCall(state, controller, toolName, input);
 }
 
 export function flushBuffer(state: StreamState, controller: StreamController) {

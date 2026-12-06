@@ -20,6 +20,7 @@ import { findToolCallBoundaryOutsideRjsonSyntax } from "./call-boundary";
 import { recoverKnownToolCallsFromText } from "./call-parsing";
 import { tryRecoverNestedCallsAtFinish } from "./stream-finish-nested-recovery";
 import {
+  clearPendingToolInputProgressTimer,
   closeTextBlock,
   closeToolInput,
   emitResolvedToolCall,
@@ -64,8 +65,7 @@ function emitToolCall(context: TagProcessingContext) {
     context;
   const resolved = context.resolveToolCall(state.currentToolCallJson, tools);
   if (resolved.ok) {
-    // Mirror the original emit order: close any open text block before
-    // streaming the tool-input lifecycle (was inside emitToolCallFromParsed).
+    // Close any open text block before streaming the tool-input lifecycle.
     closeTextBlock(state, controller);
     emitResolvedToolCall(state, controller, resolved.toolName, resolved.input);
     return;
@@ -486,6 +486,7 @@ export function createHermesStreamParser({
   >({
     transform(chunk, controller) {
       if (chunk.type === "finish") {
+        clearPendingToolInputProgressTimer(state);
         if (state.isInsideToolCall && state.hasDeferredToolCallScan) {
           runDeferredToolCallScanCatchUp({
             state,
@@ -562,6 +563,9 @@ export function createHermesStreamParser({
         toolCallResolver
       );
       scheduleNextToolCallScan(state, toolCallStart, toolCallEnd);
+    },
+    flush() {
+      clearPendingToolInputProgressTimer(state);
     },
   });
 }

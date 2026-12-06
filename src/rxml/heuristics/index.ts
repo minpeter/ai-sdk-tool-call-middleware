@@ -6,7 +6,6 @@ export type {
 export {
   applyHeuristicPipeline,
   createIntermediateCall,
-  mergePipelineConfigs,
 } from "./engine";
 
 export {

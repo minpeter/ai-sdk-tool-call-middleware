@@ -4,6 +4,11 @@ import { getStringTypedProperties } from "../schema/coercion";
 
 const MALFORMED_CLOSE_SOURCE = `</\\s+(${XML_NAME_CHAR_SOURCE}+)\\s*>`;
 const MALFORMED_CLOSE_RE_G = new RegExp(MALFORMED_CLOSE_SOURCE, "gu");
+/**
+ * Codex `update_plan` live regression compatibility (see
+ * `update-plan.normalize-close-tag.test.ts`): models occasionally omit the
+ * closing `</step>` between adjacent plan entries (`</status><step><step>`).
+ */
 const STATUS_TO_STEP_BOUNDARY_RE = /<\/status>\s*<step>/g;
 const WHITESPACE_REGEX = /\s/;
 const INDEX_NAME_AT_RE = /\d+/y;
@@ -39,18 +44,35 @@ function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
   return { name: "", pos: p };
 }
 
+function findSpecialConstructEnd(src: string, lt: number): number {
+  if (src[lt + 1] === "?") {
+    const close = src.indexOf("?>", lt + 2);
+    return close === -1 ? src.length : close + 2;
+  }
+  if (src.startsWith("<!-", lt)) {
+    const close = src.indexOf("-->", lt + (src[lt + 3] === "-" ? 4 : 3));
+    return close === -1 ? src.length : close + 3;
+  }
+  if (
+    src[lt + 2] === "[" &&
+    src[lt + 8] === "[" &&
+    src.slice(lt + 3, lt + 8).toLowerCase() === "cdata"
+  ) {
+    const close = src.indexOf("]]>", lt + 9);
+    return close === -1 ? src.length : close + 3;
+  }
+  const gt = src.indexOf(">", lt + 1);
+  return gt === -1 ? src.length : gt + 1;
+}
+
 function handleSpecialTagSegment(
   src: string,
   lt: number,
   out: string[]
 ): number {
-  const gt = src.indexOf(">", lt + 1);
-  if (gt === -1) {
-    out.push(src.slice(lt));
-    return src.length;
-  }
-  out.push(src.slice(lt, gt + 1));
-  return gt + 1;
+  const end = findSpecialConstructEnd(src, lt);
+  out.push(src.slice(lt, end));
+  return end;
 }
 
 function handleClosingTagSegment(

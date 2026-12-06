@@ -433,7 +433,22 @@ function stringLeafHasPrototypeSensitiveYamlKeyText(text: string): boolean {
   return mappingKeys.length > 1;
 }
 
+const XML_AMP_ENTITY_REGEX = /&amp;/i;
+
+function mayContainPrototypeSensitiveKeyText(text: string): boolean {
+  const decoded = decodeStructuredTextEscapes(text);
+  return (
+    PROTOTYPE_SENSITIVE_WORD_REGEX.test(decoded) ||
+    decoded.includes("\\u") ||
+    decoded.includes("&#") ||
+    XML_AMP_ENTITY_REGEX.test(decoded)
+  );
+}
+
 function stringLeafHasPrototypeSensitiveArgumentKey(text: string): boolean {
+  if (!mayContainPrototypeSensitiveKeyText(text)) {
+    return false;
+  }
   const decoded = decodeStructuredTextEscapes(text).trimStart();
   const looksJsonLike = decoded.startsWith("{") || decoded.startsWith("[");
   if (looksJsonLike) {
@@ -527,6 +542,9 @@ function hasPrototypeSensitiveArgumentValue(value: unknown): boolean {
 export function toolCallInputHasPrototypeSensitiveKey(input: unknown): boolean {
   if (typeof input !== "string") {
     return hasPrototypeSensitiveArgumentValue(input);
+  }
+  if (!mayContainPrototypeSensitiveKeyText(input)) {
+    return false;
   }
   const json = parseJsonText(input);
   if (json.ok) {

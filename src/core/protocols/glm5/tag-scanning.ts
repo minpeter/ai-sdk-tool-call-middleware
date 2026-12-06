@@ -9,6 +9,7 @@ export interface Glm5StructuralTag {
 
 const ARG_TAG_RE = /<\s*(\/?)[ \t\r\n]*(arg_key|arg_value)[ \t\r\n]*>/gi;
 const LINE_BREAK_RE = /[\r\n]/;
+const NON_WHITESPACE_RE = /\S/;
 const POTENTIAL_VALUE_TAGS = [
   "</arg_value>",
   "</arg_key>",
@@ -18,6 +19,14 @@ const POTENTIAL_VALUE_TAGS = [
 /** A `</arg_key>` (and blanks) ending a partial value: maybe its close. */
 const TRAILING_ARG_KEY_CLOSE_RE = /<\s*\/[ \t\r\n]*arg_key[ \t\r\n]*>\s*$/i;
 const TRAILING_ARG_VALUE_CLOSE_RE = /<\s*\/[ \t\r\n]*arg_value[ \t\r\n]*>\s*$/i;
+const TOOL_CALL_NAME = "tool_call";
+/**
+ * Prefix of a `</tool_call>` close tag in the same blank-tolerant grammar as a
+ * complete one (`< / tool_call >`). Each transition uses disjoint character
+ * classes so matching is strictly linear time on arbitrary whitespace.
+ */
+const POTENTIAL_TOOL_CALL_CLOSE_PREFIX_RE =
+  /^<\s*(?:\/\s*(?:([A-Za-z_]+)(\s*))?)?$/u;
 const MAX_GLM5_ARGUMENT_TAGS = 2048;
 
 export function scanGlm5StructuralTags(
@@ -103,6 +112,19 @@ export function endsWithGlm5ArgValueClose(body: string): boolean {
 }
 
 /**
+ * True when `text` is a valid non-complete prefix of a `</tool_call>` tag
+ * (e.g. `<`, `</`, `</tool_ca`, `</ tool_call `).
+ */
+export function isPotentialGlm5ToolCallClosePrefix(text: string): boolean {
+  const match = POTENTIAL_TOOL_CALL_CLOSE_PREFIX_RE.exec(text);
+  if (!match) {
+    return false;
+  }
+  const name = (match[1] ?? "").toLowerCase();
+  return match[2] ? name === TOOL_CALL_NAME : TOOL_CALL_NAME.startsWith(name);
+}
+
+/**
  * True when `valueCloseIndex` closes the `<arg_value>` at `valueOpenIndex`
  * with no unclosed nested `<arg_value>` left open between them.
  */
@@ -148,6 +170,26 @@ export function findGlm5Tag(
  * next `<arg_key>` follows, or when `closedBody` says the body ends at the
  * call's `</tool_call>`.
  */
+function isStrayArgKeyCloseAfterValueClose(
+  body: string,
+  tags: Glm5StructuralTag[],
+  index: number,
+  closedBody: boolean
+): boolean {
+  const next = tags[index + 1];
+  if (!(next?.name === "arg_key" && next.closing)) {
+    return false;
+  }
+  const afterNext = tags[index + 2];
+  const gapAfterNext = body.slice(next.end, afterNext?.start ?? body.length);
+  const afterNextIsKeyOpen =
+    afterNext?.name === "arg_key" && !afterNext.closing;
+  return (
+    gapAfterNext.trim().length === 0 &&
+    (afterNextIsKeyOpen || (!afterNext && closedBody))
+  );
+}
+
 export function findGlm5StructuralValueClose(
   body: string,
   tags: Glm5StructuralTag[],
@@ -165,7 +207,12 @@ export function findGlm5StructuralValueClose(
       continue;
     }
     const nextIsKeyOpen = next?.name === "arg_key" && !next.closing;
-    if (tag.name === "arg_value" && (!next || nextIsKeyOpen)) {
+    if (
+      tag.name === "arg_value" &&
+      (!next ||
+        nextIsKeyOpen ||
+        isStrayArgKeyCloseAfterValueClose(body, tags, index, closedBody))
+    ) {
       return index;
     }
     if (tag.name === "arg_key" && (nextIsKeyOpen || (!next && closedBody))) {
@@ -204,14 +251,21 @@ export function extractRawGlm5ToolName(options: {
   complete: boolean;
   tags: Glm5StructuralTag[];
 }): { argsStart: number; rawName: string } | null {
+  const nameStart = options.body.search(NON_WHITESPACE_RE);
+  if (nameStart === -1) {
+    return null;
+  }
   const firstTagStart = options.tags[0]?.start ?? -1;
-  const newline = options.body.search(LINE_BREAK_RE);
-  const boundaries = [firstTagStart, newline].filter((index) => index >= 0);
+  const relativeNewline = options.body.slice(nameStart).search(LINE_BREAK_RE);
+  const newline = relativeNewline >= 0 ? nameStart + relativeNewline : -1;
+  const boundaries = [firstTagStart, newline].filter(
+    (index) => index >= nameStart
+  );
   if (boundaries.length === 0 && !options.complete) {
     return null;
   }
   const argsStart =
     boundaries.length > 0 ? Math.min(...boundaries) : options.body.length;
-  const rawName = options.body.slice(0, argsStart).trim();
+  const rawName = options.body.slice(nameStart, argsStart).trim();
   return rawName ? { argsStart, rawName } : null;
 }

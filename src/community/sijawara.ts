@@ -78,7 +78,7 @@ export const sijawaraDetailedXmlToolMiddleware = createToolMiddleware({
     - Parameters: each parameter's actual name as a child XML tag with its value inside.
     - Write each value directly between its tags, with no padding: everything
       between the tags, including spaces and line breaks, is part of the value.
-    - Include all required parameters. If info is missing, ask the user.
+    - Include all required parameters. For nullable parameters, write literal null rather than leaving the tag empty. If info is missing, ask the user.
     - Do NOT use JSON—use only the specified XML-like format for tool calls.
     - If no call is needed, reply without a tool call.`;
 
@@ -112,7 +112,7 @@ export const sijawaraConciseXmlToolMiddleware = createToolMiddleware({
     - Parameters: each in their own angle brackets with name and value.
     - Write each value directly between its tags, with no padding: everything
       between the tags, including spaces and line breaks, is part of the value.
-    - Include all required parameters. If info is missing, ask the user.
+    - Include all required parameters. For nullable parameters, write literal null rather than leaving the tag empty. If info is missing, ask the user.
     - Do NOT use JSON. Use only the specified XML-like format.
     - If no call is needed, reply without a tool call.
 
