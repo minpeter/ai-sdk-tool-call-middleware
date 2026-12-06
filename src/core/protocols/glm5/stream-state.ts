@@ -19,7 +19,6 @@ export interface Glm5CloseTagScanner {
   closeCandidateCount: number;
   cursor: number;
   firstClose: Glm5TagMatch | null;
-  nestedToolCallDepth: number;
   nestedToolCallOutsideArgValue: boolean;
   nestedToolCallSeen: boolean;
   pendingChunks: string[];

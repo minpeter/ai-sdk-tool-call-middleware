@@ -18,6 +18,14 @@ const POTENTIAL_VALUE_TAGS = [
 /** A `</arg_key>` (and blanks) ending a partial value: maybe its close. */
 const TRAILING_ARG_KEY_CLOSE_RE = /<\s*\/[ \t\r\n]*arg_key[ \t\r\n]*>\s*$/i;
 const TRAILING_ARG_VALUE_CLOSE_RE = /<\s*\/[ \t\r\n]*arg_value[ \t\r\n]*>\s*$/i;
+const TOOL_CALL_NAME = "tool_call";
+/**
+ * Prefix of a `</tool_call>` close tag in the same blank-tolerant grammar as a
+ * complete one (`< / tool_call >`). Each transition uses disjoint character
+ * classes so matching is strictly linear time on arbitrary whitespace.
+ */
+const POTENTIAL_TOOL_CALL_CLOSE_PREFIX_RE =
+  /^<\s*(?:\/\s*(?:([A-Za-z_]+)(\s*))?)?$/u;
 const MAX_GLM5_ARGUMENT_TAGS = 2048;
 
 export function scanGlm5StructuralTags(
@@ -100,6 +108,19 @@ export function endsWithGlm5ArgValueClose(body: string): boolean {
   const trimmed = body.trimEnd();
   const start = trimmed.lastIndexOf("<");
   return start >= 0 && TRAILING_ARG_VALUE_CLOSE_RE.test(trimmed.slice(start));
+}
+
+/**
+ * True when `text` is a valid non-complete prefix of a `</tool_call>` tag
+ * (e.g. `<`, `</`, `</tool_ca`, `</ tool_call `).
+ */
+export function isPotentialGlm5ToolCallClosePrefix(text: string): boolean {
+  const match = POTENTIAL_TOOL_CALL_CLOSE_PREFIX_RE.exec(text);
+  if (!match) {
+    return false;
+  }
+  const name = (match[1] ?? "").toLowerCase();
+  return match[2] ? name === TOOL_CALL_NAME : TOOL_CALL_NAME.startsWith(name);
 }
 
 /**
