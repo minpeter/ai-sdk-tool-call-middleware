@@ -41,6 +41,8 @@ Fact-checked from this repo `CHANGELOG.md` and npm release metadata.
 
 Note: there is no separate formal EOL announcement in releases/changelog for `v1`-`v3`; "legacy" here means non-current release lines.
 
+In-range `ai` and `@ai-sdk/*` bumps are proposed by the [AI SDK factory](docs/factory.md).
+
 ## Upgrading from v5 to v6
 
 `v6.0.0` keeps AI SDK v7 (`specificationVersion: "v4"`) compatibility while refactoring middleware configuration into orthogonal `promptStrategy` and `historyStrategy` unions and isolating internal transport state.
