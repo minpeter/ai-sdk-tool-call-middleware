@@ -174,9 +174,6 @@ export function detectDuplicateTopLevelStringTags(
   for (const key of topLevelStringProps) {
     const excludeRanges: Array<{ start: number; end: number }> = [];
     for (const other of topLevelStringProps) {
-      if (other === key) {
-        continue;
-      }
       const range = findFirstTopLevelRange(actualXmlInner, other);
       if (range) {
         excludeRanges.push(range);
@@ -232,40 +229,59 @@ function closingTagEndIfMatches(
   return xml[gt] === ">" ? gt + 1 : -1;
 }
 
+/** Returns next index past CDATA/comment, `-1` if unterminated, or `null` if not special. */
+function skipRawSpecialSection(xml: string, lt: number): number | null {
+  if (xml.startsWith("<![CDATA[", lt)) {
+    const end = xml.indexOf("]]>", lt + 9);
+    return end === -1 ? -1 : end + 3;
+  }
+  if (xml.startsWith("<!--", lt)) {
+    const end = xml.indexOf("-->", lt + 4);
+    return end === -1 ? -1 : end + 3;
+  }
+  return null;
+}
+
 function findMatchingRawCloseTag(
   xml: string,
   from: number,
   tagName: string
 ): { contentEnd: number; end: number } | null {
+  let depth = 1;
+  let fallbackClose: { contentEnd: number; end: number } | null = null;
   let pos = from;
   while (pos < xml.length) {
     const lt = xml.indexOf("<", pos);
     if (lt === -1) {
-      return null;
+      return fallbackClose;
     }
-    if (xml.startsWith("<![CDATA[", lt)) {
-      const end = xml.indexOf("]]>", lt + 9);
-      if (end === -1) {
-        return null;
+    const specialEnd = skipRawSpecialSection(xml, lt);
+    if (specialEnd !== null) {
+      if (specialEnd === -1) {
+        return fallbackClose;
       }
-      pos = end + 3;
+      pos = specialEnd;
       continue;
     }
-    if (xml.startsWith("<!--", lt)) {
-      const end = xml.indexOf("-->", lt + 4);
-      if (end === -1) {
-        return null;
+    const closeEnd = closingTagEndIfMatches(xml, lt, tagName);
+    if (closeEnd !== -1) {
+      depth -= 1;
+      if (depth === 0) {
+        return { contentEnd: lt, end: closeEnd };
       }
-      pos = end + 3;
+      fallbackClose = { contentEnd: lt, end: closeEnd };
+      pos = closeEnd;
       continue;
     }
-    const end = closingTagEndIfMatches(xml, lt, tagName);
-    if (end !== -1) {
-      return { contentEnd: lt, end };
+    const openTag = readShieldOpenTag(xml, lt);
+    if (openTag && openTag.name === tagName) {
+      depth += openTag.selfClosing ? 0 : 1;
+      pos = openTag.end;
+      continue;
     }
     pos = lt + 1;
   }
-  return null;
+  return fallbackClose;
 }
 
 function findOpenTagGt(xml: string, start: number): number {

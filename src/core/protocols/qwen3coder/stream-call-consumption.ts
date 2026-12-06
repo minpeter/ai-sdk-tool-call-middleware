@@ -188,6 +188,12 @@ export function createQwenStreamCallConsumption({
   ): { done: true; remainder: string } => {
     const beforeNextCall = callState.buffer.slice(0, nextCallStart);
     const afterNextCall = callState.buffer.slice(nextCallStart);
+    // An unclosed nameless opener terminated by a following `<function=...>`
+    // opener (rather than `</tool_call>`) is a gap block and must not inherit
+    // the outer `<tool_call name="...">` fallback name.
+    const nextMatch =
+      QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(afterNextCall);
+    const closedByNextCallOpener = nextMatch !== null && nextMatch.index === 0;
 
     callState.buffer = parseStreamingCallContent(
       controller,
@@ -198,7 +204,7 @@ export function createQwenStreamCallConsumption({
     finalizeStreamingCall(
       controller,
       callState,
-      fallbackToolName,
+      closedByNextCallOpener ? null : fallbackToolName,
       afterNextCall
     );
     return { done: true, remainder: afterNextCall };

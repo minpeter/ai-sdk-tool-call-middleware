@@ -445,5 +445,30 @@ describe("morph-xml formatToolCall round trip", () => {
         input: { arr: ["hello world", "hello world"] },
       },
     ]);
+
+    // Depth-aware string shielding preserves nested same-name markup.
+    const nestedTitleTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "doc",
+      inputSchema: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          html: { type: "string" },
+        },
+        required: ["title", "html"],
+      },
+    };
+    const nestedSameName =
+      "<doc><title><title>Nested Title</title></title><html><head><title>Doc</title></head></html></doc>";
+    expect(runGenerate(nestedSameName, [nestedTitleTool]).calls).toEqual([
+      {
+        toolName: "doc",
+        input: {
+          title: "<title>Nested Title</title>",
+          html: "<head><title>Doc</title></head>",
+        },
+      },
+    ]);
   });
 });

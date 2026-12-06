@@ -178,6 +178,22 @@ function recoverUnclosedToolCalls(options: {
   return salvaged && salvaged.length > 0 ? salvaged : null;
 }
 
+/**
+ * Whether an unclosed `<tool_call>` body starts like a real relaxed-JSON call
+ * payload (`{`, `[`, or a leading RJSON comment). When true, rescanning inside
+ * the unclosed body would lose the caller's string/comment state and could
+ * execute literal `<tool_call>` text embedded inside an unclosed argument.
+ */
+export function startsLikeRjsonToolCallBody(body: string): boolean {
+  const trimmed = body.trimStart();
+  return (
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[") ||
+    trimmed.startsWith("/*") ||
+    trimmed.startsWith("//")
+  );
+}
+
 function handleUnclosedJsonToolCallSpan(options: {
   currentIndex: number;
   lastEndTagIndex: number;
@@ -230,9 +246,14 @@ function handleUnclosedJsonToolCallSpan(options: {
       unclosedRescanBudget: options.unclosedRescanBudget,
     };
   }
-  // If no closing tag exists anywhere after this unclosed opener, no later
-  // closed `<tool_call>...</tool_call>` block can follow; stop in O(N).
-  if (lastEndTagIndex < bodyStart) {
+  // Never rescan inside an unclosed RJSON call body (`{...`, `[...`, `/*...`,
+  // `//...`): dropping the outer string/comment state could execute a literal
+  // `<tool_call>` embedded inside an unclosed argument. Also stop in O(N) when
+  // no closing tag exists anywhere after this opener.
+  if (
+    startsLikeRjsonToolCallBody(text.slice(bodyStart)) ||
+    lastEndTagIndex < bodyStart
+  ) {
     return {
       done: true,
       nextIndex: currentIndex,
@@ -275,6 +296,7 @@ export function parseHermesGeneratedText({
   toolCallStart,
   toolCallEnd,
   resolveToolCall,
+  onScanStep,
 }: {
   text: string;
   tools: LanguageModelV4FunctionTool[];
@@ -282,6 +304,7 @@ export function parseHermesGeneratedText({
   toolCallStart: string;
   toolCallEnd: string;
   resolveToolCall: ProtocolToolCallResolver;
+  onScanStep?: () => void;
 }): LanguageModelV4Content[] {
   const processedElements: LanguageModelV4Content[] = [];
   const lastEndTagIndex = text.lastIndexOf(toolCallEnd);
@@ -294,7 +317,8 @@ export function parseHermesGeneratedText({
       text,
       searchFrom,
       toolCallStart,
-      toolCallEnd
+      toolCallEnd,
+      onScanStep
     );
     if (span === null) {
       break;

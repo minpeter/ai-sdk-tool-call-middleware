@@ -5,6 +5,10 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import { kExaone2Protocol } from "../../../../core/protocols/k-exaone/k-exaone-2-protocol";
 import { qwen3CoderProtocol } from "../../../../core/protocols/qwen3coder/protocol";
+import {
+  createQwen3CoderParamValueKindOf,
+  hasPendingStrictRenameCandidate,
+} from "../../../../core/protocols/qwen3coder/value-decoding";
 import { generateOutput, streamOutput } from "../parity.shared";
 
 // Live runs: some models XML-escape code in parameter values, others write
@@ -591,5 +595,73 @@ describe.each(protocols)("%s fully escaped values", (_name, protocol) => {
       expect(joinedDeltas(parts), text).toBe(finalInput(parts));
       expect(JSON.parse(finalInput(parts) ?? "{}"), text).toEqual(expected);
     }
+
+    // Non-strict allOf branches are not applied by coerceByStrictAllOfObjectSchemas,
+    // so paramValueKind ignores them and follows the root schema.
+    const nonStrictAllOfTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "non_strict",
+        inputSchema: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          allOf: [
+            {
+              type: "object",
+              properties: { payload: { type: "object" } },
+            },
+          ],
+        },
+      },
+      {
+        type: "function",
+        name: "split_strict",
+        inputSchema: {
+          type: "object",
+          allOf: [
+            {
+              type: "object",
+              properties: { user_id: { type: "string" } },
+              required: ["user_id"],
+              additionalProperties: false,
+            },
+            {
+              type: "object",
+              properties: { tag: { type: "string" } },
+              required: ["tag"],
+              additionalProperties: false,
+            },
+          ],
+        },
+      },
+    ];
+    expect(
+      createQwen3CoderParamValueKindOf(
+        "non_strict",
+        nonStrictAllOfTools
+      )("payload")
+    ).toBe("string");
+
+    // Unrelated extra keys and keys declared on another strict allOf branch
+    // are not rename candidates, while case/singular-plural matches are.
+    expect(
+      hasPendingStrictRenameCandidate("create_user", complexTools, [
+        "unrelated_extra",
+      ])
+    ).toBe(false);
+    expect(
+      hasPendingStrictRenameCandidate("create_user", complexTools, ["userId"])
+    ).toBe(true);
+    expect(
+      hasPendingStrictRenameCandidate("split_strict", nonStrictAllOfTools, [
+        "user_id",
+        "tag",
+      ])
+    ).toBe(false);
+    expect(
+      hasPendingStrictRenameCandidate("split_strict", nonStrictAllOfTools, [
+        "userId",
+      ])
+    ).toBe(true);
   });
 });

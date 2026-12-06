@@ -136,5 +136,33 @@ describe("morph-xml stream: progress for nullable strings", () => {
         expect(streamed.deltas[id]).toBe(streamed.inputs[id]);
       }
     }
+
+    // Nullable strings expressed through `allOf` still stream incremental progress
+    // while remaining monotonic for both string and null values.
+    const allOfNullableTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "fn",
+      inputSchema: {
+        type: "object",
+        properties: {
+          v: {
+            allOf: [
+              { anyOf: [{ type: "string" }, { type: "null" }] },
+              { minLength: 1 },
+            ],
+          },
+        },
+      },
+    };
+    for (const [raw, expected] of [
+      ["<fn><v>hello world</v></fn>", { v: "hello world" }],
+      ["<fn><v>null</v></fn>", { v: null }],
+    ] as const) {
+      const streamed = await runStream(raw, [allOfNullableTool], 2);
+      expect(streamed.calls).toEqual([{ toolName: "fn", input: expected }]);
+      expect(streamed.errors).toEqual([]);
+      const [id] = Object.keys(streamed.inputs);
+      expect(streamed.deltas[id]).toBe(streamed.inputs[id]);
+    }
   });
 });

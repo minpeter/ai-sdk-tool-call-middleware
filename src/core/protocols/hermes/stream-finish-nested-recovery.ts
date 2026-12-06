@@ -1,10 +1,13 @@
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { logParseFailure } from "../../utils/diagnostics/debug";
-import { generateId } from "../../utils/primitives/id";
+import { generateId, generateToolCallId } from "../../utils/primitives/id";
 import { safeToolCallMetadataText } from "../../utils/primitives/protocol-utils";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { shouldEmitRawToolCallTextOnError } from "../../utils/streaming/tool-input-streaming";
-import { parseHermesGeneratedText } from "./generated-text";
+import {
+  parseHermesGeneratedText,
+  startsLikeRjsonToolCallBody,
+} from "./generated-text";
 import {
   closeTextBlock,
   closeToolInput,
@@ -84,6 +87,9 @@ export function tryRecoverNestedCallsAtFinish(
     state.buffer = "";
     return true;
   }
+  if (startsLikeRjsonToolCallBody(rawToolCallContent)) {
+    return false;
+  }
 
   const replayedParts = parseHermesGeneratedText({
     text: rawToolCallContent,
@@ -107,7 +113,7 @@ export function tryRecoverNestedCallsAtFinish(
     .join("");
   const droppedToolCall = `${toolCallStart}${leadingText}`;
   const shouldEmitRawFallback = shouldEmitRawToolCallTextOnError(options);
-  const streamingToolCallId = state.activeToolInput?.id;
+  const streamingToolCallId = state.activeToolInput?.id ?? generateToolCallId();
   const streamingToolName =
     state.activeToolInput?.toolName ??
     extractStreamingToolCallProgress(leadingText).toolName;

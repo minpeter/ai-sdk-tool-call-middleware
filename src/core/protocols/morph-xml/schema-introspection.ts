@@ -1,6 +1,6 @@
 import { unwrapJsonSchema } from "../../../schema-coerce";
 import {
-  nullableBranch,
+  isStringOrNullableStringSchema,
   schemaAllowsNull,
 } from "../../../schema-coerce/nullable";
 
@@ -177,20 +177,7 @@ export function getObjectSchemaStringPropertyNames(
 }
 
 function isStrictNonNullStringSchema(schema: unknown): boolean {
-  const unwrapped = unwrapJsonSchema(schema);
-  if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
-    return false;
-  }
-  if (schemaAllowsNull(unwrapped)) {
-    return false;
-  }
-  const typeValue = (unwrapped as Record<string, unknown>).type;
-  return (
-    typeValue === "string" ||
-    (Array.isArray(typeValue) &&
-      typeValue.length === 1 &&
-      typeValue[0] === "string")
-  );
+  return isStringOrNullableStringSchema(schema) && !schemaAllowsNull(schema);
 }
 
 /**
@@ -217,27 +204,7 @@ export function isStringOrNullableStringSchemaProperty(
   toolSchema: unknown,
   name: string
 ): boolean {
-  const property = unwrapJsonSchema(getSchemaObjectProperty(toolSchema, name));
-  if (!property || typeof property !== "object" || Array.isArray(property)) {
-    return false;
-  }
-  if (isStrictNonNullStringSchema(property)) {
-    return true;
-  }
-  if (!schemaAllowsNull(property)) {
-    return false;
-  }
-  const record = property as Record<string, unknown>;
-  if (record.type === "string") {
-    return true;
-  }
-  if (
-    Array.isArray(record.type) &&
-    record.type.includes("string") &&
-    record.type.every((t) => t === "string" || t === "null")
-  ) {
-    return true;
-  }
-  const branch = nullableBranch(record);
-  return branch !== undefined && isStrictNonNullStringSchema(branch);
+  return isStringOrNullableStringSchema(
+    getSchemaObjectProperty(toolSchema, name)
+  );
 }

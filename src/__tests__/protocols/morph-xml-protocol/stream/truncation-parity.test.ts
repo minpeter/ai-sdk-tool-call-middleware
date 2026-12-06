@@ -274,7 +274,9 @@ describe("morph-xml: a call the output ends inside", () => {
       );
     }
     const end = scanForToolCallEnd(`${state.scanCarry}>rest`, "write", state);
-    expect(end).not.toBeNull();
+    expect(state.scanCarry).toBe("</write ");
+    expect(state.scanCarryDroppedLength).toBe(499);
+    expect(end).toEqual({ index: 0, length: "</write >".length });
     expect(state.scanCarryDroppedLength + state.scanCarry.length).toBe(
       tail.length
     );

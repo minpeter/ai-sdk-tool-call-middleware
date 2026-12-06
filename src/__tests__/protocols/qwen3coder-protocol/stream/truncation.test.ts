@@ -292,10 +292,39 @@ describe.each(protocols)(
         ).toEqual(expected);
       }
 
+      // Bare <function> prose in a gap must never inherit the outer <tool_call name="..."> attribute.
+      const namedOuter =
+        '<tool_call name="write_file"> discuss <function> syntax\n' +
+        "<function=write_file><parameter=path>a.ts</parameter><parameter=content>ok</parameter></function></tool_call>";
+      const expectedSingle = [
+        { toolName: "write_file", input: { path: "a.ts", content: "ok" } },
+      ];
+      expect(generateOutput(qwen, namedOuter, tools).calls).toEqual(
+        expectedSingle
+      );
+      for (const size of [1, 7, namedOuter.length]) {
+        expect(
+          (await streamOutput(qwen, namedOuter, tools, size)).calls,
+          `namedOuter chunk=${size}`
+        ).toEqual(expectedSingle);
+      }
+
       const sensitiveGap =
         "<tool_call><function=bad><parameter=constructor>1</parameter>" +
         "<function=write_file><parameter=path>a.ts</parameter><parameter=content>ok</parameter></function></tool_call>";
-      expect(generateOutput(qwen, sensitiveGap, tools).calls).toEqual([]);
+      const genSensitive = generateOutput(qwen, sensitiveGap, tools);
+      expect(genSensitive.calls).toEqual([]);
+      expect(genSensitive.text).not.toContain("constructor");
+      for (const size of [1, 7, sensitiveGap.length]) {
+        const streamed = await streamOutput(qwen, sensitiveGap, tools, size);
+        expect(
+          streamed.calls.some((call) => call.toolName === "bad"),
+          `sensitiveGap chunk=${size}`
+        ).toBe(false);
+        expect(streamed.text, `sensitiveGap chunk=${size}`).not.toContain(
+          "constructor"
+        );
+      }
     });
   }
 );

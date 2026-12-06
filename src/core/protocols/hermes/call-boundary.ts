@@ -125,7 +125,8 @@ export function findToolCallBoundaryOutsideRjsonSyntax(
   text: string,
   scanFrom: number,
   startTag: string,
-  endTag: string
+  endTag: string,
+  onScanStep?: () => void
 ): ToolCallBoundary | null {
   let quote: '"' | "'" | null = null;
   let esc = false;
@@ -136,6 +137,7 @@ export function findToolCallBoundaryOutsideRjsonSyntax(
   let nestedStartIndex: number | null = null;
 
   for (let index = scanFrom; index < text.length; index += 1) {
+    onScanStep?.();
     const ch = text[index];
 
     if (esc) {
@@ -262,7 +264,8 @@ export function findNextToolCallSpan(
   text: string,
   searchFrom: number,
   startTag: string,
-  endTag: string
+  endTag: string,
+  onScanStep?: () => void
 ):
   | { startIdx: number; found: true; jsonStart: number; endIdx: number }
   | { startIdx: number; found: false; nestedStartIndex?: number }
@@ -277,7 +280,8 @@ export function findNextToolCallSpan(
     text,
     jsonStart,
     startTag,
-    endTag
+    endTag,
+    onScanStep
   );
   if (boundary == null) {
     return { startIdx, found: false };

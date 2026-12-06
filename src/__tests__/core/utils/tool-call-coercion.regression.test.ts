@@ -1154,10 +1154,13 @@ describe("tool-call coercion regression coverage", () => {
         `${"<tool_call ".repeat(2000)}>__proto__: 1`
       )
     ).toBe(true);
-    // Unicode XML tag names, quoted `>` in attributes, XML comments, and adjacent CDATA.
+    // Unicode XML tag names (BMP and astral code points), quoted `>` in attributes, XML comments, and adjacent CDATA.
     expect(
       toolCallTextHasPrototypeSensitiveKey("<도구>__proto__: 1</도구>")
     ).toBe(true);
+    expect(toolCallTextHasPrototypeSensitiveKey("<𐐀>__proto__: 1</𐐀>")).toBe(
+      true
+    );
     expect(
       toolCallTextHasPrototypeSensitiveKey(
         '<edit><payload attr="1 > 2">__proto__: 1</payload></edit>'

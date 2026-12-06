@@ -14,6 +14,11 @@ import {
   schemaAllowsNull,
 } from "../../../schema-coerce/nullable";
 import { getPatternSchemasForKey } from "../../../schema-coerce/safe-pattern-regex";
+import type { StrictObjectSchemaInfo } from "../../../schema-coerce/strict-object-key-rename";
+import {
+  getStrictObjectSchemaInfo,
+  isStrictRequiredKeyRenameCandidate,
+} from "../../../schema-coerce/strict-object-key-rename";
 import {
   decodeIfFullyXmlEscaped,
   stableFullyXmlEscapedPrefix,
@@ -65,7 +70,12 @@ function schemaReadsJsonText(schema: unknown, depth = 0): boolean {
   });
 }
 
-function collectTopLevelObjectSchemas(
+/**
+ * Collects the root schema plus any `allOf` sub-schemas that
+ * `coerceByStrictAllOfObjectSchemas` actually applies (i.e. strict object
+ * schemas matching `getStrictObjectSchemaInfo`).
+ */
+function collectAppliedObjectSchemas(
   schema: Record<string, unknown>,
   seen = new Set<object>()
 ): Record<string, unknown>[] {
@@ -77,12 +87,25 @@ function collectTopLevelObjectSchemas(
   if (Array.isArray(schema.allOf)) {
     for (const subSchema of schema.allOf) {
       const unwrapped = unwrapJsonSchema(subSchema);
-      if (isRecord(unwrapped)) {
-        objects.push(...collectTopLevelObjectSchemas(unwrapped, seen));
+      if (isRecord(unwrapped) && getStrictObjectSchemaInfo(unwrapped)) {
+        objects.push(...collectAppliedObjectSchemas(unwrapped, seen));
       }
     }
   }
   return objects;
+}
+
+function isKeyDeclaredOnAnyObject(
+  key: string,
+  objects: readonly Record<string, unknown>[]
+): boolean {
+  return objects.some((obj) => {
+    if (isRecord(obj.properties) && Object.hasOwn(obj.properties, key)) {
+      return true;
+    }
+    const patternSchemas = getPatternSchemasForKey(obj.patternProperties, key);
+    return patternSchemas.length > 0 && patternSchemas.some((s) => s !== false);
+  });
 }
 
 /** Mirrors the coercion's per-key schema lookup (coerceValueForKey). */
@@ -93,7 +116,7 @@ function paramValueKind(
   const declared: unknown[] = [];
   const additionalSchemas: Record<string, unknown>[] = [];
   let hasBooleanAdditional = false;
-  for (const obj of collectTopLevelObjectSchemas(schema)) {
+  for (const obj of collectAppliedObjectSchemas(schema)) {
     const { properties } = obj;
     if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
       declared.push(properties[paramName]);
@@ -200,22 +223,20 @@ function paramPartialProgressMode(
   schema: Record<string, unknown>,
   paramName: string
 ): Qwen3CoderPartialProgressMode {
+  const objects = collectAppliedObjectSchemas(schema);
   const declared: unknown[] = [];
   const additionalSchemas: Record<string, unknown>[] = [];
+  const strictInfos: StrictObjectSchemaInfo[] = [];
   let hasBooleanAdditional = false;
-  let hasStrictRequiredKeys = false;
-  for (const obj of collectTopLevelObjectSchemas(schema)) {
+  for (const obj of objects) {
     const { properties } = obj;
     if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
       declared.push(properties[paramName]);
     }
     declared.push(...getPatternSchemasForKey(obj.patternProperties, paramName));
-    if (
-      obj.additionalProperties === false &&
-      Array.isArray(obj.required) &&
-      obj.required.length > 0
-    ) {
-      hasStrictRequiredKeys = true;
+    const strictInfo = getStrictObjectSchemaInfo(obj);
+    if (strictInfo && strictInfo.required.length > 0) {
+      strictInfos.push(strictInfo);
     }
     if (isRecord(obj.additionalProperties)) {
       additionalSchemas.push(obj.additionalProperties);
@@ -224,9 +245,13 @@ function paramPartialProgressMode(
     }
   }
   if (declared.length === 0) {
-    if (hasStrictRequiredKeys) {
-      // `applyStrictRequiredKeyRename` may rename an undeclared key to a
-      // required property with a non-string schema (e.g. `userId` -> `user_id`).
+    if (
+      strictInfos.some((info) =>
+        isStrictRequiredKeyRenameCandidate(paramName, info, [])
+      )
+    ) {
+      // `applyStrictRequiredKeyRename` may rename this key to a matching
+      // required property with a different key/type (e.g. `userId` -> `user_id`).
       return "defer";
     }
     if (additionalSchemas.length > 0) {
@@ -245,9 +270,8 @@ function paramPartialProgressMode(
 
 /**
  * True when `toolName` has a strict object schema (`additionalProperties: false`
- * with `required` keys) and `argKeys` contains an undeclared key that
- * `applyStrictRequiredKeyRename` could later rename/reorder once more keys
- * arrive mid-stream.
+ * with `required` keys) and `argKeys` contains an undeclared key that matches a
+ * missing required property under `applyStrictRequiredKeyRename`'s rules.
  */
 export function hasPendingStrictRenameCandidate(
   toolName: string,
@@ -262,22 +286,22 @@ export function hasPendingStrictRenameCandidate(
   if (!isRecord(schema)) {
     return false;
   }
-  const objects = collectTopLevelObjectSchemas(schema);
-  const strictObjects = objects.filter(
-    (obj) =>
-      obj.additionalProperties === false &&
-      Array.isArray(obj.required) &&
-      obj.required.length > 0
-  );
-  if (strictObjects.length === 0) {
+  const objects = collectAppliedObjectSchemas(schema);
+  const strictInfos = objects
+    .map((obj) => getStrictObjectSchemaInfo(obj))
+    .filter(
+      (info): info is StrictObjectSchemaInfo =>
+        info !== null && info.required.length > 0
+    );
+  if (strictInfos.length === 0) {
     return false;
   }
-  return argKeys.some((key) =>
-    strictObjects.some(
-      (obj) =>
-        !(isRecord(obj.properties) && Object.hasOwn(obj.properties, key)) &&
-        getPatternSchemasForKey(obj.patternProperties, key).length === 0
-    )
+  return argKeys.some(
+    (key) =>
+      !isKeyDeclaredOnAnyObject(key, objects) &&
+      strictInfos.some((info) =>
+        isStrictRequiredKeyRenameCandidate(key, info, argKeys)
+      )
   );
 }
 

@@ -1079,4 +1079,41 @@ describe("glm5Protocol dynamic object properties", () => {
       enabled: true,
     });
   });
+
+  it("preserves brace/bracket text verbatim for allOf-wrapped nullable string schemas", () => {
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "note_tool",
+        inputSchema: {
+          type: "object",
+          properties: {
+            note: {
+              allOf: [
+                { anyOf: [{ type: "string" }, { type: "null" }] },
+                { minLength: 1 },
+              ],
+            },
+            tag: {
+              allOf: [{ type: ["string", "null"] }],
+            },
+          },
+        },
+      },
+    ];
+    const output = glm5Protocol().parseGeneratedText({
+      text: [
+        "<tool_call>note_tool",
+        "<arg_key>note</arg_key><arg_value>{id}</arg_value>",
+        "<arg_key>tag</arg_key><arg_value>[not json]</arg_value>",
+        "</tool_call>",
+      ].join(""),
+      tools,
+    });
+
+    expect(toolCallInput(output)).toEqual({
+      note: "{id}",
+      tag: "[not json]",
+    });
+  });
 });

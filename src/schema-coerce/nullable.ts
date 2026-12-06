@@ -217,3 +217,68 @@ export function schemaAllowsStringType(
   }
   return getSchemaType(s) === undefined;
 }
+
+function typeIsStringOrNullOnly(type: unknown): boolean {
+  return (
+    type === "string" ||
+    (Array.isArray(type) &&
+      type.includes("string") &&
+      type.every((t) => t === "string" || t === "null"))
+  );
+}
+
+function branchesAreStringOrNullOnly(
+  branches: unknown,
+  seen: Set<object>
+): boolean {
+  return (
+    Array.isArray(branches) &&
+    branches.length > 0 &&
+    branches.every(
+      (b) =>
+        isNullOnlySchema(b) || isStringOrNullableStringSchema(b, new Set(seen))
+    )
+  );
+}
+
+/**
+ * Whether the schema accepts only `string` (or `string | null`) values — never
+ * numbers, booleans, objects, or arrays — including when expressed via
+ * `type: ["string", "null"]`, OpenAPI `nullable: true`, `anyOf`/`oneOf`, or
+ * conjunctive `allOf` branches.
+ */
+export function isStringOrNullableStringSchema(
+  schema: unknown,
+  seen = new Set<object>()
+): boolean {
+  const s = asRecord(schema);
+  if (!s || seen.has(s)) {
+    return false;
+  }
+  if (!schemaAllowsStringType(s, new Set(seen))) {
+    return false;
+  }
+  seen.add(s);
+
+  const narrowedByType = "type" in s && typeIsStringOrNullOnly(s.type);
+  const narrowedByConst = "const" in s && typeof s.const === "string";
+  const narrowedByEnum =
+    Array.isArray(s.enum) &&
+    s.enum.length > 0 &&
+    s.enum.every((v) => typeof v === "string" || v === null) &&
+    s.enum.some((v) => typeof v === "string");
+  const narrowedByUnion =
+    branchesAreStringOrNullOnly(s.anyOf, seen) ||
+    branchesAreStringOrNullOnly(s.oneOf, seen);
+  const narrowedByAllOf =
+    Array.isArray(s.allOf) &&
+    s.allOf.some((b) => isStringOrNullableStringSchema(b, new Set(seen)));
+
+  return (
+    narrowedByType ||
+    narrowedByConst ||
+    narrowedByEnum ||
+    narrowedByUnion ||
+    narrowedByAllOf
+  );
+}

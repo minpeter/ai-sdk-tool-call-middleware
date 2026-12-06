@@ -450,11 +450,7 @@ function parseQwen3CoderToolParserClosedMatches(
       if (toolCallTextHasPrototypeSensitiveKey(gapBlock)) {
         return null;
       }
-      const parsedGap = parseSingleFunctionCallXml(
-        gapBlock,
-        outerNameAttr,
-        tools
-      );
+      const parsedGap = parseSingleFunctionCallXml(gapBlock, null, tools);
       if (parsedGap) {
         closedCalls.push(parsedGap);
       }
