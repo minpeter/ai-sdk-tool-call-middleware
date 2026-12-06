@@ -411,3 +411,45 @@ describe("hermes containsTagOutsideRjsonStrings", () => {
     }
   });
 });
+
+describe("hermes prose opener with unmatched apostrophe or comment parity", () => {
+  it("recovers subsequent closed calls in both generate and stream after a prose opener with an apostrophe", async () => {
+    const text =
+      "<tool_call> tags. Ensure valid JSON. Let's craft.\n\n" +
+      '<tool_call>\n{"name":"tool_search","arguments":{"query":"first"}}\n</tool_call>\n' +
+      "Between calls.\n" +
+      '<tool_call>\n{"name":"tool_search","arguments":{"query":"second"}}\n</tool_call>';
+    const expected = [
+      { toolName: "tool_search", input: { query: "first" } },
+      { toolName: "tool_search", input: { query: "second" } },
+    ];
+    expect((await generateOutput(text)).calls).toEqual(expected);
+    for (const chunkSize of [1, 5, 23, text.length]) {
+      expect(
+        (await streamOutput(text, chunkSize)).calls,
+        `chunkSize=${chunkSize}`
+      ).toEqual(expected);
+    }
+  });
+
+  it("stays linear and still recovers a trailing valid call after repeated unclosed comment openers", async () => {
+    const repeated =
+      "<tool_call> /* ".repeat(2000) +
+      '<tool_call>{"name":"tool_search","arguments":{"query":"ok"}}</tool_call>';
+    const startMs = performance.now();
+    const gen = (await generateOutput(repeated)).calls;
+    const stream = (await streamOutput(repeated, 64)).calls;
+    const elapsedMs = performance.now() - startMs;
+    const expected = [{ toolName: "tool_search", input: { query: "ok" } }];
+    expect(gen).toEqual(expected);
+    expect(stream).toEqual(expected);
+    expect(elapsedMs).toBeLessThan(2000);
+  });
+
+  it("stays linear on repeated unclosed openers without any closing tag", async () => {
+    const repeated = "<tool_call> ".repeat(2000);
+    const startMs = performance.now();
+    expect((await generateOutput(repeated)).calls).toEqual([]);
+    expect(performance.now() - startMs).toBeLessThan(1000);
+  });
+});

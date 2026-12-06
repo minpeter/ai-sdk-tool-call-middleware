@@ -421,19 +421,18 @@ function salvageIncompleteToolCalls(
   return true;
 }
 
-function emitIncompleteToolCall(
+export function tryRecoverIncompleteToolCall(
   state: StreamState,
   controller: StreamController,
   toolCallStart: string,
   toolCallEnd: string,
   trailingBuffer: string,
   tools: LanguageModelV4FunctionTool[],
-  options: ParserOptions | undefined,
   resolver: ProtocolToolCallResolver
-) {
+): boolean {
   if (!state.currentToolCallJson && trailingBuffer.length === 0) {
     state.isInsideToolCall = false;
-    return;
+    return true;
   }
 
   const rawToolCallContent = `${state.currentToolCallJson}${trailingBuffer}`;
@@ -459,7 +458,7 @@ function emitIncompleteToolCall(
       );
       state.currentToolCallJson = "";
       state.isInsideToolCall = false;
-      return;
+      return true;
     } catch {
       // Incomplete tool calls (no closing </tool_call>) are not candidates
       // for quote repair — the JSON may be genuinely truncated.
@@ -467,19 +466,41 @@ function emitIncompleteToolCall(
     }
   }
 
+  return salvageIncompleteToolCalls(
+    state,
+    controller,
+    rawToolCallContent,
+    tools,
+    toolCallEnd,
+    resolver
+  );
+}
+
+function emitIncompleteToolCall(
+  state: StreamState,
+  controller: StreamController,
+  toolCallStart: string,
+  toolCallEnd: string,
+  trailingBuffer: string,
+  tools: LanguageModelV4FunctionTool[],
+  options: ParserOptions | undefined,
+  resolver: ProtocolToolCallResolver
+) {
   if (
-    salvageIncompleteToolCalls(
+    tryRecoverIncompleteToolCall(
       state,
       controller,
-      rawToolCallContent,
-      tools,
+      toolCallStart,
       toolCallEnd,
+      trailingBuffer,
+      tools,
       resolver
     )
   ) {
     return;
   }
 
+  const rawToolCallContent = `${state.currentToolCallJson}${trailingBuffer}`;
   const errorContent = `${toolCallStart}${rawToolCallContent}`;
   const shouldEmitRawFallback = shouldEmitRawToolCallTextOnError(options);
 

@@ -180,16 +180,19 @@ function recoverUnclosedToolCalls(options: {
 
 function handleUnclosedJsonToolCallSpan(options: {
   currentIndex: number;
+  lastEndTagIndex: number;
   processedElements: LanguageModelV4Content[];
   resolveToolCall: ProtocolToolCallResolver;
   text: string;
   toolCallEnd: string;
   toolCallStart: string;
   tools: LanguageModelV4FunctionTool[];
+  unclosedRescanBudget: number;
   unclosedStartIndex: number;
-}): { done: boolean; nextIndex: number } {
+}): { done: boolean; nextIndex: number; unclosedRescanBudget: number } {
   const {
     currentIndex,
+    lastEndTagIndex,
     processedElements,
     resolveToolCall,
     text,
@@ -198,8 +201,9 @@ function handleUnclosedJsonToolCallSpan(options: {
     tools,
     unclosedStartIndex,
   } = options;
+  const bodyStart = unclosedStartIndex + toolCallStart.length;
   const recoveredCalls = recoverUnclosedToolCalls({
-    body: text.slice(unclosedStartIndex + toolCallStart.length),
+    body: text.slice(bodyStart),
     resolveToolCall,
     toolCallEnd,
     toolCallStart,
@@ -220,16 +224,48 @@ function handleUnclosedJsonToolCallSpan(options: {
         input: call.input,
       });
     }
-    return { done: true, nextIndex: text.length };
+    return {
+      done: true,
+      nextIndex: text.length,
+      unclosedRescanBudget: options.unclosedRescanBudget,
+    };
   }
-  // Unclosed span could not be recovered as a call; advance past just this
-  // opener so any later valid `<tool_call>...</tool_call>` blocks are still
-  // parsed instead of being swallowed into plain text.
-  const skipTo = unclosedStartIndex + toolCallStart.length;
+  // If no closing tag exists anywhere after this unclosed opener, no later
+  // closed `<tool_call>...</tool_call>` block can follow; stop in O(N).
+  if (lastEndTagIndex < bodyStart) {
+    return {
+      done: true,
+      nextIndex: currentIndex,
+      unclosedRescanBudget: options.unclosedRescanBudget,
+    };
+  }
+  // Unclosed span could not be recovered, but a closing tag appears later
+  // (e.g. prose `<tool_call> Let's ...` trapped inside an unclosed quote or
+  // comment). Advance past this opener while bounding total rescanning to O(N).
+  const remainingBudget =
+    options.unclosedRescanBudget - (text.length - bodyStart);
+  let skipTo = bodyStart;
+  if (remainingBudget <= 0) {
+    const nextEndIdx = text.indexOf(toolCallEnd, bodyStart);
+    const lastStartBeforeEnd =
+      nextEndIdx === -1 ? -1 : text.lastIndexOf(toolCallStart, nextEndIdx - 1);
+    if (lastStartBeforeEnd <= unclosedStartIndex) {
+      return {
+        done: true,
+        nextIndex: currentIndex,
+        unclosedRescanBudget: 0,
+      };
+    }
+    skipTo = lastStartBeforeEnd;
+  }
   if (skipTo > currentIndex) {
     addTextSegment(text.slice(currentIndex, skipTo), processedElements);
   }
-  return { done: false, nextIndex: skipTo };
+  return {
+    done: false,
+    nextIndex: skipTo,
+    unclosedRescanBudget: Math.max(0, remainingBudget),
+  };
 }
 
 export function parseHermesGeneratedText({
@@ -248,6 +284,8 @@ export function parseHermesGeneratedText({
   resolveToolCall: ProtocolToolCallResolver;
 }): LanguageModelV4Content[] {
   const processedElements: LanguageModelV4Content[] = [];
+  const lastEndTagIndex = text.lastIndexOf(toolCallEnd);
+  let unclosedRescanBudget = Math.max(8192, text.length * 4);
   let currentIndex = 0;
   let searchFrom = 0;
 
@@ -265,15 +303,18 @@ export function parseHermesGeneratedText({
     if (unclosedStartIndex !== null) {
       const outcome = handleUnclosedJsonToolCallSpan({
         currentIndex,
+        lastEndTagIndex,
         processedElements,
         resolveToolCall,
         text,
         toolCallEnd,
         toolCallStart,
         tools,
+        unclosedRescanBudget,
         unclosedStartIndex,
       });
       currentIndex = outcome.nextIndex;
+      ({ unclosedRescanBudget } = outcome);
       if (outcome.done) {
         break;
       }

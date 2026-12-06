@@ -1,8 +1,8 @@
 import { escapeRegExp } from "../../../shared/regex";
-import { stripLeadingCallCloseTags } from "./call-parsing";
 import {
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE,
+  stripLeadingCallCloseTags,
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
 import { maskCdataSections } from "./cdata";

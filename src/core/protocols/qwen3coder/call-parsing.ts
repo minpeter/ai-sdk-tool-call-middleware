@@ -1,12 +1,12 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { unescapeXml } from "../../../shared/xml-escape";
+import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import {
   buildSchemaParamNameMap,
   CALL_BLOCK_RE,
   findLastToolCallCloseIndex,
   isAsciiWhitespace,
   isTagBoundaryChar,
-  LEADING_CALL_CLOSE_TAG_RE,
   NESTED_CALL_SHORTHAND_VALUE_RE,
   normalizeToolCallInnerOpenVariants,
   skipAsciiWhitespace,
@@ -310,17 +310,6 @@ function splitImplicitCallBlocks(xml: string): string[] {
   return blocks;
 }
 
-export function stripLeadingCallCloseTags(text: string): string {
-  let out = text;
-  while (true) {
-    const match = LEADING_CALL_CLOSE_TAG_RE.exec(out);
-    if (!match) {
-      return out;
-    }
-    out = out.slice(match[0].length);
-  }
-}
-
 function getOpenTagNameLower(openTag: string): string | null {
   const lowerOpenTag = openTag.toLowerCase();
   const lt = lowerOpenTag.indexOf("<");
@@ -442,9 +431,11 @@ function parseQwen3CoderToolParserClosedMatches(
     return;
   }
 
-  // Closed blocks, plus unclosed calls before or between them (each ends at
-  // the next call opener).
-  const blocks: string[] = [];
+  // Closed blocks, plus any valid unclosed calls before or between them.
+  // Non-sensitive prose openers without a call name (e.g. bare `<function>`)
+  // in the gap before a closed call are skipped instead of discarding the
+  // subsequent closed calls, matching the stream parser.
+  const closedCalls: Qwen3CoderParsedCall[] = [];
   let lastClosedEnd = 0;
   for (const match of callBlockMatches) {
     const callBlock = match.text;
@@ -452,22 +443,32 @@ function parseQwen3CoderToolParserClosedMatches(
     if (!callBlock || startIndex < 0) {
       continue;
     }
-    blocks.push(
-      ...splitImplicitCallBlocks(inner.slice(lastClosedEnd, startIndex)).filter(
-        (block) => block.trim().length > 0
-      ),
-      callBlock
+    const gapBlocks = splitImplicitCallBlocks(
+      inner.slice(lastClosedEnd, startIndex)
+    ).filter((block) => block.trim().length > 0);
+    for (const gapBlock of gapBlocks) {
+      if (toolCallTextHasPrototypeSensitiveKey(gapBlock)) {
+        return null;
+      }
+      const parsedGap = parseSingleFunctionCallXml(
+        gapBlock,
+        outerNameAttr,
+        tools
+      );
+      if (parsedGap) {
+        closedCalls.push(parsedGap);
+      }
+    }
+    const parsedClosed = parseSingleFunctionCallXml(
+      callBlock,
+      outerNameAttr,
+      tools
     );
+    if (!parsedClosed) {
+      return null;
+    }
+    closedCalls.push(parsedClosed);
     lastClosedEnd = startIndex + callBlock.length;
-  }
-
-  const closedCalls = parseQwen3CoderToolParserCallBlocks(
-    blocks,
-    outerNameAttr,
-    tools
-  );
-  if (!closedCalls) {
-    return null;
   }
 
   const trailingInner = inner.slice(lastClosedEnd);

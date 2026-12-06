@@ -273,5 +273,29 @@ describe.each(protocols)(
         ).toEqual(expectedNestedParam);
       }
     });
+
+    it("skips a bare nameless <function> prose tag before closed calls inside an unclosed <tool_call> in both generate and stream", async () => {
+      const qwen = qwen3CoderProtocol();
+      const text =
+        "<tool_call> discuss <function> syntax then emit:\n" +
+        "<function=write_file><parameter=path>a.ts</parameter><parameter=content>ok</parameter></function>\n" +
+        "<function=write_file><parameter=path>b.ts</parameter><parameter=content>ok2</parameter></function>";
+      const expected = [
+        { toolName: "write_file", input: { path: "a.ts", content: "ok" } },
+        { toolName: "write_file", input: { path: "b.ts", content: "ok2" } },
+      ];
+      expect(generateOutput(qwen, text, tools).calls).toEqual(expected);
+      for (const size of [1, 7, text.length]) {
+        expect(
+          (await streamOutput(qwen, text, tools, size)).calls,
+          `chunk=${size}`
+        ).toEqual(expected);
+      }
+
+      const sensitiveGap =
+        "<tool_call><function=bad><parameter=constructor>1</parameter>" +
+        "<function=write_file><parameter=path>a.ts</parameter><parameter=content>ok</parameter></function></tool_call>";
+      expect(generateOutput(qwen, sensitiveGap, tools).calls).toEqual([]);
+    });
   }
 );

@@ -18,6 +18,7 @@ import type {
 import { isArgumentKeyPolicyError } from "./argument-key-policy";
 import { findToolCallBoundaryOutsideRjsonSyntax } from "./call-boundary";
 import { recoverKnownToolCallsFromText } from "./call-parsing";
+import { tryRecoverNestedCallsAtFinish } from "./stream-finish-nested-recovery";
 import {
   closeTextBlock,
   closeToolInput,
@@ -495,6 +496,22 @@ export function createHermesStreamParser({
             tools,
             resolveToolCall: toolCallResolver,
           });
+        }
+        if (
+          state.isInsideToolCall &&
+          tryRecoverNestedCallsAtFinish({
+            state,
+            controller,
+            toolCallStart,
+            toolCallEnd,
+            options,
+            tools,
+            resolveToolCall: toolCallResolver,
+          })
+        ) {
+          closeTextBlock(state, controller);
+          controller.enqueue(chunk);
+          return;
         }
         handleFinishChunk(
           state,

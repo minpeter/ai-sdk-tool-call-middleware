@@ -432,3 +432,14 @@ export function getPotentialTagStartIndex(
   }
   return null;
 }
+
+export function stripLeadingCallCloseTags(text: string): string {
+  let out = text;
+  while (true) {
+    const match = LEADING_CALL_CLOSE_TAG_RE.exec(out);
+    if (!match) {
+      return out;
+    }
+    out = out.slice(match[0].length);
+  }
+}
