@@ -43,6 +43,40 @@ describe("rxml schema extraction utilities", () => {
       const xml = "<content>a<content>b</content>c</content>";
       expect(extractRawInner(xml, "content")).toBe("a<content>b</content>c");
     });
+
+    it("preserves matched content when trailing text or whitespace follows the closing tag", () => {
+      expect(extractRawInner("<content>  hello  </content>\n", "content")).toBe(
+        "  hello  "
+      );
+      expect(
+        extractRawInner("<content>  hello  </content> trailing", "content")
+      ).toBe("  hello  ");
+    });
+
+    it("handles bare '<', regex '</', backslash-escaped HTML quotes, and unclosed quotes inside content", () => {
+      const escapedQuoteHtml =
+        'const html = "<div class=\\"ok\\">a < b && c > d</div>";\n';
+      expect(
+        extractRawInner(`<code_arg>${escapedQuoteHtml}</code_arg>`, "code_arg")
+      ).toBe(escapedQuoteHtml);
+
+      const unclosedQuoteHtml =
+        'const s = "<div title=\\"don\'t\\">x</div>";\n';
+      expect(
+        extractRawInner(`<code_arg>${unclosedQuoteHtml}</code_arg>`, "code_arg")
+      ).toBe(unclosedQuoteHtml);
+
+      const bareLtAndRegex = "if (a < b) { return /<\\//; }\n";
+      expect(
+        extractRawInner(`<code_arg>${bareLtAndRegex}</code_arg>`, "code_arg")
+      ).toBe(bareLtAndRegex);
+    });
+
+    it("ignores unclosed tags inside earlier siblings when finding a top-level tag", () => {
+      const xml =
+        "<header>#include <stdio.h>\n</header><code>\n  int main() {}\n</code>";
+      expect(extractRawInner(xml, "code")).toBe("\n  int main() {}\n");
+    });
   });
 
   describe("findFirstTopLevelRange", () => {
@@ -85,6 +119,14 @@ describe("rxml schema extraction utilities", () => {
       expect(r).toBeDefined();
       expect(xml.slice(r?.start ?? 0, r?.end ?? 0)).toBe(inner);
     });
+
+    it("finds top-level tag after sibling with bare '<', escaped-quote HTML, or unclosed inner tag", () => {
+      const xml =
+        '<first>#include <stdio.h> && a < b && "<div class=\\"ok\\">x</div>"</first><second>\nkept\n</second>';
+      const r = findFirstTopLevelRange(xml, "second");
+      expect(r).toBeDefined();
+      expect(xml.slice(r?.start ?? 0, r?.end ?? 0)).toBe("\nkept\n");
+    });
   });
 
   describe("countTagOccurrences", () => {
@@ -112,9 +154,9 @@ describe("rxml schema extraction utilities", () => {
       expect(countTagOccurrences(xml, "content", undefined, true)).toBe(2);
     });
 
-    it("ignores occurrences inside comments and CDATA", () => {
+    it("ignores occurrences inside comments and CDATA including multi-tag payloads", () => {
       const xml =
-        "<!-- <content>x</content> --><![CDATA[ <content>y</content> ]]><content>z</content>";
+        "<!-- <b></b><content>x</content> --><![CDATA[ <i></i><content>y</content> ]]><content>z</content>";
       // skipFirst=true: the only counted after skipping the first (which is the top-level one) would be 0
       expect(countTagOccurrences(xml, "content", undefined, true)).toBe(0);
       // skipFirst=false: count only the real element occurrence

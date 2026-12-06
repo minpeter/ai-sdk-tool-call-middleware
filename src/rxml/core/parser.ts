@@ -233,7 +233,14 @@ export function parse(
   const args = Object.create(null) as Record<string, unknown>;
 
   for (const k of Object.keys(parsedArgsRestored || {})) {
+    if (jsonContainerArgs.has(k)) {
+      const jsonValue = jsonContainerArgs.get(k);
+      assertSafeXmlObjectKeysDeep(jsonValue);
+      args[k] = jsonValue;
+      continue;
+    }
     const v = parsedArgsRestored[k];
+    const rawParsed = parsedArgs[k];
     let val: unknown = v;
     const propSchema = getPropertySchema(schema, k);
     const propType = isStringValueSchema(propSchema)
@@ -241,20 +248,20 @@ export function parse(
       : getSchemaType(propSchema);
 
     if (propType === "string" && duplicateKeys.has(k) && Array.isArray(v)) {
-      const [firstValue] = v;
+      const firstRaw = Array.isArray(rawParsed) ? rawParsed[0] : undefined;
       const restored = resolvePlaceholderStringValue(
-        firstValue,
+        firstRaw,
         textNodeName,
         originalContentMap,
         literalLtMarker
       );
-      args[k] = restored ?? firstValue;
+      args[k] = restored ?? v[0];
       continue;
     }
 
     if (propType === "string" && !Array.isArray(v)) {
       const restored = resolvePlaceholderStringValue(
-        v,
+        rawParsed,
         textNodeName,
         originalContentMap,
         literalLtMarker
@@ -307,8 +314,10 @@ export function parse(
   }
 
   for (const [key, value] of jsonContainerArgs) {
-    assertSafeXmlObjectKeysDeep(value);
-    args[key] = value;
+    if (!Object.hasOwn(args, key)) {
+      assertSafeXmlObjectKeysDeep(value);
+      args[key] = value;
+    }
   }
 
   let dataToCoerce = args;

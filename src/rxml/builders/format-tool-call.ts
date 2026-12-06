@@ -36,7 +36,11 @@ function needsCdata(
   enclosingTags: readonly string[],
   isArrayItem: boolean
 ): boolean {
-  if (value.includes(CDATA_OPEN) || value.includes(CDATA_CLOSE)) {
+  if (
+    value.includes("<!") ||
+    value.includes("<?") ||
+    value.includes(CDATA_CLOSE)
+  ) {
     return true;
   }
   // The parser decodes a value that holds entities and no bare `<` or `&`;

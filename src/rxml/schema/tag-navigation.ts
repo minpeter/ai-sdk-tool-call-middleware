@@ -1,18 +1,24 @@
 import { xmlNameEndAt } from "../../shared/xml-name";
 import { skipQuoted } from "../utils/helpers";
 
+const WHITESPACE_REGEX = /\s/;
+
 function skipDoctype(xmlContent: string, i: number, len: number): number {
   const gt = xmlContent.indexOf(">", i + 1);
   return gt === -1 ? len : gt + 1;
 }
 
 function skipComment(xmlContent: string, i: number, len: number): number {
-  const close = xmlContent.indexOf("-->", i + 4);
-  return close === -1 ? len : close + 3;
+  const close = xmlContent.indexOf("-->", i + 3);
+  if (close !== -1) {
+    return close + 3;
+  }
+  const gt = xmlContent.indexOf(">", i + 1);
+  return gt === -1 ? len : gt + 1;
 }
 
 function skipCdata(xmlContent: string, i: number, len: number): number {
-  const close = xmlContent.indexOf("]]>", i + 9);
+  const close = xmlContent.indexOf("]]>", i + 8);
   return close === -1 ? len : close + 3;
 }
 
@@ -37,13 +43,13 @@ export function skipSpecialConstruct(
   const ch = xmlContent[i];
 
   if (ch === "!") {
-    if (xmlContent.startsWith("!DOCTYPE", i + 1)) {
+    if (xmlContent.startsWith("DOCTYPE", i + 1)) {
       return skipDoctype(xmlContent, i, len);
     }
-    if (xmlContent.startsWith("!--", i + 1)) {
+    if (xmlContent.startsWith("--", i + 1)) {
       return skipComment(xmlContent, i, len);
     }
-    if (xmlContent.startsWith("![CDATA[", i + 1)) {
+    if (xmlContent.startsWith("[CDATA[", i + 1)) {
       return skipCdata(xmlContent, i, len);
     }
     const gt = xmlContent.indexOf(">", i + 1);
@@ -55,6 +61,14 @@ export function skipSpecialConstruct(
   }
 
   return -1;
+}
+
+function skipWs(xmlContent: string, start: number, len: number): number {
+  let pos = start;
+  while (pos < len && WHITESPACE_REGEX.test(xmlContent[pos])) {
+    pos += 1;
+  }
+  return pos;
 }
 
 /**
@@ -100,44 +114,132 @@ export function skipToTagEnd(
   return { pos: k, isSelfClosing };
 }
 
-function processClosingTagMatch(options: {
-  xmlContent: string;
-  nx: number;
-  len: number;
-  tagName: string;
-  depth: number;
-  nextLt: number;
-}): { newPos: number; newDepth: number; found: boolean } {
-  const { xmlContent, nx, len, tagName, depth, nextLt } = options;
-  const tagInfo = parseTagName(xmlContent, nx + 1, len);
-  const gt = xmlContent.indexOf(">", tagInfo.pos);
-
-  if (tagInfo.name === tagName) {
-    const newDepth = depth - 1;
-    if (newDepth === 0) {
-      return { newPos: nextLt, newDepth, found: true };
+function findValidatedOpenTagEnd(
+  xmlContent: string,
+  start: number,
+  len: number
+): { pos: number; isSelfClosing: boolean } | null {
+  let k = start;
+  while (k < len) {
+    const c = xmlContent[k];
+    if (c === '"' || c === "'") {
+      const afterQuote = skipQuoted(xmlContent, k);
+      if (
+        afterQuote <= k + 1 ||
+        afterQuote > len ||
+        xmlContent[afterQuote - 1] !== c
+      ) {
+        return null;
+      }
+      k = afterQuote;
+      continue;
     }
-    return { newPos: gt === -1 ? len : gt + 1, newDepth, found: false };
+    if (c === "<") {
+      return null;
+    }
+    if (c === ">") {
+      let prev = k - 1;
+      while (prev >= start && WHITESPACE_REGEX.test(xmlContent[prev])) {
+        prev -= 1;
+      }
+      return {
+        pos: k,
+        isSelfClosing: prev >= start && xmlContent[prev] === "/",
+      };
+    }
+    k += 1;
   }
-
-  return { newPos: gt === -1 ? len : gt + 1, newDepth: depth, found: false };
+  return null;
 }
 
-function processOpeningTagMatch(options: {
-  xmlContent: string;
-  nx: number;
-  len: number;
-  tagName: string;
-  depth: number;
-}): { newPos: number; newDepth: number } {
-  const { xmlContent, nx, len, tagName, depth } = options;
-  const tagInfo = parseTagName(xmlContent, nx, len);
-  const tagEndInfo = skipToTagEnd(xmlContent, tagInfo.pos, len);
+/**
+ * Read a well-formed opening tag starting at `i` (right after `<`), or `null`
+ * if the `<` is plain text (e.g. `a < b`, `x <= 10`, unclosed attribute quote).
+ */
+export function readOpenTagAt(
+  xmlContent: string,
+  i: number,
+  len: number
+): { name: string; tagEnd: number; isSelfClosing: boolean } | null {
+  const tagInfo = parseTagName(xmlContent, i, len);
+  if (!tagInfo.name) {
+    return null;
+  }
+  const after = xmlContent[tagInfo.pos];
+  if (
+    after !== ">" &&
+    after !== "/" &&
+    (after === undefined || !WHITESPACE_REGEX.test(after))
+  ) {
+    return null;
+  }
+  const end = findValidatedOpenTagEnd(xmlContent, tagInfo.pos, len);
+  if (!end) {
+    return null;
+  }
+  return {
+    name: tagInfo.name,
+    tagEnd: end.pos,
+    isSelfClosing: end.isSelfClosing,
+  };
+}
 
-  const newDepth =
-    tagInfo.name === tagName && !tagEndInfo.isSelfClosing ? depth + 1 : depth;
+/**
+ * Read a well-formed closing tag starting at `i` (the `/` right after `<`),
+ * or `null` if `</` is plain text (e.g. regex `/<\//`).
+ */
+export function readCloseTagAt(
+  xmlContent: string,
+  i: number,
+  len: number
+): { name: string; end: number } | null {
+  const nameStart = skipWs(xmlContent, i + 1, len);
+  const tagInfo = parseTagName(xmlContent, nameStart, len);
+  if (!tagInfo.name) {
+    return null;
+  }
+  const gt = skipWs(xmlContent, tagInfo.pos, len);
+  if (gt >= len || xmlContent[gt] !== ">") {
+    return null;
+  }
+  return { name: tagInfo.name, end: gt + 1 };
+}
 
-  return { newPos: tagEndInfo.pos + 1, newDepth };
+function stepCloseTagSearch(
+  xmlContent: string,
+  nextLt: number,
+  tagName: string,
+  len: number,
+  depth: number
+): { depth: number; found: boolean; nextPos: number } {
+  const nx = nextLt + 1;
+  const specialPos = skipSpecialConstruct(xmlContent, nx, len);
+  if (specialPos !== -1) {
+    return { depth, found: false, nextPos: specialPos };
+  }
+
+  if (xmlContent[nx] === "/") {
+    const closeTag = readCloseTagAt(xmlContent, nx, len);
+    if (closeTag && closeTag.name === tagName) {
+      const nextDepth = depth - 1;
+      return nextDepth === 0
+        ? { depth: 0, found: true, nextPos: nextLt }
+        : { depth: nextDepth, found: false, nextPos: closeTag.end };
+    }
+    return { depth, found: false, nextPos: nextLt + 1 };
+  }
+
+  if (parseTagName(xmlContent, nx, len).name === tagName) {
+    const openTag = readOpenTagAt(xmlContent, nx, len);
+    if (openTag) {
+      return {
+        depth: openTag.isSelfClosing ? depth : depth + 1,
+        found: false,
+        nextPos: openTag.tagEnd + 1,
+      };
+    }
+  }
+  return { depth, found: false, nextPos: nextLt + 1 };
 }
 
 /**
@@ -158,41 +260,16 @@ export function findMatchingCloseTag(
     if (nextLt === -1 || nextLt + 1 >= len) {
       break;
     }
-
-    const nx = nextLt + 1;
-    const h = xmlContent[nx];
-    const specialPos = skipSpecialConstruct(xmlContent, nx, len);
-
-    if (specialPos !== -1) {
-      pos = specialPos;
-      continue;
+    const {
+      depth: nextDepth,
+      found,
+      nextPos,
+    } = stepCloseTagSearch(xmlContent, nextLt, tagName, len, depth);
+    if (found) {
+      return nextPos;
     }
-
-    if (h === "/") {
-      const result = processClosingTagMatch({
-        xmlContent,
-        nx,
-        len,
-        tagName,
-        depth,
-        nextLt,
-      });
-      if (result.found) {
-        return result.newPos;
-      }
-      pos = result.newPos;
-      depth = result.newDepth;
-    } else {
-      const result = processOpeningTagMatch({
-        xmlContent,
-        nx,
-        len,
-        tagName,
-        depth,
-      });
-      pos = result.newPos;
-      depth = result.newDepth;
-    }
+    depth = nextDepth;
+    pos = nextPos;
   }
 
   return -1;

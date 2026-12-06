@@ -77,11 +77,15 @@ function skipXmlPrologConstruct(s: string, lt: number): number | null {
   if (next !== "!") {
     return null;
   }
-  if (s.startsWith("!--", lt + 2)) {
-    const end = s.indexOf("-->", lt + 5);
-    return end === -1 ? s.length : end + 3;
+  if (s.startsWith("--", lt + 2)) {
+    const end = s.indexOf("-->", lt + 4);
+    if (end !== -1) {
+      return end + 3;
+    }
+    const gt = s.indexOf(">", lt + 2);
+    return gt === -1 ? s.length : gt + 1;
   }
-  if (s.startsWith("![CDATA[", lt + 2)) {
+  if (s.startsWith("[CDATA[", lt + 2)) {
     const end = s.indexOf("]]>", lt + 9);
     return end === -1 ? s.length : end + 3;
   }

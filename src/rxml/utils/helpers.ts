@@ -11,18 +11,14 @@ import {
 import { NAME_SPACER } from "../core/types";
 
 /**
- * Skip over quoted string content in XML
+ * Skip over quoted string content in XML (XML attributes do not use
+ * backslash escapes, so `\"` terminates the quoted value).
  */
 export function skipQuoted(s: string, i: number): number {
   const quote = s[i];
   let pos = i + 1;
   while (pos < s.length) {
-    const ch = s[pos];
-    if (ch === "\\") {
-      pos += 2;
-      continue;
-    }
-    if (ch === quote) {
+    if (s[pos] === quote) {
       return pos + 1;
     }
     pos += 1;

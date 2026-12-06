@@ -181,7 +181,10 @@ function jsonMatchesContainer(
  * `<edits>[{"oldText": "…"}]</edits>`: when the element holds a JSON value of
  * the schema's type and nothing else, that value is used as is, with no XML
  * processing of its contents (markup, entities and CDATA inside its strings
- * stay as written). Returns those values and the XML without the elements.
+ * stay as written). Returns those values and the XML with each extracted
+ * element replaced by a self-closing `<name/>` placeholder in place so
+ * top-level property order stays stable across streaming progress snapshots
+ * without colliding with default HTML void tags (`meta`, `link`, `input`, …).
  */
 export function extractJsonContainerProperties(
   xml: string,
@@ -225,7 +228,7 @@ export function extractJsonContainerProperties(
       continue;
     }
     values.set(element.name, element.json);
-    rest += xml.slice(cursor, element.start);
+    rest += `${xml.slice(cursor, element.start)}<${element.name}/>`;
     cursor = element.end;
   }
   return values.size === 0

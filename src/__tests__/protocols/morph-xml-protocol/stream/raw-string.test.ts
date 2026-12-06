@@ -399,4 +399,177 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
     // The model escaped the whole value (entities, no bare `<` or `&`).
     expect(args.content).toBe(htmlRaw);
   });
+
+  it("keeps tool-input-delta monotonic across 4KB+ leading-newline code containing escaped-quote HTML", async () => {
+    const CHUNK_SIZE = 64;
+    const PAD_LENGTH = 5000;
+    const onError = vi.fn();
+    const protocol = morphXmlProtocol();
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "write_code",
+        description: "Write code",
+        inputSchema: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            code: { type: "string" },
+          },
+          required: ["path", "code"],
+        },
+      },
+    ];
+
+    const expectedCode = `\n// ${"x".repeat(PAD_LENGTH)}\nconst html = "<div class=\\"ok\\">a < b</div>";\n`;
+    const xml = `<write_code>\n  <path>src/check.js</path>\n  <code>${expectedCode}</code>\n</write_code>`;
+
+    const transformer = protocol.createStreamParser({
+      tools,
+      options: { onError },
+    });
+    const rs = new ReadableStream<LanguageModelV4StreamPart>({
+      start(ctrl) {
+        for (let i = 0; i < xml.length; i += CHUNK_SIZE) {
+          ctrl.enqueue({
+            type: "text-delta",
+            id: "t",
+            delta: xml.slice(i, i + CHUNK_SIZE),
+          });
+        }
+        ctrl.enqueue({
+          type: "finish",
+          finishReason: stopFinishReason,
+          usage: zeroUsage,
+        });
+        ctrl.close();
+      },
+    });
+
+    const out = await convertReadableStreamToArray(
+      pipeWithTransformer(rs, transformer)
+    );
+    const deltas = out
+      .filter(
+        (
+          p
+        ): p is Extract<
+          LanguageModelV4StreamPart,
+          { type: "tool-input-delta" }
+        > => p.type === "tool-input-delta"
+      )
+      .map((p) => p.delta)
+      .join("");
+    const tool = out.find(
+      (p): p is Extract<LanguageModelV4StreamPart, { type: "tool-call" }> =>
+        p.type === "tool-call"
+    );
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(tool).toBeDefined();
+    expect(deltas).toBe(tool?.input);
+    expect(JSON.parse(tool?.input ?? "{}")).toEqual({
+      path: "src/check.js",
+      code: expectedCode,
+    });
+  });
+
+  it("keeps tool-input-delta monotonic when JSON-syntax array/object tags precede later XML properties", async () => {
+    const CHUNK_SIZES = [1, 7];
+    const protocol = morphXmlProtocol();
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "create_ticket",
+        description: "Create a ticket",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            assignee: { anyOf: [{ type: "string" }, { type: "null" }] },
+            priority: { anyOf: [{ type: "number" }, { type: "null" }] },
+            tags: { type: "array", items: { type: "string" } },
+            meta: {
+              type: "object",
+              properties: {
+                draft: { type: "boolean" },
+                retries: { type: "number" },
+                extra: { type: "object" },
+              },
+            },
+          },
+          required: ["title", "assignee", "priority", "tags", "meta"],
+        },
+      },
+    ];
+
+    const xml = [
+      "<create_ticket>",
+      "  <title>Fix &lt;null&gt; &amp; crash</title>",
+      "  <assignee>null</assignee>",
+      "  <priority>null</priority>",
+      "  <tags>[]</tags>",
+      "  <meta>",
+      "    <draft>false</draft>",
+      "    <retries>0</retries>",
+      "    <extra>{}</extra>",
+      "  </meta>",
+      "</create_ticket>",
+    ].join("\n");
+
+    for (const chunkSize of CHUNK_SIZES) {
+      const onError = vi.fn();
+      const transformer = protocol.createStreamParser({
+        tools,
+        options: { onError },
+      });
+      const rs = new ReadableStream<LanguageModelV4StreamPart>({
+        start(ctrl) {
+          for (let i = 0; i < xml.length; i += chunkSize) {
+            ctrl.enqueue({
+              type: "text-delta",
+              id: "t",
+              delta: xml.slice(i, i + chunkSize),
+            });
+          }
+          ctrl.enqueue({
+            type: "finish",
+            finishReason: stopFinishReason,
+            usage: zeroUsage,
+          });
+          ctrl.close();
+        },
+      });
+
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(rs, transformer)
+      );
+      const deltas = out
+        .filter(
+          (
+            p
+          ): p is Extract<
+            LanguageModelV4StreamPart,
+            { type: "tool-input-delta" }
+          > => p.type === "tool-input-delta"
+        )
+        .map((p) => p.delta)
+        .join("");
+      const tool = out.find(
+        (p): p is Extract<LanguageModelV4StreamPart, { type: "tool-call" }> =>
+          p.type === "tool-call"
+      );
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(tool).toBeDefined();
+      expect(deltas).toBe(tool?.input);
+      expect(JSON.parse(tool?.input ?? "{}")).toEqual({
+        title: "Fix <null> & crash",
+        assignee: null,
+        priority: null,
+        tags: [],
+        meta: { draft: false, retries: 0, extra: {} },
+      });
+    }
+  });
 });

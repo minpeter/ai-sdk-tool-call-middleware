@@ -223,8 +223,25 @@ describe("morph-xml formatToolCall round trip", () => {
       "code with comparisons",
       "if (a <b) { return '</' + \"div>\"; } // <!-- x",
     ],
+    [
+      "JS code with backslash-escaped HTML attributes and trailing newline",
+      'function check(n) {\n  const html = "<div class=\\"ok\\">a < b && c > d</div>";\n  return html;\n}\n',
+    ],
+    [
+      "leading and trailing whitespace around escaped-quote HTML and apostrophe",
+      '\n  const s = "<div title=\\"don\'t\\">a < b</div>";\n  ',
+    ],
   ])("round-trips a string with %s", async (_label, content) => {
     await expectRoundTrip("write", { path: "p", content }, [writeTool]);
+  });
+
+  it("round-trips comment, processing instruction, and declaration openers split across sibling fields", async () => {
+    const pairTool = stringTool("two", "a", "b");
+    await expectRoundTrip("two", { a: "x <!-- y", b: "z --> w" }, [pairTool]);
+    await expectRoundTrip("two", { a: "x <?php y", b: "z ?> w" }, [pairTool]);
+    await expectRoundTrip("two", { a: "x <!DOCTYPE html", b: "z > w" }, [
+      pairTool,
+    ]);
   });
 
   it("round-trips literal entities the parser would otherwise decode", async () => {
