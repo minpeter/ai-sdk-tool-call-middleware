@@ -6,8 +6,8 @@ import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/proto
 import { enqueueToolInputEndAndCall } from "../../utils/streaming/tool-input-streaming";
 import type { ForeignToolCallPart } from "./foreign-recovery";
 import {
-  FOREIGN_TOOL_CALL_CLOSE_RE,
   findForeignBlockHoldStart,
+  findForeignToolCallCloseMatch,
   findForeignToolCallOpenStart,
   lowerAsciiForMarkers,
   recoverGatedForeignCalls,
@@ -94,11 +94,11 @@ export function createYamlStreamForeignBlocks({
     if (realTag !== null && realTag.index < start) {
       return false;
     }
-    const closeMatch = FOREIGN_TOOL_CALL_CLOSE_RE.exec(lower.slice(start));
+    const closeMatch = findForeignToolCallCloseMatch(buffer, lower, start);
     if (!closeMatch) {
       return false;
     }
-    const end = start + closeMatch.index + closeMatch[0].length;
+    const end = closeMatch.index + closeMatch.length;
     const block = buffer.slice(start, end);
     const calls = recoverGatedForeignCalls(block, tools);
     if (calls) {
@@ -129,9 +129,12 @@ export function createYamlStreamForeignBlocks({
     if (hold === null || hold >= tagIndex) {
       return null;
     }
-    const closed = FOREIGN_TOOL_CALL_CLOSE_RE.test(
-      lowerAsciiForMarkers(buffer.slice(hold))
-    );
+    const closed =
+      findForeignToolCallCloseMatch(
+        buffer,
+        lowerAsciiForMarkers(buffer),
+        hold
+      ) !== null;
     return closed ? null : hold;
   };
 

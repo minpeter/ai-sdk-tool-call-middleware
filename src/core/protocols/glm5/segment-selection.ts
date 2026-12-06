@@ -14,7 +14,10 @@ import {
   parseGlm5CallBody,
 } from "./call-parsing";
 import { classifyGlm5CloseCandidate } from "./call-types";
-import { endsWithGlm5ArgKeyClose } from "./tag-scanning";
+import {
+  endsWithGlm5ArgKeyClose,
+  endsWithGlm5ArgValueClose,
+} from "./tag-scanning";
 import { parseUnclosedGlm5CallBody } from "./unclosed-call";
 
 export interface Glm5TagMatch {
@@ -145,7 +148,8 @@ function consumeToolCallCloseCandidate(
   }
   const kind = classifyGlm5CloseCandidate(
     parsed,
-    endsWithGlm5ArgKeyClose(body)
+    endsWithGlm5ArgKeyClose(body),
+    endsWithGlm5ArgValueClose(body)
   );
   if (kind === "final") {
     return { close, parsed, rejected: false };

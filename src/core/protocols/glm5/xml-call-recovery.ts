@@ -1,5 +1,6 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { parse as parseRxml } from "../../../rxml";
+import { XML_NAME_SOURCE } from "../../../shared/xml-name";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import { getToolInputPropertySchema } from "../../utils/coercion/tool-call-object-schema";
 import {
@@ -17,8 +18,12 @@ import {
 } from "./name-resolution";
 import { createGlm5Args, safeAssignGlm5Arg } from "./value-parsing";
 
-const XML_BODY_RE = /^\s*([A-Za-z_][\w.:-]{0,127})\s*(<[\s\S]*>)\s*$/;
-const XML_OPEN_TAG_RE = /^<([A-Za-z_][\w.-]*)(\s*\/?)>/;
+const MAX_XML_TOOL_NAME_LENGTH = 128;
+const XML_BODY_RE = new RegExp(
+  `^\\s*(${XML_NAME_SOURCE})\\s*(<[\\s\\S]*>)\\s*$`,
+  "u"
+);
+const XML_OPEN_TAG_RE = new RegExp(`^<(${XML_NAME_SOURCE})(\\s*\\/?)>`, "u");
 const WHITESPACE_CHAR_RE = /\s/;
 
 function skipWhitespace(text: string, from: number): number {
@@ -258,6 +263,9 @@ export function parseXmlFallbackGlm5CallBody(options: {
     return null;
   }
   const rawToolName = match[1] ?? "";
+  if (rawToolName.length > MAX_XML_TOOL_NAME_LENGTH) {
+    return null;
+  }
   const xmlArgs = match[2] ?? "";
   const resolvedName = resolveGlm5ToolName(
     rawToolName,

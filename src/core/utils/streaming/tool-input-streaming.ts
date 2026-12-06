@@ -243,20 +243,33 @@ export function emitFinalizedBufferedToolInputLifecycle(options: {
   finalInput: string;
   onMismatch?: OnMismatch;
 }): void {
-  // Buffered tool-input-delta parts have not been sent downstream yet. If a
-  // late parameter change (e.g. a repeated parameter tag promoting a scalar to
-  // an array) invalidated the buffered prefix, discard the stale buffered
-  // deltas and emit the final JSON cleanly instead of streaming a broken prefix.
+  // Buffered tool-input-delta parts have not been sent downstream yet. Only
+  // retract stale deltas when the entire `state.emittedInput` prefix is still
+  // inside `bufferedParts` (nothing was already delivered directly to
+  // `controller`, as morph-xml can do before switching to buffering).
   if (
     options.state.emittedInput.length > 0 &&
     !options.finalInput.startsWith(options.state.emittedInput)
   ) {
-    const preserved = options.bufferedParts.filter(
-      (part) => part.type !== "tool-input-delta"
-    );
-    options.bufferedParts.length = 0;
-    options.bufferedParts.push(...preserved);
-    options.state.emittedInput = "";
+    const bufferedDeltaText = options.bufferedParts
+      .filter(
+        (
+          part
+        ): part is Extract<
+          LanguageModelV4StreamPart,
+          { type: "tool-input-delta" }
+        > => part.type === "tool-input-delta" && part.id === options.id
+      )
+      .map((part) => part.delta)
+      .join("");
+    if (bufferedDeltaText === options.state.emittedInput) {
+      const preserved = options.bufferedParts.filter(
+        (part) => !(part.type === "tool-input-delta" && part.id === options.id)
+      );
+      options.bufferedParts.length = 0;
+      options.bufferedParts.push(...preserved);
+      options.state.emittedInput = "";
+    }
   }
   const enqueueBufferedPart = (part: LanguageModelV4StreamPart) => {
     options.bufferedParts.push(part);

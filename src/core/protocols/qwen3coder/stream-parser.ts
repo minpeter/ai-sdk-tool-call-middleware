@@ -8,6 +8,7 @@ import { createFlushTextHandler } from "../../utils/primitives/protocol-utils";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import type { ParserOptions } from "../protocol-interface";
 import {
+  findNextMultiToolCallEvent,
   matchStreamCallOpenTag,
   normalizeStreamToolCallInnerOpenVariants,
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE,
@@ -378,30 +379,19 @@ export function createQwen3CoderStreamParser({
         }
 
         const maskedInner = maskCdataSections(toolCall.innerBuffer, finishing);
-        const closeMatch =
-          QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(
-            maskedInner
-          );
-        const callOpenMatch = matchStreamCallOpenTag(maskedInner);
-
-        if (!(closeMatch || callOpenMatch)) {
+        const event = findNextMultiToolCallEvent(maskedInner);
+        if (!event) {
           return;
         }
-
-        const closeIndex = closeMatch?.index ?? -1;
-        const callIndex = callOpenMatch?.index ?? -1;
-        const hasClose = closeIndex !== -1;
-        const hasCall = callIndex !== -1;
-
-        const chooseClose = hasClose && (!hasCall || closeIndex < callIndex);
-        const nextIndex = chooseClose ? closeIndex : callIndex;
-        if (nextIndex > 0) {
-          toolCall.innerBuffer = toolCall.innerBuffer.slice(nextIndex);
+        if (event.index > 0) {
+          toolCall.innerBuffer = toolCall.innerBuffer.slice(event.index);
         }
 
-        if (chooseClose) {
-          const matchLen = closeMatch?.[0]?.length ?? 0;
-          const remainder = toolCall.innerBuffer.slice(matchLen);
+        if (event.kind === "close" || event.kind === "nested-tool-call") {
+          const remainder =
+            event.kind === "close"
+              ? toolCall.innerBuffer.slice(event.length)
+              : toolCall.innerBuffer;
           state.toolCall = null;
           if (remainder.length > 0) {
             state.buffer = remainder + state.buffer;
@@ -413,11 +403,7 @@ export function createQwen3CoderStreamParser({
           continue;
         }
 
-        if (!callOpenMatch) {
-          return;
-        }
-
-        const { openTag, callTagName } = callOpenMatch;
+        const { openTag, callTagName } = event;
         const rest = toolCall.innerBuffer.slice(openTag.length);
 
         const selfClosing =

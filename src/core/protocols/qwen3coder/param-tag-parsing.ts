@@ -5,6 +5,7 @@ import {
   isAsciiWhitespace,
   QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES,
   skipAsciiWhitespace,
+  toLowerCaseSameLength,
 } from "./call-syntax";
 import type { Qwen3CoderToolParserParamTagParseResult } from "./param-tag-primitives";
 import {
@@ -22,11 +23,28 @@ import { untypedParamValueKind } from "./value-decoding";
 
 function parseQwen3CoderToolParserParamName(
   openTag: string,
-  tagNameLower: string
+  tagNameLower: string,
+  schemaParamNames?: Map<string, string> | null
 ): string | null {
   const shorthand = parseShorthandValue(openTag, tagNameLower);
   if (shorthand != null) {
-    return unescapeXml(shorthand);
+    const unescaped = unescapeXml(shorthand);
+    const trimmed = unescaped.trim();
+    if (
+      schemaParamNames &&
+      trimmed.length > 1 &&
+      !schemaParamNames.has(toLowerCaseSameLength(trimmed)) &&
+      (trimmed.endsWith('"') || trimmed.endsWith("'")) &&
+      !trimmed.startsWith('"') &&
+      !trimmed.startsWith("'")
+    ) {
+      const stripped = trimmed.slice(0, -1);
+      const canonical = schemaParamNames.get(toLowerCaseSameLength(stripped));
+      if (canonical !== undefined) {
+        return canonical;
+      }
+    }
+    return unescaped;
   }
 
   return getAttributeValue(openTag, "name");
@@ -435,7 +453,8 @@ export function parseQwen3CoderToolParserParamTagAt(
   }
   const paramNameRaw = parseQwen3CoderToolParserParamName(
     openTag,
-    tagNameLower
+    tagNameLower,
+    options?.schemaParamNames
   );
   const paramName = paramNameRaw?.trim() ?? "";
   const selfClosing = openTag.trimEnd().endsWith("/>");

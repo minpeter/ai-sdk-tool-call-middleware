@@ -17,6 +17,7 @@ const POTENTIAL_VALUE_TAGS = [
 ] as const;
 /** A `</arg_key>` (and blanks) ending a partial value: maybe its close. */
 const TRAILING_ARG_KEY_CLOSE_RE = /<\s*\/[ \t\r\n]*arg_key[ \t\r\n]*>\s*$/i;
+const TRAILING_ARG_VALUE_CLOSE_RE = /<\s*\/[ \t\r\n]*arg_value[ \t\r\n]*>\s*$/i;
 const MAX_GLM5_ARGUMENT_TAGS = 2048;
 
 export function scanGlm5StructuralTags(
@@ -62,6 +63,11 @@ export function hasExplicitlyClosedGlm5TaggedBody(body: string): boolean {
       index,
       index + 4
     );
+    const isLastQuad = index + 4 === tags.length;
+    const isValidValueClose =
+      Boolean(valueClose?.closing) &&
+      (valueClose?.name === "arg_value" ||
+        (!isLastQuad && valueClose?.name === "arg_key"));
     if (
       keyOpen?.name !== "arg_key" ||
       keyOpen.closing ||
@@ -69,8 +75,8 @@ export function hasExplicitlyClosedGlm5TaggedBody(body: string): boolean {
       !keyClose.closing ||
       valueOpen?.name !== "arg_value" ||
       valueOpen.closing ||
-      valueClose?.name !== "arg_value" ||
-      !valueClose.closing ||
+      !isValidValueClose ||
+      !valueClose ||
       body.slice(consumedUntil, keyOpen.start).trim().length > 0 ||
       body.slice(keyOpen.end, keyClose.start).trim().length === 0 ||
       body.slice(keyClose.end, valueOpen.start).trim().length > 0
@@ -87,6 +93,33 @@ export function endsWithGlm5ArgKeyClose(body: string): boolean {
   const trimmed = body.trimEnd();
   const start = trimmed.lastIndexOf("<");
   return start >= 0 && TRAILING_ARG_KEY_CLOSE_RE.test(trimmed.slice(start));
+}
+
+/** True when the body ends with a `</arg_value>` (and blanks). */
+export function endsWithGlm5ArgValueClose(body: string): boolean {
+  const trimmed = body.trimEnd();
+  const start = trimmed.lastIndexOf("<");
+  return start >= 0 && TRAILING_ARG_VALUE_CLOSE_RE.test(trimmed.slice(start));
+}
+
+/**
+ * True when `valueCloseIndex` closes the `<arg_value>` at `valueOpenIndex`
+ * with no unclosed nested `<arg_value>` left open between them.
+ */
+export function isBalancedGlm5ValueClose(
+  tags: Glm5StructuralTag[],
+  valueOpenIndex: number,
+  valueCloseIndex: number
+): boolean {
+  let depth = 1;
+  for (let index = valueOpenIndex + 1; index <= valueCloseIndex; index += 1) {
+    const tag = tags[index];
+    if (tag?.name !== "arg_value") {
+      continue;
+    }
+    depth = tag.closing ? Math.max(0, depth - 1) : depth + 1;
+  }
+  return depth === 0;
 }
 
 export function findGlm5Tag(

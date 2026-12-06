@@ -43,11 +43,10 @@ export const sijawaraDetailedXmlToolMiddleware = createToolMiddleware({
     ===============================
     TOOL CALLING FORMAT
     ===============================
-    - Use the XML-like format for tool calls, replacing tool_name and parameter_name with the actual function and parameter names as XML tag names (never emit literal <tool_name> or <parameter_name> tags):
-      <tool_name>
-        <parameter_name>value</parameter_name>
-        ...
-      </tool_name>
+    - Use the XML-like format for tool calls, using the actual function name as the outer XML tag and each actual parameter name as a child XML tag (never emit literal <tool_name> or <parameter_name> tags). For example:
+      <get_weather>
+        <location>San Francisco</location>
+      </get_weather>
 
     ===============================
     ARRAY PARAMETERS
@@ -108,16 +107,9 @@ export const sijawaraConciseXmlToolMiddleware = createToolMiddleware({
     ${toolsJson}
 
     STRICT CALLING RULES:
-    - Use the XML-like format for tool calls:
-
-      <tool_name>
-        <parameter_name>value</parameter_name>
-        ...
-      </tool_name>
-
+    - Use the XML-like format for tool calls, using the actual function name as the outer XML tag and each actual parameter name as a child XML tag (never emit literal <tool_name> or <parameter_name> tags).
     - First line: the tool (function) name in angle brackets.
     - Parameters: each in their own angle brackets with name and value.
-    - Replace tool_name and parameter_name with the actual function and parameter names as XML tag names—never emit literal <tool_name> or <parameter_name> tags.
     - Write each value directly between its tags, with no padding: everything
       between the tags, including spaces and line breaks, is part of the value.
     - Include all required parameters. If info is missing, ask the user.

@@ -11,7 +11,10 @@ import type {
   Glm5CloseTagScanner,
   Glm5TagMatch,
 } from "./stream-state";
-import { endsWithGlm5ArgKeyClose } from "./tag-scanning";
+import {
+  endsWithGlm5ArgKeyClose,
+  endsWithGlm5ArgValueClose,
+} from "./tag-scanning";
 
 export type { ActiveGlm5Call } from "./stream-state";
 
@@ -250,7 +253,11 @@ export function scanGlm5ToolCallClose(
         return close;
       }
       const kind = parsed
-        ? classifyGlm5CloseCandidate(parsed, endsWithGlm5ArgKeyClose(body))
+        ? classifyGlm5CloseCandidate(
+            parsed,
+            endsWithGlm5ArgKeyClose(body),
+            endsWithGlm5ArgValueClose(body)
+          )
         : null;
       if (kind === "final") {
         return close;

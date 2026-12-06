@@ -458,47 +458,62 @@ function parseQwen3CoderToolParserClosedMatches(
   return closedCalls.concat(trailingCalls);
 }
 
-/**
- * Best-effort tool-name salvage regex covering every inner call-tag shape the
- * parser itself accepts in parseSingleFunctionCallXml / parseCallContent:
- *   - <(function|call|tool|invoke)="NAME">       shorthand, double-quoted
- *   - <(function|call|tool|invoke)='NAME'>       shorthand, single-quoted
- *   - <(function|call|tool|invoke)=NAME>         shorthand, bare
- *   - <(function|call|tool|invoke) name="NAME">  attribute, double-quoted
- *   - <(function|call|tool|invoke) name='NAME'>  attribute, single-quoted
- *   - <name>NAME</name>                          child element fallback
- *   - <tool_name>NAME</tool_name>                alternate child element fallback
- *
- * Bare-shorthand char class is `[^\s>/]` — exactly the parser's stop set in
- * parseShorthandValue (L159-165): it breaks on ASCII whitespace, `>`, or `/`
- * only. Quoted and attribute alternations are tried first, so the bare branch
- * is only reached when the value did not open with a quote — making it safe
- * to accept `'`, `"`, and `=` mid-value, matching the parser exactly.
- *
- * Keep this in sync with QWEN3CODER_TOOL_PARSER_CALL_TAG_NAMES and
- * parseShorthandValue's accepted character class.
- */
-const QWEN3CODER_TOOL_NAME_SALVAGE_REGEX =
-  /<(?:function|call|tool|invoke)(?:\s*=\s*"([^"]+)"|\s*=\s*'([^']+)'|\s*=\s*([^\s>/]+)|\s+name\s*=\s*"([^"]+)"|\s+name\s*=\s*'([^']+)')|<(?:name|tool_name)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:name|tool_name)\s*>/i;
+export { extractQwen3CoderToolNameFromMarkup } from "./param-tag-primitives";
+
+const NESTED_TOOL_CALL_AFTER_CLOSE_RE =
+  /(<\s*\/\s*(?:function|call|tool|invoke)\s*>\s*)<tool_call\b[^>]*>/gi;
 
 /**
- * @internal exported only so unit tests can exhaustively verify the salvage
- * shape coverage. Not part of the public API.
+ * Rewrites malformed call-open variants at the start of a `<tool_call>` body
+ * and after any nested `<tool_call>` opener following a closed inner call
+ * outside CDATA (e.g. consecutive `<tool_call>function=NAME>...</function>`
+ * blocks missing `</tool_call>`).
  */
-export function extractQwen3CoderToolNameFromMarkup(
-  markup: string
-): string | undefined {
-  const match = markup.match(QWEN3CODER_TOOL_NAME_SALVAGE_REGEX);
-  if (!match) {
-    return;
+function normalizeToolCallInnerAndNestedOpenVariants(
+  rawInner: string,
+  tools: LanguageModelV4FunctionTool[]
+): string {
+  const normalized = normalizeToolCallInnerOpenVariants(rawInner, tools);
+  const masked = cdataMaskedLower(normalized);
+  NESTED_TOOL_CALL_AFTER_CLOSE_RE.lastIndex = 0;
+  const matches: Array<{ nestedOpenStart: number; nestedOpenEnd: number }> = [];
+  let match = NESTED_TOOL_CALL_AFTER_CLOSE_RE.exec(masked);
+  while (match !== null) {
+    const closeLen = match[1]?.length ?? 0;
+    matches.push({
+      nestedOpenStart: match.index + closeLen,
+      nestedOpenEnd: match.index + match[0].length,
+    });
+    match = NESTED_TOOL_CALL_AFTER_CLOSE_RE.exec(masked);
   }
-  const name =
-    match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6];
-  if (!name) {
-    return;
+  if (matches.length === 0) {
+    return normalized;
   }
-  const trimmed = name.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  const chunks: string[] = [];
+  let cursor = 0;
+  let changed = false;
+  for (let i = 0; i < matches.length; i += 1) {
+    const current = matches[i];
+    if (!current) {
+      continue;
+    }
+    const segEnd = matches[i + 1]?.nestedOpenStart ?? normalized.length;
+    const tail = normalized.slice(current.nestedOpenEnd, segEnd);
+    const rewrittenTail = normalizeToolCallInnerOpenVariants(tail, tools);
+    if (rewrittenTail !== tail) {
+      chunks.push(
+        normalized.slice(cursor, current.nestedOpenStart),
+        rewrittenTail
+      );
+      cursor = segEnd;
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return normalized;
+  }
+  chunks.push(normalized.slice(cursor));
+  return chunks.join("");
 }
 
 /**
@@ -518,7 +533,10 @@ export function parseQwen3CoderToolParserToolCallSegment(
   }
 
   const { outerOpenTag } = extracted;
-  const inner = normalizeToolCallInnerOpenVariants(extracted.inner, tools);
+  const inner = normalizeToolCallInnerAndNestedOpenVariants(
+    extracted.inner,
+    tools
+  );
   const outerNameAttr = getAttributeValue(outerOpenTag, "name");
 
   const closedCalls = parseQwen3CoderToolParserClosedMatches(

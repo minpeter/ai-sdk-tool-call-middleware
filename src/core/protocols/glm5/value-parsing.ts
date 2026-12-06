@@ -25,6 +25,11 @@ const STRICT_JSON_OPTIONS = {
   relaxed: false,
   tolerant: false,
 } as const;
+const RELAXED_JSON_OPTIONS = {
+  duplicate: false,
+  relaxed: true,
+  tolerant: false,
+} as const;
 
 function isExplicitlyOpenObjectSchema(schema: unknown): boolean {
   const unwrapped = unwrapJsonSchema(schema);
@@ -115,26 +120,72 @@ type ParsedGlm5Value =
       /** The value is a string that was decoded from XML-escaped text. */
       decoded?: boolean;
       ok: true;
-      recovery?: "recovered-opaque-object-reference";
+      recovery?:
+        | "recovered-opaque-object-reference"
+        | "recovered-relaxed-json-value";
       value: unknown;
     }
   | { ok: false };
 
-function parseStructuredGlm5Value(
+function finalizeStructuredGlm5Value(
+  parsed: unknown,
+  propertySchema: unknown,
+  recovery?: "recovered-relaxed-json-value"
+): ParsedGlm5Value {
+  const coerced = coerceBySchema(parsed, propertySchema);
+  if (
+    toolCallInputHasSchemaAwarePrototypeSensitiveValue(coerced, propertySchema)
+  ) {
+    return { ok: false };
+  }
+  return recovery
+    ? { ok: true, recovery, value: coerced }
+    : { ok: true, value: coerced };
+}
+
+function parseRelaxedGlm5Container(
   value: string,
   propertySchema: unknown
 ): ParsedGlm5Value {
+  const schemaType = getSchemaType(propertySchema);
+  const isObjectContainer =
+    schemaType === "object" && value.startsWith("{") && value.endsWith("}");
+  const isArrayContainer =
+    schemaType === "array" && value.startsWith("[") && value.endsWith("]");
+  if (!(isObjectContainer || isArrayContainer)) {
+    return { ok: false };
+  }
   try {
-    const parsed = parseRJSON(value, STRICT_JSON_OPTIONS);
-    const coerced = coerceBySchema(parsed, propertySchema);
-    return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
-      coerced,
-      propertySchema
-    )
-      ? { ok: false }
-      : { ok: true, value: coerced };
+    const parsed = parseRJSON(value, RELAXED_JSON_OPTIONS);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) !== isArrayContainer
+    ) {
+      return { ok: false };
+    }
+    return finalizeStructuredGlm5Value(
+      parsed,
+      propertySchema,
+      "recovered-relaxed-json-value"
+    );
   } catch {
     return { ok: false };
+  }
+}
+
+function parseStructuredGlm5Value(
+  value: string,
+  propertySchema: unknown,
+  allowRelaxedContainer = false
+): ParsedGlm5Value {
+  try {
+    const parsed = parseRJSON(value, STRICT_JSON_OPTIONS);
+    return finalizeStructuredGlm5Value(parsed, propertySchema);
+  } catch {
+    return allowRelaxedContainer
+      ? parseRelaxedGlm5Container(value, propertySchema)
+      : { ok: false };
   }
 }
 
@@ -185,7 +236,11 @@ export function parseCompletedGlm5Value(
     schemaType === "number" ||
     schemaType === "object"
   ) {
-    const parsed = parseStructuredGlm5Value(normalized.trim(), propertySchema);
+    const parsed = parseStructuredGlm5Value(
+      normalized.trim(),
+      propertySchema,
+      schemaType === "object" || schemaType === "array"
+    );
     if (parsed.ok) {
       return parsed;
     }

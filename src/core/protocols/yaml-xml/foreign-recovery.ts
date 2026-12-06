@@ -138,9 +138,68 @@ export interface ForeignBlockFinder {
  * rest of the text per lookup), and the last close found is reused, so a
  * full pass stays linear.
  */
+function scanJsonForeignCloseTag(
+  text: string,
+  lower: string,
+  payloadStart: number
+): { index: number; length: number } | null {
+  let inString = false;
+  let escaped = false;
+  const closeAtRe = new RegExp(FOREIGN_TOOL_CALL_CLOSE_RE.source, "iy");
+  for (let i = payloadStart; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "<") {
+      closeAtRe.lastIndex = i;
+      const match = closeAtRe.exec(lower);
+      if (match) {
+        return { index: i, length: match[0].length };
+      }
+    }
+  }
+  return null;
+}
+
+export function findForeignToolCallCloseMatch(
+  text: string,
+  lower: string,
+  openStart: number
+): { index: number; length: number } | null {
+  const afterMarker = openStart + FOREIGN_TOOL_CALL_OPEN_MARKER.length;
+  const tagEnd = lower.indexOf(">", afterMarker);
+  if (tagEnd === -1) {
+    return null;
+  }
+  const payloadStart = skipWhitespaceInLowercaseText(lower, tagEnd + 1);
+  const payloadChar = text[payloadStart];
+  if (payloadChar === "{" || payloadChar === "[") {
+    return scanJsonForeignCloseTag(text, lower, payloadStart);
+  }
+  const closeMatch = FOREIGN_TOOL_CALL_CLOSE_RE.exec(lower.slice(tagEnd + 1));
+  return closeMatch
+    ? {
+        index: tagEnd + 1 + closeMatch.index,
+        length: closeMatch[0].length,
+      }
+    : null;
+}
+
 export function createForeignBlockFinder(text: string): ForeignBlockFinder {
+  let lower: string | null = null;
   const openRe = new RegExp(FOREIGN_TOOL_CALL_OPEN_MARKER, "gi");
-  const closeRe = new RegExp(FOREIGN_TOOL_CALL_CLOSE_RE.source, "gi");
   let openFrom = -1;
   let openAt: number | null = null;
   let closeFrom = -1;
@@ -192,16 +251,11 @@ export function createForeignBlockFinder(text: string): ForeignBlockFinder {
       return null;
     },
     closeAfter(from) {
-      if (
-        closeFrom >= 0 &&
-        from >= closeFrom &&
-        (closeAt === null || from <= closeAt.index)
-      ) {
+      if (closeFrom === from) {
         return closeAt;
       }
-      closeRe.lastIndex = from;
-      const match = closeRe.exec(text);
-      closeAt = match ? { index: match.index, length: match[0].length } : null;
+      lower ??= lowerAsciiForMarkers(text);
+      closeAt = findForeignToolCallCloseMatch(text, lower, from);
       closeFrom = from;
       return closeAt;
     },
@@ -276,9 +330,9 @@ export function addTextOrForeignToolCalls(
     if (start > cursor) {
       addTextSegment(segment.slice(cursor, start), processedElements);
     }
-    const closeMatch = FOREIGN_TOOL_CALL_CLOSE_RE.exec(lower.slice(start));
+    const closeMatch = findForeignToolCallCloseMatch(segment, lower, start);
     const end = closeMatch
-      ? start + closeMatch.index + closeMatch[0].length
+      ? closeMatch.index + closeMatch.length
       : segment.length;
     const block = segment.slice(start, end);
     const calls = recoverGatedForeignCalls(block, tools);

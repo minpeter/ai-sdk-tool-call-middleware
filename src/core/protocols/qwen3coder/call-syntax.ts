@@ -99,6 +99,56 @@ export function matchStreamCallOpenTag(
     callTagName: (match[1] ?? "").toLowerCase(),
   };
 }
+
+export type MultiToolCallStreamEvent =
+  | { kind: "close"; index: number; length: number }
+  | { kind: "nested-tool-call"; index: number }
+  | { kind: "call-open"; index: number; openTag: string; callTagName: string };
+
+/**
+ * Picks the earliest structural boundary inside an open `<tool_call>` block in
+ * `multi` mode (between inner calls): its `</tool_call>` close, a nested
+ * `<tool_call>` opener (when the model omitted `</tool_call>` before starting
+ * the next wrapper), or the next `<function=...>` call opener.
+ */
+export function findNextMultiToolCallEvent(
+  maskedInner: string
+): MultiToolCallStreamEvent | null {
+  const closeMatch =
+    QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(maskedInner);
+  const nestedOpenMatch = TOOL_CALL_OPEN_RE.exec(maskedInner);
+  const callOpenMatch = matchStreamCallOpenTag(maskedInner);
+
+  let earliest: MultiToolCallStreamEvent | null = null;
+  if (closeMatch) {
+    earliest = {
+      kind: "close",
+      index: closeMatch.index,
+      length: closeMatch[0].length,
+    };
+  }
+  if (
+    nestedOpenMatch &&
+    (earliest === null || nestedOpenMatch.index < earliest.index)
+  ) {
+    earliest = {
+      kind: "nested-tool-call",
+      index: nestedOpenMatch.index,
+    };
+  }
+  if (
+    callOpenMatch &&
+    (earliest === null || callOpenMatch.index < earliest.index)
+  ) {
+    earliest = {
+      kind: "call-open",
+      index: callOpenMatch.index,
+      openTag: callOpenMatch.openTag,
+      callTagName: callOpenMatch.callTagName,
+    };
+  }
+  return earliest;
+}
 export const QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE =
   /<\s*\/\s*tool_call\s*>/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE =

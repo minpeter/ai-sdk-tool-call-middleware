@@ -432,13 +432,18 @@ content:${contentWithTrailingSpaces}
       "</write_file>",
     ].join("\n");
 
-    const genCalls = p
-      .parseGeneratedText({ text, tools: writeFileTools })
+    const expectedPrefix = text.slice(0, text.indexOf("<write_file>"));
+    const genParts = p.parseGeneratedText({ text, tools: writeFileTools });
+    const genCalls = genParts
       .filter((part) => part.type === "tool-call")
       .map((part) => ({
         toolName: part.toolName,
         input: JSON.parse(part.input),
       }));
+    const genText = genParts
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("");
 
     expect(genCalls).toEqual([
       {
@@ -446,6 +451,7 @@ content:${contentWithTrailingSpaces}
         input: { path: "app.js", content: "console.log(1);" },
       },
     ]);
+    expect(genText).toBe(expectedPrefix);
 
     for (const chunkSize of [1, 7, text.length]) {
       const out = await convertReadableStreamToArray(
@@ -460,7 +466,58 @@ content:${contentWithTrailingSpaces}
           toolName: part.toolName,
           input: JSON.parse(part.input),
         }));
+      const streamedText = out
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.delta)
+        .join("");
       expect(streamedCalls).toEqual(genCalls);
+      expect(streamedText).toBe(expectedPrefix);
+    }
+  });
+
+  it("does not truncate foreign JSON <tool_call> blocks on literal </tool_call> inside JSON strings", async () => {
+    const p = yamlXmlProtocol();
+    const text =
+      '<tool_call>{"name":"write_file","arguments":{"path":"doc.md","content":"literal </tool_call> inside string"}}</tool_call>';
+    const expected = [
+      {
+        toolName: "write_file",
+        input: {
+          path: "doc.md",
+          content: "literal </tool_call> inside string",
+        },
+      },
+    ];
+    const genCalls = p
+      .parseGeneratedText({ text, tools: writeFileTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => ({
+        toolName: part.toolName,
+        input: JSON.parse(part.input),
+      }));
+    expect(genCalls).toEqual(expected);
+
+    for (const chunkSize of [1, 7, text.length]) {
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          p.createStreamParser({ tools: writeFileTools })
+        )
+      );
+      const streamedCalls = out
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }));
+      expect(streamedCalls, `chunkSize=${chunkSize}`).toEqual(expected);
+      expect(
+        out
+          .filter((part) => part.type === "text-delta")
+          .map((part) => part.delta)
+          .join(""),
+        `chunkSize=${chunkSize}`
+      ).toBe("");
     }
   });
 });

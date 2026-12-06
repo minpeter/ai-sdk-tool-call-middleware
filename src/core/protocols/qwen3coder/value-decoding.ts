@@ -329,10 +329,49 @@ export function createQwen3CoderPartialProgressModeOf(
   };
 }
 
+const ARRAY_NARROWING_KEYWORDS = [
+  "items",
+  "prefixItems",
+  "additionalItems",
+  "contains",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+  "minContains",
+  "maxContains",
+  "const",
+  "enum",
+  "allOf",
+  "anyOf",
+  "oneOf",
+  "not",
+] as const;
+
+function schemaUnconditionallyMatchesArray(schema: unknown): boolean {
+  const unwrapped = unwrapJsonSchema(schema);
+  if (unwrapped === true) {
+    return true;
+  }
+  if (!isRecord(unwrapped)) {
+    return false;
+  }
+  if (ARRAY_NARROWING_KEYWORDS.some((key) => key in unwrapped)) {
+    return false;
+  }
+  const { type } = unwrapped;
+  if (type === undefined) {
+    return Object.keys(unwrapped).length === 0;
+  }
+  return type === "array" || (Array.isArray(type) && type.includes("array"));
+}
+
 function combinatorsAllowArrayType(
   unwrapped: Record<string, unknown>,
   seen: Set<object>
 ): boolean {
+  if ("not" in unwrapped && schemaUnconditionallyMatchesArray(unwrapped.not)) {
+    return false;
+  }
   if (
     Array.isArray(unwrapped.allOf) &&
     unwrapped.allOf.length > 0 &&
@@ -407,7 +446,7 @@ function paramAllowsArray(
 ): boolean {
   const declared: unknown[] = [];
   const additionalSchemas: Record<string, unknown>[] = [];
-  let hasBooleanAdditional = false;
+  let hasFalseAdditional = false;
   for (const obj of collectAppliedObjectSchemas(schema)) {
     const { properties } = obj;
     if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
@@ -416,15 +455,15 @@ function paramAllowsArray(
     declared.push(...getPatternSchemasForKey(obj.patternProperties, paramName));
     if (isRecord(obj.additionalProperties)) {
       additionalSchemas.push(obj.additionalProperties);
-    } else if (typeof obj.additionalProperties === "boolean") {
-      hasBooleanAdditional = true;
+    } else if (obj.additionalProperties === false) {
+      hasFalseAdditional = true;
     }
   }
   if (declared.length === 0) {
     if (additionalSchemas.length > 0) {
       return additionalSchemas.every((s) => schemaAllowsArrayType(s));
     }
-    return !hasBooleanAdditional;
+    return !hasFalseAdditional;
   }
   return declared.every((propertySchema) =>
     schemaAllowsArrayType(propertySchema)

@@ -3,7 +3,10 @@ import { stableFullyXmlEscapedPrefix } from "../../../shared/xml-escape";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import { getToolInputPropertySchema } from "../../utils/coercion/tool-call-object-schema";
 import type { ResolvedGlm5ProtocolOptions } from "./call-types";
-import { VALUE_CLOSED_BY_ARG_KEY_RECOVERY } from "./call-types";
+import {
+  MISSING_VALUE_CLOSE_RECOVERY,
+  VALUE_CLOSED_BY_ARG_KEY_RECOVERY,
+} from "./call-types";
 import {
   isPrototypeSensitiveRawArgumentKey,
   resolveArgumentName,
@@ -13,6 +16,7 @@ import {
   findGlm5StructuralValueClose,
   findGlm5Tag,
   glm5PartialTagOverlap,
+  isBalancedGlm5ValueClose,
 } from "./tag-scanning";
 import {
   isIncrementallyStreamableGlm5StringSchema,
@@ -49,11 +53,133 @@ interface ParsedGlm5TaggedArguments {
   hasPartialValue: boolean;
 }
 
+function findImplicitNextArgKeyBoundary(options: {
+  args: Record<string, unknown>;
+  body: string;
+  currentRawKey: string;
+  from: number;
+  protocolOptions: ResolvedGlm5ProtocolOptions;
+  schema: unknown;
+  tags: Glm5StructuralTag[];
+  until: number;
+}): number {
+  if (!options.schema) {
+    return -1;
+  }
+  const currentResolved = resolveArgumentName({
+    args: options.args,
+    rawName: options.currentRawKey,
+    recoverNames: options.protocolOptions.recoverNames,
+    schema: options.schema,
+  });
+  for (let idx = options.from; idx < options.until; idx += 1) {
+    const candidateKeyOpen = options.tags[idx];
+    if (candidateKeyOpen?.name !== "arg_key" || candidateKeyOpen.closing) {
+      continue;
+    }
+    const candidateValueOpenIdx = findGlm5Tag(
+      options.tags,
+      idx + 1,
+      "arg_value",
+      false
+    );
+    const candidateValueOpen = options.tags[candidateValueOpenIdx];
+    if (!candidateValueOpen || candidateValueOpenIdx >= options.until) {
+      continue;
+    }
+    const candidateKeyCloseIdx = findGlm5Tag(
+      options.tags,
+      idx + 1,
+      "arg_key",
+      true
+    );
+    const candidateKeyClose = options.tags[candidateKeyCloseIdx];
+    const candidateKeyEnd =
+      candidateKeyClose && candidateKeyClose.start < candidateValueOpen.start
+        ? candidateKeyClose.start
+        : candidateValueOpen.start;
+    const candidateRawKey = options.body
+      .slice(candidateKeyOpen.end, candidateKeyEnd)
+      .trim();
+    if (
+      candidateRawKey.length === 0 ||
+      candidateRawKey.includes("\n") ||
+      candidateRawKey.includes("\r") ||
+      isPrototypeSensitiveRawArgumentKey(candidateRawKey)
+    ) {
+      continue;
+    }
+    const resolvedNext = resolveArgumentName({
+      args: options.args,
+      rawName: candidateRawKey,
+      recoverNames: options.protocolOptions.recoverNames,
+      schema: options.schema,
+    });
+    if (
+      resolvedNext &&
+      resolvedNext.value !== currentResolved?.value &&
+      !Object.hasOwn(options.args, resolvedNext.value)
+    ) {
+      return idx;
+    }
+  }
+  return -1;
+}
+
+function buildUnclosedTaggedArgument(options: {
+  body: string;
+  complete: boolean;
+  rawKey: string;
+  recoveries: string[];
+  schema: unknown;
+  tags: Glm5StructuralTag[];
+  valueOpen: Glm5StructuralTag;
+  valueOpenIndex: number;
+}): TaggedArgumentSearch {
+  let rawValue = options.body.slice(options.valueOpen.end);
+  if (options.complete) {
+    options.recoveries.push(MISSING_VALUE_CLOSE_RECOVERY);
+  } else {
+    // Hold back any unclosed `<arg_key>` inside a streaming value until we see
+    // whether it opens the next declared argument (implicit missing </arg_value>).
+    const pendingKeyOpenIdx = options.schema
+      ? findGlm5Tag(options.tags, options.valueOpenIndex + 1, "arg_key", false)
+      : -1;
+    const pendingKeyOpen = options.tags[pendingKeyOpenIdx];
+    if (pendingKeyOpen) {
+      rawValue = options.body.slice(
+        options.valueOpen.end,
+        pendingKeyOpen.start
+      );
+    } else {
+      const overlap = glm5PartialTagOverlap(rawValue);
+      if (overlap > 0) {
+        rawValue = rawValue.slice(0, -overlap);
+      }
+    }
+  }
+  return {
+    kind: "found",
+    value: {
+      closeIsTentative: false,
+      consumedUntil: options.body.length,
+      hasPartialValue: !options.complete,
+      nextTagCursor: options.tags.length,
+      rawKey: options.rawKey,
+      rawValue,
+      valueIsComplete: options.complete,
+    },
+  };
+}
+
 function findNextTaggedArgument(options: {
+  args: Record<string, unknown>;
   body: string;
   closedBody: boolean;
   complete: boolean;
+  protocolOptions: ResolvedGlm5ProtocolOptions;
   recoveries: string[];
+  schema: unknown;
   tagCursor: number;
   tags: Glm5StructuralTag[];
 }): TaggedArgumentSearch {
@@ -91,6 +217,7 @@ function findNextTaggedArgument(options: {
     options.recoveries.push("recovered-missing-arg-key-close");
   }
 
+  const rawKey = options.body.slice(keyOpen.end, keyEnd).trim();
   const valueCloseIndex = findGlm5StructuralValueClose(
     options.body,
     options.tags,
@@ -98,6 +225,37 @@ function findNextTaggedArgument(options: {
     options.closedBody
   );
   const valueClose = options.tags[valueCloseIndex];
+  const isUnbalancedClose =
+    valueCloseIndex !== -1 &&
+    !isBalancedGlm5ValueClose(options.tags, valueOpenIndex, valueCloseIndex);
+  if (valueCloseIndex === -1 || isUnbalancedClose) {
+    const implicitNextKeyIdx = findImplicitNextArgKeyBoundary({
+      args: options.args,
+      body: options.body,
+      currentRawKey: rawKey,
+      from: valueOpenIndex + 1,
+      protocolOptions: options.protocolOptions,
+      schema: options.schema,
+      tags: options.tags,
+      until: valueCloseIndex === -1 ? options.tags.length : valueCloseIndex,
+    });
+    const implicitNextKey = options.tags[implicitNextKeyIdx];
+    if (implicitNextKey) {
+      options.recoveries.push(MISSING_VALUE_CLOSE_RECOVERY);
+      return {
+        kind: "found",
+        value: {
+          closeIsTentative: false,
+          consumedUntil: implicitNextKey.start,
+          hasPartialValue: false,
+          nextTagCursor: implicitNextKeyIdx,
+          rawKey,
+          rawValue: options.body.slice(valueOpen.end, implicitNextKey.start),
+          valueIsComplete: true,
+        },
+      };
+    }
+  }
   if (valueClose) {
     if (valueClose.name === "arg_key") {
       options.recoveries.push(VALUE_CLOSED_BY_ARG_KEY_RECOVERY);
@@ -110,34 +268,23 @@ function findNextTaggedArgument(options: {
         consumedUntil: valueClose.end,
         hasPartialValue: false,
         nextTagCursor: valueCloseIndex + 1,
-        rawKey: options.body.slice(keyOpen.end, keyEnd).trim(),
+        rawKey,
         rawValue: options.body.slice(valueOpen.end, valueClose.start),
         valueIsComplete: true,
       },
     };
   }
 
-  let rawValue = options.body.slice(valueOpen.end);
-  if (options.complete) {
-    options.recoveries.push("recovered-missing-arg-value-close");
-  } else {
-    const overlap = glm5PartialTagOverlap(rawValue);
-    if (overlap > 0) {
-      rawValue = rawValue.slice(0, -overlap);
-    }
-  }
-  return {
-    kind: "found",
-    value: {
-      closeIsTentative: false,
-      consumedUntil: options.body.length,
-      hasPartialValue: !options.complete,
-      nextTagCursor: options.tags.length,
-      rawKey: options.body.slice(keyOpen.end, keyEnd).trim(),
-      rawValue,
-      valueIsComplete: options.complete,
-    },
-  };
+  return buildUnclosedTaggedArgument({
+    body: options.body,
+    complete: options.complete,
+    rawKey,
+    recoveries: options.recoveries,
+    schema: options.schema,
+    tags: options.tags,
+    valueOpen,
+    valueOpenIndex,
+  });
 }
 
 /**
@@ -276,10 +423,13 @@ export function parseGlm5TaggedArguments(options: {
   let consumedUntil = options.argsStart;
   while (tagCursor < options.tags.length) {
     const found = findNextTaggedArgument({
+      args: options.args,
       body: options.body,
       closedBody: options.closedBody,
       complete: options.complete,
+      protocolOptions: options.protocolOptions,
       recoveries: options.recoveries,
+      schema: options.schema,
       tagCursor,
       tags: options.tags,
     });

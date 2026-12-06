@@ -5,6 +5,7 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import {
   emitFailedToolInputLifecycle,
+  emitFinalizedBufferedToolInputLifecycle,
   emitFinalizedToolInputLifecycle,
   emitToolInputProgressDelta,
   enqueueToolInputEnd,
@@ -240,5 +241,45 @@ describe("tool-input-streaming", () => {
     expect(
       shouldEmitRawToolCallTextOnError({ emitRawToolCallTextOnError: true })
     ).toBe(true);
+  });
+
+  it("emitFinalizedBufferedToolInputLifecycle retracts stale deltas only when all emittedInput is still buffered", () => {
+    // Case 1: entire emittedInput sits in bufferedParts -> safely retracted and replaced
+    const out1: LanguageModelV4StreamPart[] = [];
+    const onMismatch1 = vi.fn();
+    emitFinalizedBufferedToolInputLifecycle({
+      bufferedParts: [
+        { type: "tool-input-delta", id: "tool-b1", delta: '{"numbers":3' },
+      ],
+      controller: createMockController(out1),
+      id: "tool-b1",
+      state: { emittedInput: '{"numbers":3' },
+      toolName: "calc",
+      finalInput: '{"numbers":[3,4]}',
+      onMismatch: onMismatch1,
+    });
+    expect(
+      out1
+        .filter((p) => p.type === "tool-input-delta")
+        .map((p) => p.delta)
+        .join("")
+    ).toBe('{"numbers":[3,4]}');
+    expect(onMismatch1).not.toHaveBeenCalled();
+
+    // Case 2: prefix was already delivered directly to controller (not in bufferedParts)
+    // -> must NOT reset emittedInput or emit a second full JSON payload
+    const out2: LanguageModelV4StreamPart[] = [];
+    const onMismatch2 = vi.fn();
+    emitFinalizedBufferedToolInputLifecycle({
+      bufferedParts: [],
+      controller: createMockController(out2),
+      id: "tool-b2",
+      state: { emittedInput: '{"numbers":3' },
+      toolName: "calc",
+      finalInput: '{"numbers":[3,4]}',
+      onMismatch: onMismatch2,
+    });
+    expect(out2.filter((p) => p.type === "tool-input-delta")).toEqual([]);
+    expect(onMismatch2).toHaveBeenCalledTimes(1);
   });
 });

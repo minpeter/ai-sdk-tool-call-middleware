@@ -46,26 +46,35 @@ export function findTagEndIndex(
   startIndex: number
 ): number | null {
   let quote: '"' | "'" | null = null;
-  let lastNonWs = "";
+  let expectingValueStart = false;
+  let inUnquotedValue = false;
   for (let i = startIndex; i < text.length; i += 1) {
     const ch = text[i] ?? "";
     if (quote) {
       if (ch === quote) {
         quote = null;
-        lastNonWs = ch;
       }
-      continue;
-    }
-    if ((ch === '"' || ch === "'") && lastNonWs === "=") {
-      quote = ch;
-      lastNonWs = ch;
       continue;
     }
     if (ch === ">") {
       return i;
     }
-    if (!isAsciiWhitespace(ch)) {
-      lastNonWs = ch;
+    if (isAsciiWhitespace(ch)) {
+      inUnquotedValue = false;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && expectingValueStart && !inUnquotedValue) {
+      quote = ch;
+      expectingValueStart = false;
+      continue;
+    }
+    if (ch === "=" && !inUnquotedValue) {
+      expectingValueStart = true;
+      continue;
+    }
+    if (expectingValueStart) {
+      expectingValueStart = false;
+      inUnquotedValue = true;
     }
   }
   return null;
@@ -105,15 +114,7 @@ export function parseShorthandValue(
     }
     i += 1;
   }
-  let value = openTag.slice(start, i);
-  if (
-    value.length > 1 &&
-    (value.endsWith('"') || value.endsWith("'")) &&
-    !value.startsWith('"') &&
-    !value.startsWith("'")
-  ) {
-    value = value.slice(0, -1);
-  }
+  const value = openTag.slice(start, i);
   return value.length > 0 ? value : null;
 }
 
@@ -501,4 +502,31 @@ export function getShorthandValue(openTag: string): string | null {
   }
   const normalized = unescapeXml(value).trim();
   return normalized.length > 0 ? normalized : null;
+}
+
+/**
+ * Best-effort tool-name salvage regex covering every inner call-tag shape the
+ * parser itself accepts in parseSingleFunctionCallXml / parseCallContent.
+ */
+const QWEN3CODER_TOOL_NAME_SALVAGE_REGEX =
+  /<(?:function|call|tool|invoke)(?:\s*=\s*"([^"]+)"|\s*=\s*'([^']+)'|\s*=\s*([^\s>/]+)|\s+name\s*=\s*"([^"]+)"|\s+name\s*=\s*'([^']+)')|<(?:name|tool_name)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:name|tool_name)\s*>/i;
+
+/**
+ * @internal exported only so unit tests can exhaustively verify the salvage
+ * shape coverage. Not part of the public API.
+ */
+export function extractQwen3CoderToolNameFromMarkup(
+  markup: string
+): string | undefined {
+  const match = markup.match(QWEN3CODER_TOOL_NAME_SALVAGE_REGEX);
+  if (!match) {
+    return;
+  }
+  const name =
+    match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6];
+  if (!name) {
+    return;
+  }
+  const trimmed = name.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }

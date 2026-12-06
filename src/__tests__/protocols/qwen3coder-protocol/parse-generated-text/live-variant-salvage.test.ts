@@ -524,7 +524,163 @@ describe("qwen3CoderProtocol arg_key/arg_value live-variant salvage", () => {
         throw new Error(`Expected streamed tool-call (chunkSize=${chunkSize})`);
       }
       expect(JSON.parse(streamedCall.input)).toEqual(genCalls[0]?.input);
+      const joinedDeltas = streamed
+        .filter(
+          (part) =>
+            part.type === "tool-input-delta" &&
+            part.id === streamedCall.toolCallId
+        )
+        .map((part) => (part as { delta: string }).delta)
+        .join("");
+      expect(joinedDeltas).toBe(streamedCall.input);
     }
+  });
+
+  it("preserves bare shorthand values containing '=' or terminal quotes when no schema alias strips them", () => {
+    const p = qwen3CoderProtocol();
+    const customTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "emit",
+        inputSchema: {
+          type: "object",
+          properties: {
+            'a="b': { type: "string" },
+            'raw"': { type: "string" },
+          },
+          additionalProperties: true,
+        },
+      },
+    ];
+    const text =
+      '<tool_call><function=emit><parameter=a="b>ok1</parameter><parameter=raw">ok2</parameter><parameter=extra">ok3</parameter></function></tool_call>';
+    const calls = p
+      .parseGeneratedText({ text, tools: customTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => JSON.parse(part.input));
+    expect(calls).toEqual([{ 'a="b': "ok1", 'raw"': "ok2", 'extra"': "ok3" }]);
+  });
+
+  it("recovers non-ASCII <arg_key>/<arg_value> parameter names", () => {
+    const p = qwen3CoderProtocol();
+    const unicodeTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "search",
+        inputSchema: {
+          type: "object",
+          properties: {
+            도구: { type: "string" },
+            "ns:key": { type: "string" },
+          },
+        },
+      },
+    ];
+    const text =
+      "<tool_call><function=search><arg_key>도구</arg_key><arg_value>검색</arg_value><arg_key>ns:key</arg_key><arg_value>v1</arg_value></function></tool_call>";
+    const calls = p
+      .parseGeneratedText({ text, tools: unicodeTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => JSON.parse(part.input));
+    expect(calls).toEqual([{ 도구: "검색", "ns:key": "v1" }]);
+  });
+
+  it("recovers consecutive <tool_call>function=NAME> calls missing </tool_call> (live glm-5.3)", async () => {
+    const p = qwen3CoderProtocol();
+    const multiTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "get_weather",
+        inputSchema: {
+          type: "object",
+          properties: { city: { type: "string" }, unit: { type: "string" } },
+          required: ["city", "unit"],
+        },
+      },
+      {
+        type: "function",
+        name: "notify_user",
+        inputSchema: {
+          type: "object",
+          properties: {
+            user: { type: "string" },
+            note: { type: ["string", "null"] },
+          },
+          required: ["user", "note"],
+        },
+      },
+    ];
+    const text = [
+      "<tool_call>function=get_weather>",
+      "<parameter=city>",
+      "Seoul",
+      "</parameter>",
+      "<parameter=unit>",
+      "celsius",
+      "</parameter>",
+      "</function>",
+      "<tool_call>function=notify_user>",
+      "<parameter=user>",
+      "민석",
+      "</parameter>",
+      "<parameter=note>",
+      "null",
+      "</parameter>",
+      "</function>",
+      "</function>",
+    ].join("\n");
+    const expected = [
+      { toolName: "get_weather", input: { city: "Seoul", unit: "celsius" } },
+      { toolName: "notify_user", input: { user: "민석", note: null } },
+    ];
+    const genCalls = p
+      .parseGeneratedText({ text, tools: multiTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => ({
+        toolName: part.toolName,
+        input: JSON.parse(part.input),
+      }));
+    expect(genCalls).toEqual(expected);
+
+    for (const chunkSize of [1, 7, text.length]) {
+      const streamed = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          p.createStreamParser({ tools: multiTools })
+        )
+      );
+      const streamedCalls = streamed
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }));
+      expect(streamedCalls, `chunkSize=${chunkSize}`).toEqual(expected);
+    }
+  });
+
+  it("respects `not: { type: 'array' }` and open `additionalProperties: true` for duplicate parameters", () => {
+    const p = qwen3CoderProtocol();
+    const schemaTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "cfg",
+        inputSchema: {
+          type: "object",
+          properties: {
+            scalar: { not: { type: "array" } },
+          },
+          additionalProperties: true,
+        },
+      },
+    ];
+    const text =
+      "<tool_call><function=cfg><parameter=scalar>a</parameter><parameter=scalar>b</parameter><parameter=extra>1</parameter><parameter=extra>2</parameter></function></tool_call>";
+    const calls = p
+      .parseGeneratedText({ text, tools: schemaTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => JSON.parse(part.input));
+    expect(calls).toEqual([{ scalar: "b", extra: ["1", "2"] }]);
   });
 
   it("roundtrips literal <arg_key>/<arg_value> inside a formatted parameter value", () => {

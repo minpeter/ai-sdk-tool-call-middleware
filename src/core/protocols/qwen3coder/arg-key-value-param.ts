@@ -1,3 +1,4 @@
+import { XML_NAME_SOURCE } from "../../../shared/xml-name";
 import { isTagBoundaryChar, skipAsciiWhitespace } from "./call-syntax";
 import type { Qwen3CoderToolParserParamTagParseResult } from "./param-tag-primitives";
 import {
@@ -10,7 +11,8 @@ import {
 } from "./param-tag-primitives";
 import type { Qwen3CoderParamValueKindOf } from "./value-decoding";
 
-const ARG_KEY_PARAM_IDENTIFIER_RE = /^[A-Za-z_][\w.-]{0,255}$/;
+const MAX_ARG_KEY_PARAM_IDENTIFIER_LENGTH = 256;
+const ARG_KEY_PARAM_IDENTIFIER_RE = new RegExp(`^${XML_NAME_SOURCE}$`, "u");
 const ARG_VALUE_TAG_NAME = "arg_value";
 
 function matchArgValueOpenTag(
@@ -173,7 +175,10 @@ export function parseQwen3CoderArgKeyValueParamTag(options: {
   const paramName = normalizeXmlTextValue(
     text.slice(openEnd + 1, keyClose.start)
   );
-  if (!ARG_KEY_PARAM_IDENTIFIER_RE.test(paramName)) {
+  if (
+    paramName.length > MAX_ARG_KEY_PARAM_IDENTIFIER_LENGTH ||
+    !ARG_KEY_PARAM_IDENTIFIER_RE.test(paramName)
+  ) {
     return null;
   }
 
