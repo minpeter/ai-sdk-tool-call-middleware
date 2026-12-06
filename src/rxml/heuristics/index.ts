@@ -18,5 +18,7 @@ export {
   escapeInvalidLtHeuristic,
   getStringPropertyNames,
   normalizeCloseTagsHeuristic,
+  repairAgainstSchemaHeuristic,
+  repairParsedAgainstSchema,
   shouldDeduplicateStringTags,
 } from "./xml-defaults";

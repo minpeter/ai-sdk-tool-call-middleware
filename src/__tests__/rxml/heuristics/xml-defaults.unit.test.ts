@@ -10,6 +10,8 @@ import {
   escapeInvalidLtHeuristic,
   getStringPropertyNames,
   normalizeCloseTagsHeuristic,
+  repairAgainstSchemaHeuristic,
+  repairParsedAgainstSchema,
   shouldDeduplicateStringTags,
 } from "../../../rxml/heuristics";
 
@@ -112,10 +114,32 @@ describe("default-heuristics", () => {
     });
   });
 
+  describe("repairAgainstSchemaHeuristic", () => {
+    it("has correct id and phase", () => {
+      expect(repairAgainstSchemaHeuristic.id).toBe("repair-against-schema");
+      expect(repairAgainstSchemaHeuristic.phase).toBe("post-parse");
+    });
+
+    it("applies only when parsed is not null and is object", () => {
+      const ctx1 = createIntermediateCall("tool", "<data></data>", {});
+      ctx1.parsed = { value: 1 };
+      expect(repairAgainstSchemaHeuristic.applies(ctx1)).toBe(true);
+
+      const ctx2 = createIntermediateCall("tool", "<data></data>", {});
+      ctx2.parsed = null;
+      expect(repairAgainstSchemaHeuristic.applies(ctx2)).toBe(false);
+
+      const ctx3 = createIntermediateCall("tool", "<data></data>", {});
+      ctx3.parsed = "string";
+      expect(repairAgainstSchemaHeuristic.applies(ctx3)).toBe(false);
+    });
+  });
+
   describe("defaultPipelineConfig", () => {
-    it("has preParse and fallbackReparse phases configured", () => {
+    it("has all three phases configured", () => {
       expect(defaultPipelineConfig.preParse).toBeDefined();
       expect(defaultPipelineConfig.fallbackReparse).toBeDefined();
+      expect(defaultPipelineConfig.postParse).toBeDefined();
     });
 
     it("includes normalizeCloseTags and escapeInvalidLt in preParse", () => {
@@ -128,6 +152,11 @@ describe("default-heuristics", () => {
       const ids = defaultPipelineConfig.fallbackReparse?.map((h) => h.id) ?? [];
       expect(ids).toContain("balance-tags");
       expect(ids).toContain("dedupe-shell-string-tags");
+    });
+
+    it("includes repairAgainstSchema in postParse", () => {
+      const ids = defaultPipelineConfig.postParse?.map((h) => h.id) ?? [];
+      expect(ids).toContain("repair-against-schema");
     });
   });
 
@@ -317,6 +346,19 @@ describe("default-heuristics", () => {
     it("returns unchanged when tag not found", () => {
       const xml = "<other>value</other>";
       expect(dedupeSingleTag(xml, "key")).toBe(xml);
+    });
+  });
+
+  describe("repairParsedAgainstSchema utility", () => {
+    it("returns input unchanged when not object", () => {
+      expect(repairParsedAgainstSchema(null, {})).toBeNull();
+      expect(repairParsedAgainstSchema("string", {})).toBe("string");
+      expect(repairParsedAgainstSchema(123, {})).toBe(123);
+    });
+
+    it("returns input unchanged when schema has no properties", () => {
+      const input = { foo: "bar" };
+      expect(repairParsedAgainstSchema(input, {})).toEqual(input);
     });
   });
 });

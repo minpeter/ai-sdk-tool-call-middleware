@@ -90,6 +90,9 @@ describe("balanceTags with code in values", () => {
       '<a><?xml version="1.0"?><b></b></a>'
     );
     expect(balanceTags("<a><![CDATA[<b>")).toBe("<a><![CDATA[<b></a>");
+    expect(balanceTags("<a><![cdata[<b>]]><c>")).toBe(
+      "<a><![cdata[<b>]]><c></c></a>"
+    );
     expect(balanceTags("<a><!-- <b>")).toBe("<a><!-- <b></a>");
   });
 
@@ -105,7 +108,30 @@ describe("balanceTags with code in values", () => {
     expect(parsed.content).toBe("<div>");
   });
 
-  it("shields string properties inside array-rooted schemas", () => {
+  it("repairs CDATA-wrapped object items in arrays during postParse repair", () => {
+    const parsed = parse(
+      "<plan><item><![CDATA[<step>a</step><status>done</status>]]></item></plan>",
+      {
+        type: "object",
+        properties: {
+          plan: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                step: { type: "string" },
+                status: { type: "string" },
+              },
+            },
+          },
+        },
+      },
+      { repair: true }
+    );
+    expect(parsed.plan).toEqual([{ step: "a", status: "done" }]);
+  });
+
+  it("shields string properties inside array-rooted and nested array schemas", () => {
     const parsed = parse("<item><msg>a < b && c > d</msg></item>", {
       type: "array",
       items: {
@@ -114,5 +140,14 @@ describe("balanceTags with code in values", () => {
       },
     });
     expect(parsed).toEqual([{ msg: "a < b && c > d" }]);
+
+    const doubleWrapped = parse("<item><item><code><x/></code></item></item>", {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { code: { type: "string" } },
+      },
+    });
+    expect(JSON.stringify(doubleWrapped)).toContain("<x/>");
   });
 });

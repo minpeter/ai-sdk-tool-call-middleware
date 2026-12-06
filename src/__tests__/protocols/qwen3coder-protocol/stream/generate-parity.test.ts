@@ -434,6 +434,16 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
         text: "<function>hello world",
         expected: [],
       },
+      {
+        label: "non-boundary <function_call> tag stays text in both modes",
+        text: "hi <function_call><name>read</name><parameter=path>a</parameter></function_call> bye",
+        expected: [],
+      },
+      {
+        label: "prose <functions> tag stays text in both modes",
+        text: "see <functions>hello</functions> after",
+        expected: [],
+      },
     ];
     for (const { label, text, expected } of parityCases) {
       const generated = generateOutput(protocol, text, extraTools);

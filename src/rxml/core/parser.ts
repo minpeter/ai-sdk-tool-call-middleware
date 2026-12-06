@@ -162,7 +162,12 @@ export function parse(
   );
 
   const { originalContentMap, xmlInnerForParsing } =
-    shieldStringTagsWithPlaceholders(actualXmlInner, options.onError, schema);
+    shieldStringTagsWithPlaceholders(
+      actualXmlInner,
+      deepStringTypedProps,
+      options.onError,
+      schema
+    );
 
   let parsedNodes: (RXMLNode | string)[];
   try {

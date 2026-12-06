@@ -1,5 +1,6 @@
 import { XML_NAME_CHAR_SOURCE, xmlNameEndAt } from "../../shared/xml-name";
 import { shieldStringTagsWithPlaceholders } from "../core/parse-preprocessing";
+import { getStringTypedProperties } from "../schema/coercion";
 
 const MALFORMED_CLOSE_SOURCE = `</\\s+(${XML_NAME_CHAR_SOURCE}+)\\s*>`;
 const MALFORMED_CLOSE_RE_G = new RegExp(MALFORMED_CLOSE_SOURCE, "gu");
@@ -39,17 +40,21 @@ function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
 }
 
 function findSpecialConstructEnd(src: string, lt: number): number {
-  if (src.startsWith("<!--", lt)) {
-    const close = src.indexOf("-->", lt + 4);
-    return close === -1 ? src.length : close + 3;
-  }
-  if (src.startsWith("<![CDATA[", lt)) {
-    const close = src.indexOf("]]>", lt + 9);
-    return close === -1 ? src.length : close + 3;
-  }
   if (src[lt + 1] === "?") {
     const close = src.indexOf("?>", lt + 2);
     return close === -1 ? src.length : close + 2;
+  }
+  if (src.startsWith("<!-", lt)) {
+    const close = src.indexOf("-->", lt + (src[lt + 3] === "-" ? 4 : 3));
+    return close === -1 ? src.length : close + 3;
+  }
+  if (
+    src[lt + 2] === "[" &&
+    src[lt + 8] === "[" &&
+    src.slice(lt + 3, lt + 8).toLowerCase() === "cdata"
+  ) {
+    const close = src.indexOf("]]>", lt + 9);
+    return close === -1 ? src.length : close + 3;
   }
   const gt = src.indexOf(">", lt + 1);
   return gt === -1 ? src.length : gt + 1;
@@ -212,7 +217,12 @@ export function balanceTagsWithSchema(xml: string, schema: unknown): string {
     return balanceTags(xml);
   }
   const { originalContentMap, xmlInnerForParsing } =
-    shieldStringTagsWithPlaceholders(xml, undefined, schema);
+    shieldStringTagsWithPlaceholders(
+      xml,
+      getStringTypedProperties(schema),
+      undefined,
+      schema
+    );
   const balanced = balanceTags(xmlInnerForParsing);
   return restorePlaceholdersOnce(balanced, originalContentMap);
 }

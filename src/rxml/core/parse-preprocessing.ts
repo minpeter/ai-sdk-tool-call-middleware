@@ -9,6 +9,7 @@ import {
 } from "../schema/container-schema";
 import {
   countTagOccurrences,
+  findAllInnerRanges,
   findFirstTopLevelRange,
 } from "../schema/extraction";
 import type { ParseOptions } from "./types";
@@ -491,12 +492,21 @@ function findSchemaPathStringRanges(
 
 function collectStringShieldRanges(
   actualXmlInner: string,
+  deepStringTypedProps: Set<string>,
   schema: unknown
 ): Array<{ start: number; end: number; key: string }> {
-  if (schema !== undefined && containerType(schema) !== undefined) {
+  if (schema !== undefined && containerType(schema) === "object") {
     return findSchemaPathStringRanges(actualXmlInner, schema);
   }
-  return [];
+  const ranges: Array<{ start: number; end: number; key: string }> = [];
+  for (const key of deepStringTypedProps) {
+    for (const r of findAllInnerRanges(actualXmlInner, key)) {
+      if (r.end > r.start) {
+        ranges.push({ ...r, key });
+      }
+    }
+  }
+  return ranges;
 }
 
 function choosePlaceholderPrefix(xml: string): string {
@@ -513,12 +523,17 @@ function choosePlaceholderPrefix(xml: string): string {
 
 export function shieldStringTagsWithPlaceholders(
   actualXmlInner: string,
+  deepStringTypedProps: Set<string>,
   onError?: ParseOptions["onError"],
   schema?: unknown
 ): { originalContentMap: Map<string, string>; xmlInnerForParsing: string } {
   const originalContentMap = new Map<string, string>();
   try {
-    const ranges = collectStringShieldRanges(actualXmlInner, schema);
+    const ranges = collectStringShieldRanges(
+      actualXmlInner,
+      deepStringTypedProps,
+      schema
+    );
 
     if (ranges.length === 0) {
       return { originalContentMap, xmlInnerForParsing: actualXmlInner };
