@@ -156,6 +156,19 @@ describe("extractQwen3CoderToolNameFromMarkup: covers every inner call-tag shape
         )
       ).toBe("alpha");
     });
+
+    it("handles leading whitespace after '<', preceding attributes, and XML entities", () => {
+      expect(
+        extractQwen3CoderToolNameFromMarkup(
+          '< function id="1" name="a &amp; b">body</function>'
+        )
+      ).toBe("a & b");
+      expect(
+        extractQwen3CoderToolNameFromMarkup(
+          "<tool_call>< name >  c &amp; d  </ name ></tool_call>"
+        )
+      ).toBe("c & d");
+    });
   });
 
   describe("negative cases", () => {

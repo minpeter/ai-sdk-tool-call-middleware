@@ -461,20 +461,21 @@ function parseQwen3CoderToolParserClosedMatches(
 export { extractQwen3CoderToolNameFromMarkup } from "./param-tag-primitives";
 
 const NESTED_TOOL_CALL_AFTER_CLOSE_RE =
-  /(<\s*\/\s*(?:function|call|tool|invoke)\s*>\s*)<tool_call\b[^>]*>/gi;
+  /(<\s*\/\s*(?:function|call|tool|invoke|parameter|param|argument|arg)\s*>\s*)<tool_call(?:\s[^>]*|>)/gi;
 
 /**
  * Rewrites malformed call-open variants at the start of a `<tool_call>` body
- * and after any nested `<tool_call>` opener following a closed inner call
- * outside CDATA (e.g. consecutive `<tool_call>function=NAME>...</function>`
- * blocks missing `</tool_call>`).
+ * and after any nested `<tool_call>` opener following a closed inner call or
+ * parameter outside CDATA (e.g. consecutive `<tool_call>function=NAME>...</function>`
+ * blocks missing `</tool_call>`). Nested boundaries are scanned before
+ * normalizing the leading `<function>NAME</function>` variant so its closing
+ * tag remains visible as a boundary.
  */
 function normalizeToolCallInnerAndNestedOpenVariants(
   rawInner: string,
   tools: LanguageModelV4FunctionTool[]
 ): string {
-  const normalized = normalizeToolCallInnerOpenVariants(rawInner, tools);
-  const masked = cdataMaskedLower(normalized);
+  const masked = cdataMaskedLower(rawInner);
   NESTED_TOOL_CALL_AFTER_CLOSE_RE.lastIndex = 0;
   const matches: Array<{ nestedOpenStart: number; nestedOpenEnd: number }> = [];
   let match = NESTED_TOOL_CALL_AFTER_CLOSE_RE.exec(masked);
@@ -487,7 +488,7 @@ function normalizeToolCallInnerAndNestedOpenVariants(
     match = NESTED_TOOL_CALL_AFTER_CLOSE_RE.exec(masked);
   }
   if (matches.length === 0) {
-    return normalized;
+    return normalizeToolCallInnerOpenVariants(rawInner, tools);
   }
   const chunks: string[] = [];
   let cursor = 0;
@@ -497,23 +498,22 @@ function normalizeToolCallInnerAndNestedOpenVariants(
     if (!current) {
       continue;
     }
-    const segEnd = matches[i + 1]?.nestedOpenStart ?? normalized.length;
-    const tail = normalized.slice(current.nestedOpenEnd, segEnd);
+    const segEnd = matches[i + 1]?.nestedOpenStart ?? rawInner.length;
+    const tail = rawInner.slice(current.nestedOpenEnd, segEnd);
     const rewrittenTail = normalizeToolCallInnerOpenVariants(tail, tools);
     if (rewrittenTail !== tail) {
       chunks.push(
-        normalized.slice(cursor, current.nestedOpenStart),
+        rawInner.slice(cursor, current.nestedOpenStart),
         rewrittenTail
       );
       cursor = segEnd;
       changed = true;
     }
   }
-  if (!changed) {
-    return normalized;
-  }
-  chunks.push(normalized.slice(cursor));
-  return chunks.join("");
+  const withNested = changed
+    ? [...chunks, rawInner.slice(cursor)].join("")
+    : rawInner;
+  return normalizeToolCallInnerOpenVariants(withNested, tools);
 }
 
 /**

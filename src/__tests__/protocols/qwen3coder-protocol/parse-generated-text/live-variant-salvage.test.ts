@@ -561,7 +561,7 @@ describe("qwen3CoderProtocol arg_key/arg_value live-variant salvage", () => {
     expect(calls).toEqual([{ 'a="b': "ok1", 'raw"': "ok2", 'extra"': "ok3" }]);
   });
 
-  it("recovers non-ASCII <arg_key>/<arg_value> parameter names", () => {
+  it("recovers non-ASCII and astral <arg_key>/<arg_value> parameter names in generate and stream", async () => {
     const p = qwen3CoderProtocol();
     const unicodeTools: LanguageModelV4FunctionTool[] = [
       {
@@ -571,18 +571,33 @@ describe("qwen3CoderProtocol arg_key/arg_value live-variant salvage", () => {
           type: "object",
           properties: {
             도구: { type: "string" },
+            𐐀: { type: "string" },
             "ns:key": { type: "string" },
           },
         },
       },
     ];
     const text =
-      "<tool_call><function=search><arg_key>도구</arg_key><arg_value>검색</arg_value><arg_key>ns:key</arg_key><arg_value>v1</arg_value></function></tool_call>";
+      "<tool_call><function=search><arg_key>도구</arg_key><arg_value>검색</arg_value><arg_key>𐐀</arg_key><arg_value>astral</arg_value><arg_key>ns:key</arg_key><arg_value>v1</arg_value></function></tool_call>";
+    const expected = [{ 도구: "검색", 𐐀: "astral", "ns:key": "v1" }];
     const calls = p
       .parseGeneratedText({ text, tools: unicodeTools })
       .filter((part) => part.type === "tool-call")
       .map((part) => JSON.parse(part.input));
-    expect(calls).toEqual([{ 도구: "검색", "ns:key": "v1" }]);
+    expect(calls).toEqual(expected);
+
+    for (const chunkSize of [1, 7, text.length]) {
+      const streamed = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          p.createStreamParser({ tools: unicodeTools })
+        )
+      );
+      const streamedCalls = streamed
+        .filter((part) => part.type === "tool-call")
+        .map((part) => JSON.parse(part.input));
+      expect(streamedCalls, `chunkSize=${chunkSize}`).toEqual(expected);
+    }
   });
 
   it("recovers consecutive <tool_call>function=NAME> calls missing </tool_call> (live glm-5.3)", async () => {

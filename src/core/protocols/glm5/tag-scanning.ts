@@ -117,7 +117,10 @@ export function isBalancedGlm5ValueClose(
     if (tag?.name !== "arg_value") {
       continue;
     }
-    depth = tag.closing ? Math.max(0, depth - 1) : depth + 1;
+    depth = tag.closing ? depth - 1 : depth + 1;
+    if (depth < 0 || (depth === 0 && index < valueCloseIndex)) {
+      return false;
+    }
   }
   return depth === 0;
 }

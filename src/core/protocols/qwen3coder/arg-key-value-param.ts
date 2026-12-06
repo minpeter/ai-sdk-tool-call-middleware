@@ -176,7 +176,7 @@ export function parseQwen3CoderArgKeyValueParamTag(options: {
     text.slice(openEnd + 1, keyClose.start)
   );
   if (
-    paramName.length > MAX_ARG_KEY_PARAM_IDENTIFIER_LENGTH ||
+    Array.from(paramName).length > MAX_ARG_KEY_PARAM_IDENTIFIER_LENGTH ||
     !ARG_KEY_PARAM_IDENTIFIER_RE.test(paramName)
   ) {
     return null;

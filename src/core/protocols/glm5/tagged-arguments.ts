@@ -4,6 +4,7 @@ import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/
 import { getToolInputPropertySchema } from "../../utils/coercion/tool-call-object-schema";
 import type { ResolvedGlm5ProtocolOptions } from "./call-types";
 import {
+  IMPLICIT_VALUE_CLOSE_RECOVERY,
   MISSING_VALUE_CLOSE_RECOVERY,
   VALUE_CLOSED_BY_ARG_KEY_RECOVERY,
 } from "./call-types";
@@ -241,7 +242,7 @@ function findNextTaggedArgument(options: {
     });
     const implicitNextKey = options.tags[implicitNextKeyIdx];
     if (implicitNextKey) {
-      options.recoveries.push(MISSING_VALUE_CLOSE_RECOVERY);
+      options.recoveries.push(IMPLICIT_VALUE_CLOSE_RECOVERY);
       return {
         kind: "found",
         value: {

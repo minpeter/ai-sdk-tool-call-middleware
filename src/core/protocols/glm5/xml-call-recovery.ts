@@ -263,7 +263,7 @@ export function parseXmlFallbackGlm5CallBody(options: {
     return null;
   }
   const rawToolName = match[1] ?? "";
-  if (rawToolName.length > MAX_XML_TOOL_NAME_LENGTH) {
+  if (Array.from(rawToolName).length > MAX_XML_TOOL_NAME_LENGTH) {
     return null;
   }
   const xmlArgs = match[2] ?? "";

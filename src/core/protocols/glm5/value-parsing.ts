@@ -143,16 +143,68 @@ function finalizeStructuredGlm5Value(
     : { ok: true, value: coerced };
 }
 
+function schemaAdmitsContainerType(
+  schema: unknown,
+  target: "object" | "array",
+  seen = new Set<object>()
+): boolean {
+  const unwrapped = unwrapJsonSchema(schema);
+  if (unwrapped === false) {
+    return false;
+  }
+  if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
+    return true;
+  }
+  const rec = unwrapped as Record<string, unknown>;
+  if (seen.has(rec)) {
+    return false;
+  }
+  seen.add(rec);
+  const { type } = rec;
+  if (
+    type !== undefined &&
+    type !== target &&
+    !(Array.isArray(type) && type.includes(target))
+  ) {
+    return false;
+  }
+  if (
+    Array.isArray(rec.allOf) &&
+    rec.allOf.length > 0 &&
+    !rec.allOf.every((b) => schemaAdmitsContainerType(b, target, new Set(seen)))
+  ) {
+    return false;
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = rec[key];
+    if (
+      Array.isArray(branches) &&
+      branches.length > 0 &&
+      !branches.some((b) => schemaAdmitsContainerType(b, target, new Set(seen)))
+    ) {
+      return false;
+    }
+  }
+  if (type !== undefined) {
+    return true;
+  }
+  const inferred = getSchemaType(rec);
+  return inferred === undefined || inferred === target;
+}
+
 function parseRelaxedGlm5Container(
   value: string,
   propertySchema: unknown
 ): ParsedGlm5Value {
-  const schemaType = getSchemaType(propertySchema);
-  const isObjectContainer =
-    schemaType === "object" && value.startsWith("{") && value.endsWith("}");
-  const isArrayContainer =
-    schemaType === "array" && value.startsWith("[") && value.endsWith("]");
-  if (!(isObjectContainer || isArrayContainer)) {
+  const isObjectContainer = value.startsWith("{") && value.endsWith("}");
+  const isArrayContainer = value.startsWith("[") && value.endsWith("]");
+  if (
+    !(
+      (isObjectContainer &&
+        schemaAdmitsContainerType(propertySchema, "object")) ||
+      (isArrayContainer && schemaAdmitsContainerType(propertySchema, "array"))
+    )
+  ) {
     return { ok: false };
   }
   try {
@@ -262,7 +314,7 @@ export function parseCompletedGlm5Value(
     (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
     (trimmed.startsWith("[") && trimmed.endsWith("]"))
   ) {
-    return parseStructuredGlm5Value(trimmed, propertySchema);
+    return parseStructuredGlm5Value(trimmed, propertySchema, true);
   }
   // With no single declared type, the value is a string unless it reads as
   // a number or a boolean; only a string is decoded.

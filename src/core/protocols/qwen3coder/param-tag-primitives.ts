@@ -509,7 +509,7 @@ export function getShorthandValue(openTag: string): string | null {
  * parser itself accepts in parseSingleFunctionCallXml / parseCallContent.
  */
 const QWEN3CODER_TOOL_NAME_SALVAGE_REGEX =
-  /<(?:function|call|tool|invoke)(?:\s*=\s*"([^"]+)"|\s*=\s*'([^']+)'|\s*=\s*([^\s>/]+)|\s+name\s*=\s*"([^"]+)"|\s+name\s*=\s*'([^']+)')|<(?:name|tool_name)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:name|tool_name)\s*>/i;
+  /<\s*(?:function|call|tool|invoke)(?:\s*=\s*"([^"]+)"|\s*=\s*'([^']+)'|\s*=\s*([^\s>/]+)|(?:\s+[^>]*?)?\s+name\s*=\s*"([^"]+)"|(?:\s+[^>]*?)?\s+name\s*=\s*'([^']+)')|<\s*(?:name|tool_name)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:name|tool_name)\s*>/i;
 
 /**
  * @internal exported only so unit tests can exhaustively verify the salvage
@@ -527,6 +527,9 @@ export function extractQwen3CoderToolNameFromMarkup(
   if (!name) {
     return;
   }
-  const trimmed = name.trim();
+  const trimmed =
+    match[6] === undefined
+      ? unescapeXml(name).trim()
+      : normalizeXmlTextValue(name);
   return trimmed.length > 0 ? trimmed : undefined;
 }
