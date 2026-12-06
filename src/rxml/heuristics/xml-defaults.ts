@@ -5,12 +5,9 @@
 
 import { unwrapJsonSchema } from "../../schema-coerce";
 import { escapeRegExp } from "../../shared/regex";
-import {
-  XML_NAME_CHAR_SOURCE,
-  XML_NAME_SOURCE,
-  xmlNameEndAt,
-} from "../../shared/xml-name";
+import { XML_NAME_CHAR_SOURCE, XML_NAME_SOURCE } from "../../shared/xml-name";
 import { parse } from "../core/parser";
+import { balanceTagsWithSchema } from "./balance-tags";
 import type {
   HeuristicResult,
   IntermediateCall,
@@ -21,7 +18,6 @@ import type {
 const MALFORMED_CLOSE_SOURCE = `</\\s+(${XML_NAME_CHAR_SOURCE}+)\\s*>`;
 const MALFORMED_CLOSE_RE_G = new RegExp(MALFORMED_CLOSE_SOURCE, "gu");
 const MALFORMED_CLOSE_RE = new RegExp(MALFORMED_CLOSE_SOURCE, "u");
-const STATUS_TO_STEP_BOUNDARY_RE = /<\/status>\s*<step>/g;
 const WHITESPACE_REGEX = /\s/;
 // Tag names follow the shared rxml name rule (`user.id`, `café`, `도시`, ...).
 const TAG_NAME_AT_RE = new RegExp(XML_NAME_SOURCE, "uy");
@@ -70,7 +66,7 @@ export const balanceTagsHeuristic: ToolCallHeuristic = {
   applies: (ctx: IntermediateCall): boolean => {
     const original = (ctx.meta?.originalContent as string) || ctx.rawSegment;
     const normalized = original.replace(MALFORMED_CLOSE_RE_G, "</$1>");
-    const balanced = balanceTags(original);
+    const balanced = balanceTagsWithSchema(original, ctx.schema);
     const hasMalformedClose = MALFORMED_CLOSE_RE.test(original);
 
     if (
@@ -84,7 +80,7 @@ export const balanceTagsHeuristic: ToolCallHeuristic = {
   },
   run: (ctx: IntermediateCall): HeuristicResult => {
     const original = (ctx.meta?.originalContent as string) || ctx.rawSegment;
-    const balanced = balanceTags(original);
+    const balanced = balanceTagsWithSchema(original, ctx.schema);
     const escaped = escapeInvalidLt(balanced, literalLtMarkerOf(ctx));
     return { rawSegment: escaped, reparse: true };
   },
@@ -256,168 +252,6 @@ function escapeInvalidLt(xml: string, marker = "&lt;"): string {
   return out;
 }
 
-function balanceTags(xml: string): string {
-  const src = xml
-    .replace(MALFORMED_CLOSE_RE_G, "</$1>")
-    .replace(STATUS_TO_STEP_BOUNDARY_RE, "</status></step><step>");
-  let i = 0;
-  const len = src.length;
-  const out: string[] = [];
-  const stack: string[] = [];
-
-  while (i < len) {
-    const lt = src.indexOf("<", i);
-    if (lt === -1) {
-      out.push(src.slice(i));
-      break;
-    }
-    out.push(src.slice(i, lt));
-    if (lt + 1 >= len) {
-      break;
-    }
-    const next = src[lt + 1];
-    if (next === "!" || next === "?") {
-      i = handleSpecialTagSegment(src, lt, out);
-      continue;
-    }
-    if (next === "/") {
-      i = handleClosingTagSegment(src, lt, out, stack);
-      continue;
-    }
-    i = handleOpeningTagSegment(src, lt, out, stack);
-  }
-
-  for (let k = stack.length - 1; k >= 0; k -= 1) {
-    out.push(`</${stack[k]}>`);
-  }
-  return out.join("");
-}
-
-function skipWs(s: string, p: number, len: number): number {
-  let idx = p;
-  while (idx < len && WHITESPACE_REGEX.test(s[idx])) {
-    idx += 1;
-  }
-  return idx;
-}
-
-const INDEX_NAME_AT_RE = /\d+/y;
-
-/**
- * The element name at `p` (right after `<` or `</`): an XML name, which
- * cannot start with a digit or whitespace, or an all-digit index name
- * (`<0>`). Empty when no name starts there, so code such as `i < n`, `<3` or
- * `<|tag|>` stays text instead of opening an element.
- */
-function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
-  const nameEnd = xmlNameEndAt(s, p);
-  if (nameEnd > p) {
-    return { name: s.slice(p, nameEnd), pos: nameEnd };
-  }
-  INDEX_NAME_AT_RE.lastIndex = p;
-  if (INDEX_NAME_AT_RE.test(s)) {
-    const indexEnd = INDEX_NAME_AT_RE.lastIndex;
-    const after = s[indexEnd];
-    if (after === ">" || (after === "/" && s[indexEnd + 1] === ">")) {
-      return { name: s.slice(p, indexEnd), pos: indexEnd };
-    }
-  }
-  return { name: "", pos: p };
-}
-
-function handleSpecialTagSegment(
-  src: string,
-  lt: number,
-  out: string[]
-): number {
-  const gt = src.indexOf(">", lt + 1);
-  if (gt === -1) {
-    out.push(src.slice(lt));
-    return src.length;
-  }
-  out.push(src.slice(lt, gt + 1));
-  return gt + 1;
-}
-
-function handleClosingTagSegment(
-  src: string,
-  lt: number,
-  out: string[],
-  stack: string[]
-): number {
-  const len = src.length;
-  const { name, pos } = parseTagNameAt(src, lt + 2);
-  const p = skipWs(src, pos, len);
-  if (!name || src[p] !== ">") {
-    // Not a closing tag (`</` in code): text, kept as written.
-    out.push("<");
-    return lt + 1;
-  }
-  const closingText = src.slice(lt, p + 1);
-  const idx = stack.lastIndexOf(name);
-  if (idx !== -1) {
-    for (let k = stack.length - 1; k > idx; k -= 1) {
-      out.push(`</${stack[k]}>`);
-      stack.pop();
-    }
-    out.push(closingText);
-    stack.pop();
-  }
-  return p + 1;
-}
-
-const TAG_NAME_END_CHARS = new Set([">", "/"]);
-
-/**
- * Index of the `>` ending a tag whose name ends at `from`, or -1 when a `<`
- * or the end of the text comes first (the `<` was text). Stopping at the
- * next `<` keeps the balancer linear on code full of `<`.
- */
-function tagEndBeforeNextLt(src: string, from: number): number {
-  for (let i = from; i < src.length; i += 1) {
-    const ch = src[i];
-    if (ch === ">") {
-      return i;
-    }
-    if (ch === "<") {
-      return -1;
-    }
-  }
-  return -1;
-}
-
-function handleOpeningTagSegment(
-  src: string,
-  lt: number,
-  out: string[],
-  stack: string[]
-): number {
-  const { name, pos } = parseTagNameAt(src, lt + 1);
-  const after = src[pos] ?? "";
-  const q = name ? tagEndBeforeNextLt(src, pos) : -1;
-  if (
-    !(
-      name &&
-      (TAG_NAME_END_CHARS.has(after) || WHITESPACE_REGEX.test(after))
-    ) ||
-    q === -1
-  ) {
-    // Not an element start (`a < b`, `<3`, `<|tag|>`, `Array<T` ...): text.
-    out.push("<");
-    return lt + 1;
-  }
-  let r = q - 1;
-  while (r > pos && WHITESPACE_REGEX.test(src[r])) {
-    r -= 1;
-  }
-  const selfClosing = src[r] === "/";
-  out.push(src.slice(lt, q + 1));
-  if (!selfClosing) {
-    stack.push(name);
-  }
-  return q + 1;
-}
-
 /**
  * Extract properties from a JSON schema, handling $ref unwrapping.
  * Returns undefined if schema is invalid or has no properties.
@@ -578,8 +412,8 @@ function extractStepStatusFromString(
   return null;
 }
 
+export { balanceTags } from "./balance-tags";
 export {
-  balanceTags,
   dedupeSingleTag,
   escapeInvalidLt,
   getStringPropertyNames,

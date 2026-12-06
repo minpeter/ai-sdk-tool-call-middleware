@@ -229,15 +229,14 @@ function stepCloseTagSearch(
     return { depth, found: false, nextPos: nextLt + 1 };
   }
 
-  if (parseTagName(xmlContent, nx, len).name === tagName) {
-    const openTag = readOpenTagAt(xmlContent, nx, len);
-    if (openTag) {
-      return {
-        depth: openTag.isSelfClosing ? depth : depth + 1,
-        found: false,
-        nextPos: openTag.tagEnd + 1,
-      };
-    }
+  const openTag = readOpenTagAt(xmlContent, nx, len);
+  if (openTag) {
+    return {
+      depth:
+        openTag.name === tagName && !openTag.isSelfClosing ? depth + 1 : depth,
+      found: false,
+      nextPos: openTag.tagEnd + 1,
+    };
   }
   return { depth, found: false, nextPos: nextLt + 1 };
 }

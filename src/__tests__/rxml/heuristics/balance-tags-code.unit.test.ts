@@ -53,4 +53,23 @@ describe("balanceTags with code in values", () => {
     );
     expect(parsed.content).toBe(code);
   });
+
+  it("does not strip stray closing HTML tags inside closed string fields when balancing a malformed sibling", () => {
+    const jsWithStrayClose =
+      "\nfunction describe(markup) {\n  const opened = count(markup, '<div');\n  const closed = count(markup, '</div>');\n  return opened - closed;\n}\n";
+    const xml = `<code_body>${jsWithStrayClose}</code_body>\n<footer>end --> ??</footer<|tool_arg:end|>`;
+    const parsed = parse(
+      xml,
+      {
+        type: "object",
+        properties: {
+          code_body: { type: "string" },
+          footer: { type: "string" },
+        },
+      },
+      { repair: true }
+    );
+    expect(parsed.code_body).toBe(jsWithStrayClose);
+    expect(parsed.footer).toBe("end --> ??</footer<|tool_arg:end|>");
+  });
 });

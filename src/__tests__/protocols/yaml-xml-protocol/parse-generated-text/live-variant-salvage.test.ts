@@ -335,4 +335,85 @@ content:${contentWithTrailingSpaces}
       .join("");
     expect(flushed).toBe(text);
   });
+
+  it("repairs unindented block scalars while preserving preceding YAML objects, quoted strings, and streaming delta monotonicity", async () => {
+    const bundleTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "publish_bundle",
+        description: "Publish a code bundle.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            tags: { type: "array", items: { type: "string" } },
+            meta: {
+              type: "object",
+              properties: {
+                draft: { type: "boolean" },
+                retries: { type: "number" },
+              },
+            },
+            header: { type: "string" },
+            code: { type: "string" },
+            footer: { type: "string" },
+          },
+          required: ["tags", "meta", "header", "code", "footer"],
+        },
+      },
+    ];
+    const unindentedYaml = [
+      "<publish_bundle>",
+      "tags: []",
+      "meta:",
+      "  draft: false",
+      "  retries: 0",
+      'header: "#include <stdio.h> // <!-- start"',
+      "code: |",
+      "",
+      "const f1 = (a) => a + 1;",
+      "function check() {",
+      "  return f1(1);",
+      "}",
+      'footer: "end --> ??"',
+      "</publish_bundle>",
+    ].join("\n");
+
+    const expected = {
+      tags: [],
+      meta: { draft: false, retries: 0 },
+      header: "#include <stdio.h> // <!-- start",
+      code: "\nconst f1 = (a) => a + 1;\nfunction check() {\n  return f1(1);\n}\n",
+      footer: "end --> ??",
+    };
+
+    const p = yamlXmlProtocol();
+    const generated = p.parseGeneratedText({
+      text: unindentedYaml,
+      tools: bundleTools,
+    });
+    const genCall = generated.find((part) => part.type === "tool-call");
+    expect(genCall?.type).toBe("tool-call");
+    expect(JSON.parse((genCall as { input: string }).input)).toEqual(expected);
+
+    for (const chunkSize of [1, 7]) {
+      const onError = vi.fn();
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(unindentedYaml, chunkSize)),
+          p.createStreamParser({ tools: bundleTools, options: { onError } })
+        )
+      );
+      const deltas = out
+        .filter((part) => part.type === "tool-input-delta")
+        .map((part) => (part as { delta: string }).delta)
+        .join("");
+      const call = out.find((part) => part.type === "tool-call") as
+        | { input: string }
+        | undefined;
+      expect(onError).not.toHaveBeenCalled();
+      expect(call).toBeDefined();
+      expect(deltas).toBe(call?.input);
+      expect(JSON.parse(call?.input ?? "{}")).toEqual(expected);
+    }
+  });
 });

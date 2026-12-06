@@ -45,11 +45,47 @@ function processTargetTag(options: {
   return null;
 }
 
-function popOpenTag(openStack: string[], closeName: string): void {
-  for (let idx = openStack.length - 1; idx >= 0; idx -= 1) {
-    if (openStack[idx] === closeName) {
-      openStack.length = idx;
-      return;
+interface OpenTagStack {
+  indicesByName: Map<string, number[]>;
+  names: string[];
+}
+
+function createOpenTagStack(): OpenTagStack {
+  return { indicesByName: new Map(), names: [] };
+}
+
+function pushOpenTag(stack: OpenTagStack, name: string): void {
+  const index = stack.names.length;
+  stack.names.push(name);
+  const list = stack.indicesByName.get(name);
+  if (list) {
+    list.push(index);
+  } else {
+    stack.indicesByName.set(name, [index]);
+  }
+}
+
+function popOpenTag(stack: OpenTagStack, closeName: string): void {
+  const list = stack.indicesByName.get(closeName);
+  if (!list || list.length === 0) {
+    return;
+  }
+  const targetIndex = list.at(-1);
+  if (targetIndex === undefined) {
+    return;
+  }
+  for (let idx = stack.names.length - 1; idx >= targetIndex; idx -= 1) {
+    const popped = stack.names.pop();
+    if (popped === undefined) {
+      continue;
+    }
+    const poppedList = stack.indicesByName.get(popped);
+    if (!poppedList) {
+      continue;
+    }
+    poppedList.pop();
+    if (poppedList.length === 0) {
+      stack.indicesByName.delete(popped);
     }
   }
 }
@@ -58,7 +94,7 @@ function advancePastCloseTag(
   xmlContent: string,
   i: number,
   len: number,
-  openStack?: string[]
+  openStack?: OpenTagStack
 ): number {
   const closeTag = readCloseTagAt(xmlContent, i, len);
   if (!closeTag) {
@@ -84,7 +120,7 @@ export function extractRawInner(
   let bestDepth = Number.POSITIVE_INFINITY;
 
   let i = 0;
-  const openStack: string[] = [];
+  const openStack = createOpenTagStack();
 
   while (i < len) {
     const lt = xmlContent.indexOf("<", i);
@@ -117,7 +153,7 @@ export function extractRawInner(
             isSelfClosing: openTag.isSelfClosing,
             target,
             len,
-            depth: openStack.length,
+            depth: openStack.names.length,
             bestDepth,
           })
         : null;
@@ -127,7 +163,7 @@ export function extractRawInner(
       bestDepth = bestMatch.depth;
     }
     if (!openTag.isSelfClosing) {
-      openStack.push(openTag.name);
+      pushOpenTag(openStack, openTag.name);
     }
     i = openTag.tagEnd + 1;
   }
@@ -256,7 +292,7 @@ export function findFirstTopLevelRange(
   const target = tagName;
 
   let i = 0;
-  const openStack: string[] = [];
+  const openStack = createOpenTagStack();
 
   while (i < len) {
     const lt = xmlContent.indexOf("<", i);
@@ -265,19 +301,14 @@ export function findFirstTopLevelRange(
     }
     i = lt + 1;
 
-    const ch = xmlContent[i];
     const specialPos = skipSpecialConstruct(xmlContent, i, len);
     if (specialPos !== -1) {
       i = specialPos;
       continue;
     }
 
-    if (ch === "/") {
-      const closeTag = readCloseTagAt(xmlContent, i, len);
-      if (closeTag) {
-        popOpenTag(openStack, closeTag.name);
-        i = closeTag.end;
-      }
+    if (xmlContent[i] === "/") {
+      i = advancePastCloseTag(xmlContent, i, len, openStack);
       continue;
     }
 
@@ -286,7 +317,7 @@ export function findFirstTopLevelRange(
       continue;
     }
 
-    if (openStack.length === 0 && openTag.name === target) {
+    if (openStack.names.length === 0 && openTag.name === target) {
       return findTopLevelTargetRange({
         xmlContent,
         tagEnd: openTag.tagEnd,
@@ -296,7 +327,7 @@ export function findFirstTopLevelRange(
       });
     }
     if (!openTag.isSelfClosing) {
-      openStack.push(openTag.name);
+      pushOpenTag(openStack, openTag.name);
     }
     i = openTag.tagEnd + 1;
   }

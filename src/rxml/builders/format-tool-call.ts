@@ -20,6 +20,7 @@ const ITEM_TAG = "item";
 const INDENT = "  ";
 const CDATA_OPEN = "<![CDATA[";
 const CDATA_CLOSE = "]]>";
+const XML_DECLARATION_OPEN_REGEX = /<![A-Z]/;
 const EDGE_WHITESPACE_REGEX = /^\s|\s$/;
 
 function tagPattern(names: readonly string[]): RegExp {
@@ -37,9 +38,11 @@ function needsCdata(
   isArrayItem: boolean
 ): boolean {
   if (
-    value.includes("<!") ||
-    value.includes("<?") ||
-    value.includes(CDATA_CLOSE)
+    value.includes(CDATA_OPEN) ||
+    value.includes(CDATA_CLOSE) ||
+    value.includes("<!--") ||
+    XML_DECLARATION_OPEN_REGEX.test(value) ||
+    value.includes("<?")
   ) {
     return true;
   }

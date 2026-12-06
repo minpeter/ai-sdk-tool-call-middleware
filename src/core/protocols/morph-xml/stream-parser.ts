@@ -11,6 +11,7 @@ import {
   safeToolCallMetadataError,
   safeToolCallMetadataText,
 } from "../../utils/primitives/protocol-utils";
+import { createStreamJsonRecoveryTransform } from "../../utils/recovery/stream-json-recovery";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import {
@@ -501,7 +502,10 @@ export function createMorphXmlStreamParser({
     handleStreamingToolCallEnd,
   });
 
-  return new TransformStream({
+  const stream = new TransformStream<
+    LanguageModelV4StreamPart,
+    LanguageModelV4StreamPart
+  >({
     transform(chunk, controller) {
       if (chunk.type === "finish") {
         processBuffer(controller, true);
@@ -560,4 +564,13 @@ export function createMorphXmlStreamParser({
       }
     },
   });
+
+  if (tools.length === 0) {
+    return stream;
+  }
+  const recovery = createStreamJsonRecoveryTransform({ tools });
+  return {
+    writable: stream.writable,
+    readable: stream.readable.pipeThrough(recovery),
+  } as TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>;
 }

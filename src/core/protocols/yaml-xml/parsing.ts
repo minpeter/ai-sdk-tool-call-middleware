@@ -1,9 +1,13 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import YAML from "yaml";
 import { isPrototypeSensitiveKey } from "../../../shared/prototype-keys";
-import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 import { safeToolCallMetadataText } from "../../utils/primitives/protocol-utils";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
+import {
+  parseSchemaKeyedRawStrings,
+  parseXmlChildrenAsArgs,
+  repairUnindentedBlockScalars,
+} from "./salvage-parsing";
 
 const LEADING_WHITESPACE_RE = /^(\s*)/;
 const INCOMPLETE_MAPPING_TAIL_RE = /^[^:[\]{}-][^:]*:\s*$/;
@@ -11,10 +15,6 @@ const INCOMPLETE_SEQUENCE_TAIL_RE = /^-\s*$/;
 const BLOCK_SCALAR_KEY_RE = /:\s*[|>][-+0-9]*\s*$/;
 const PLAIN_MAPPING_VALUE_RE = /^[^:[\]{}-][^:]*:\s*(.+)$/;
 const PLAIN_SEQUENCE_VALUE_RE = /^-\s+(.+)$/;
-const XML_CHILD_CLOSED_LINE_REGEX = /^<([A-Za-z_][\w.-]*)\s*>([^<]*)<\/\1\s*>$/;
-const XML_CHILD_OPEN_LINE_REGEX = /^<([A-Za-z_][\w.-]*)\s*>([^<]*\S[^<]*|\S)$/;
-const SCHEMA_KEYED_LINE_RE = /^([A-Za-z_][\w.-]*)\s*:\s?(.*)$/;
-const LINE_SPLIT_RE = /\r?\n/;
 
 // A YAML block scalar is not prefix-stable while it is streaming: indentation
 // discovered by later lines and the final chomping decision can rewrite text
@@ -289,54 +289,6 @@ export function safeYamlFailureCause(
   return { kind: "yaml-non-mapping" };
 }
 
-function mergeXmlChildArg(
-  args: Record<string, unknown>,
-  key: string,
-  value: string
-): void {
-  const existing = args[key];
-  if (existing === undefined) {
-    args[key] = value;
-  } else if (Array.isArray(existing)) {
-    existing.push(value);
-  } else {
-    args[key] = [existing, value];
-  }
-}
-
-function parseXmlChildrenAsArgs(
-  content: string
-): Record<string, unknown> | null {
-  const lines = content
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (lines.length === 0 || !lines[0].startsWith("<")) {
-    return null;
-  }
-
-  const args: Record<string, unknown> = {};
-  for (const line of lines) {
-    const match =
-      XML_CHILD_CLOSED_LINE_REGEX.exec(line) ??
-      XML_CHILD_OPEN_LINE_REGEX.exec(line);
-    if (!match) {
-      return null;
-    }
-    const [, key] = match;
-    if (isPrototypeSensitiveKey(key)) {
-      return null;
-    }
-    mergeXmlChildArg(
-      args,
-      key,
-      decodeIfFullyXmlEscaped((match[2] ?? "").trim())
-    );
-  }
-
-  return args;
-}
-
 export function buildSchemaPropNameSet(
   toolName: string | null | undefined,
   tools: LanguageModelV4FunctionTool[]
@@ -360,44 +312,6 @@ export function buildSchemaPropNameSet(
   return names.length > 0 ? new Set(names) : null;
 }
 
-function parseSchemaKeyedRawStrings(
-  content: string,
-  schemaPropNames: Set<string> | null
-): Record<string, unknown> | null {
-  if (!schemaPropNames || schemaPropNames.size === 0) {
-    return null;
-  }
-
-  const lines = content.split(LINE_SPLIT_RE);
-  const args: Record<string, unknown> = {};
-  let currentKey: string | null = null;
-  let currentLines: string[] = [];
-  let matchedKeys = 0;
-
-  const flush = () => {
-    if (currentKey !== null) {
-      args[currentKey] = currentLines.join("\n");
-    }
-  };
-
-  for (const line of lines) {
-    const match = SCHEMA_KEYED_LINE_RE.exec(line);
-    if (match?.[1] && schemaPropNames.has(match[1])) {
-      flush();
-      [, currentKey] = match;
-      currentLines = match[2] ? [match[2]] : [];
-      matchedKeys += 1;
-    } else if (currentKey !== null) {
-      currentLines.push(line);
-    } else if (line.trim().length > 0) {
-      return null;
-    }
-  }
-  flush();
-
-  return matchedKeys > 0 ? args : null;
-}
-
 export function parseYamlContent(
   yamlContent: string,
   schemaPropNames?: Set<string> | null
@@ -409,9 +323,23 @@ export function parseYamlContent(
 
   const parsed = parseYamlDocumentAsMapping(normalized);
   if (parsed.errors.length > 0) {
+    const repairedBlock = repairUnindentedBlockScalars(
+      normalized,
+      schemaPropNames ?? null
+    );
+    if (repairedBlock !== null) {
+      const reparsed = parseYamlDocumentAsMapping(repairedBlock);
+      if (reparsed.errors.length === 0 && reparsed.value !== null) {
+        return { ok: true, value: reparsed.value };
+      }
+    }
     const salvaged =
       parseXmlChildrenAsArgs(yamlContent) ??
-      parseSchemaKeyedRawStrings(yamlContent, schemaPropNames ?? null);
+      parseSchemaKeyedRawStrings(
+        yamlContent,
+        schemaPropNames ?? null,
+        parseYamlDocumentAsMapping
+      );
     if (salvaged) {
       return { ok: true, value: salvaged };
     }
@@ -424,7 +352,11 @@ export function parseYamlContent(
   if (parsed.value === null) {
     const salvaged =
       parseXmlChildrenAsArgs(yamlContent) ??
-      parseSchemaKeyedRawStrings(yamlContent, schemaPropNames ?? null);
+      parseSchemaKeyedRawStrings(
+        yamlContent,
+        schemaPropNames ?? null,
+        parseYamlDocumentAsMapping
+      );
     if (salvaged) {
       return { ok: true, value: salvaged };
     }

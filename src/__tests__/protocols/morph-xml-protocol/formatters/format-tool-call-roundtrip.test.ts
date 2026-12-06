@@ -242,6 +242,11 @@ describe("morph-xml formatToolCall round trip", () => {
     await expectRoundTrip("two", { a: "x <!DOCTYPE html", b: "z > w" }, [
       pairTool,
     ]);
+    // Lowercase `<![cdata[` and non-declaration `<!b` stay raw and still round-trip.
+    expect(format("two", { a: "<![cdata[", b: "<!b" })).toBe(
+      "<two>\n  <a><![cdata[</a>\n  <b><!b</b>\n</two>"
+    );
+    await expectRoundTrip("two", { a: "<![cdata[", b: "<!b" }, [pairTool]);
   });
 
   it("round-trips literal entities the parser would otherwise decode", async () => {

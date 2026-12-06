@@ -53,23 +53,49 @@ describe("rxml schema extraction utilities", () => {
       ).toBe("  hello  ");
     });
 
-    it("handles bare '<', regex '</', backslash-escaped HTML quotes, and unclosed quotes inside content", () => {
+    it("handles bare '<', regex '</', backslash-escaped HTML quotes, and unterminated quotes inside content", () => {
       const escapedQuoteHtml =
         'const html = "<div class=\\"ok\\">a < b && c > d</div>";\n';
       expect(
         extractRawInner(`<code_arg>${escapedQuoteHtml}</code_arg>`, "code_arg")
       ).toBe(escapedQuoteHtml);
 
-      const unclosedQuoteHtml =
+      const apostropheInAttrHtml =
         'const s = "<div title=\\"don\'t\\">x</div>";\n';
       expect(
-        extractRawInner(`<code_arg>${unclosedQuoteHtml}</code_arg>`, "code_arg")
-      ).toBe(unclosedQuoteHtml);
+        extractRawInner(
+          `<code_arg>${apostropheInAttrHtml}</code_arg>`,
+          "code_arg"
+        )
+      ).toBe(apostropheInAttrHtml);
+
+      const unterminatedQuoteHtml =
+        'const s = "<div title=\'unclosed>x</div>";\n';
+      expect(
+        extractRawInner(
+          `<code_arg>${unterminatedQuoteHtml}</code_arg>`,
+          "code_arg"
+        )
+      ).toBe(unterminatedQuoteHtml);
 
       const bareLtAndRegex = "if (a < b) { return /<\\//; }\n";
       expect(
         extractRawInner(`<code_arg>${bareLtAndRegex}</code_arg>`, "code_arg")
       ).toBe(bareLtAndRegex);
+    });
+
+    it("ignores closing target tag text inside another element's quoted attribute", () => {
+      const inner = '<other data="</code_arg>">keep</other>';
+      expect(extractRawInner(`<code_arg>${inner}</code_arg>`, "code_arg")).toBe(
+        inner
+      );
+    });
+
+    it("handles deeply nested unmatched open and close tags in linear time", () => {
+      const REPEAT_COUNT = 5000;
+      const xml = `${"<a>".repeat(REPEAT_COUNT)}${"</z>".repeat(REPEAT_COUNT)}<target>ok</target>`;
+      expect(extractRawInner(xml, "target")).toBe("ok");
+      expect(findFirstTopLevelRange(xml, "target")).toBeUndefined();
     });
 
     it("ignores unclosed tags inside earlier siblings when finding a top-level tag", () => {

@@ -572,4 +572,87 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
       });
     }
   });
+
+  it("recovers foreign Qwen-style tool_call blocks in createStreamParser to match parseGeneratedText", async () => {
+    const CHUNK_SIZES = [1, 7];
+    const protocol = morphXmlProtocol();
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "get_weather",
+        description: "Get weather",
+        inputSchema: {
+          type: "object",
+          properties: {
+            city: { type: "string" },
+            unit: { type: "string" },
+          },
+          required: ["city", "unit"],
+        },
+      },
+      {
+        type: "function",
+        name: "notify_user",
+        description: "Notify user",
+        inputSchema: {
+          type: "object",
+          properties: {
+            user: { type: "string" },
+            note: { anyOf: [{ type: "string" }, { type: "null" }] },
+          },
+          required: ["user", "note"],
+        },
+      },
+    ];
+
+    const foreign =
+      "<tool_call><function=get_weather><parameter=city>Seoul</parameter><parameter=unit>celsius</parameter></function></tool_call>" +
+      "<tool_call><function=notify_user><parameter=user>민석</parameter><parameter=note>null</parameter></function></tool_call>";
+
+    const genCalls = protocol
+      .parseGeneratedText({ text: foreign, tools })
+      .filter((p) => p.type === "tool-call")
+      .map((p) => ({
+        toolName: p.toolName,
+        input: JSON.parse(p.input),
+      }));
+    expect(genCalls).toEqual([
+      { toolName: "get_weather", input: { city: "Seoul", unit: "celsius" } },
+      { toolName: "notify_user", input: { user: "민석", note: null } },
+    ]);
+
+    for (const chunkSize of CHUNK_SIZES) {
+      const transformer = protocol.createStreamParser({ tools });
+      const rs = new ReadableStream<LanguageModelV4StreamPart>({
+        start(ctrl) {
+          for (let i = 0; i < foreign.length; i += chunkSize) {
+            ctrl.enqueue({
+              type: "text-delta",
+              id: "t",
+              delta: foreign.slice(i, i + chunkSize),
+            });
+          }
+          ctrl.enqueue({
+            type: "finish",
+            finishReason: stopFinishReason,
+            usage: zeroUsage,
+          });
+          ctrl.close();
+        },
+      });
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(rs, transformer)
+      );
+      const streamCalls = out
+        .filter(
+          (p): p is Extract<LanguageModelV4StreamPart, { type: "tool-call" }> =>
+            p.type === "tool-call"
+        )
+        .map((p) => ({
+          toolName: p.toolName,
+          input: JSON.parse(p.input),
+        }));
+      expect(streamCalls).toEqual(genCalls);
+    }
+  });
 });
