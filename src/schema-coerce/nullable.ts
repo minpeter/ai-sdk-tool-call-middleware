@@ -104,33 +104,57 @@ export function nullableBranch(s: Record<string, unknown>): unknown {
   }
 }
 
-/** Whether some string value can satisfy the schema. */
-export function schemaAllowsStringType(
-  schema: unknown,
-  seen = new Set<object>()
+const SCHEMA_ANNOTATION_KEYS = new Set([
+  "description",
+  "title",
+  "$comment",
+  "default",
+  "examples",
+]);
+
+function notSchemaForbidsAllStrings(
+  notSchema: unknown,
+  seen: Set<object>
 ): boolean {
-  const s = asRecord(schema);
-  if (!s) {
+  const unwrapped = unwrapJsonSchema(notSchema);
+  if (unwrapped === true) {
     return true;
   }
-  if (seen.has(s)) {
+  const s = asRecord(unwrapped);
+  if (!s || seen.has(s)) {
     return false;
   }
   seen.add(s);
-  if ("const" in s) {
-    return typeof s.const === "string";
+  const constraintKeys = Object.keys(s).filter(
+    (k) => !SCHEMA_ANNOTATION_KEYS.has(k)
+  );
+  if (constraintKeys.length === 0) {
+    return true;
   }
-  if (Array.isArray(s.enum)) {
-    return s.enum.some((v) => typeof v === "string");
+  if (
+    constraintKeys.length === 1 &&
+    constraintKeys[0] === "type" &&
+    (s.type === "string" ||
+      (Array.isArray(s.type) && s.type.includes("string")))
+  ) {
+    return true;
   }
-  const t = s.type;
-  if (t !== undefined) {
-    const typeAllowsString =
-      t === "string" || (Array.isArray(t) && t.includes("string"));
-    if (!typeAllowsString) {
-      return false;
-    }
+  if (
+    constraintKeys.length === 1 &&
+    constraintKeys[0] === "anyOf" &&
+    Array.isArray(s.anyOf)
+  ) {
+    return s.anyOf.some((branch) =>
+      notSchemaForbidsAllStrings(branch, new Set(seen))
+    );
   }
+  return false;
+}
+
+function combinatorsAllowStringType(
+  s: Record<string, unknown>,
+  seen: Set<object>
+): boolean {
   if (
     Array.isArray(s.allOf) &&
     s.allOf.length > 0 &&
@@ -148,7 +172,47 @@ export function schemaAllowsStringType(
       return false;
     }
   }
+  return true;
+}
+
+/** Whether some string value can satisfy the schema. */
+export function schemaAllowsStringType(
+  schema: unknown,
+  seen = new Set<object>()
+): boolean {
+  const unwrapped = unwrapJsonSchema(schema);
+  if (unwrapped === false) {
+    return false;
+  }
+  const s = asRecord(unwrapped);
+  if (!s) {
+    return true;
+  }
+  if (seen.has(s)) {
+    return false;
+  }
+  seen.add(s);
+  if ("const" in s && typeof s.const !== "string") {
+    return false;
+  }
+  if (Array.isArray(s.enum) && !s.enum.some((v) => typeof v === "string")) {
+    return false;
+  }
+  if ("not" in s && notSchemaForbidsAllStrings(s.not, new Set(seen))) {
+    return false;
+  }
+  const t = s.type;
   if (t !== undefined) {
+    const typeAllowsString =
+      t === "string" || (Array.isArray(t) && t.includes("string"));
+    if (!typeAllowsString) {
+      return false;
+    }
+  }
+  if (!combinatorsAllowStringType(s, seen)) {
+    return false;
+  }
+  if ("const" in s || Array.isArray(s.enum) || t !== undefined) {
     return true;
   }
   return getSchemaType(s) === undefined;

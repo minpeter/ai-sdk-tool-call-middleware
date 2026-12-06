@@ -98,6 +98,52 @@ describe("nullable schema shapes", () => {
     expect(coerceBySchema("", circ)).toBeNull();
     expect(coerceBySchema("hello", circ)).toBe("hello");
   });
+
+  it("handles boolean false, not:string, and conflicting type+enum in nullable unions", () => {
+    expect(coerceBySchema("", { anyOf: [{ type: "null" }, false] })).toBeNull();
+    expect(
+      coerceBySchema("", {
+        anyOf: [{ type: "null" }, { allOf: [{ jsonSchema: false }] }],
+      })
+    ).toBeNull();
+    expect(
+      coerceBySchema("", {
+        anyOf: [{ type: "null" }, { not: { type: "string" } }],
+      })
+    ).toBeNull();
+    expect(
+      coerceBySchema("", {
+        anyOf: [{ type: "null" }, { type: "number", enum: ["1", 1] }],
+      })
+    ).toBeNull();
+  });
+
+  it("stops unwrapping nullable branches at non-nullable intermediate schemas", () => {
+    const numberSchema = {
+      anyOf: [
+        { type: "null" },
+        {
+          type: "number",
+          anyOf: [{ type: "string" }, { type: "null" }],
+        },
+      ],
+    };
+    expect(coerceBySchema("42", numberSchema)).toBe(42);
+    expect(coerceBySchema("null", numberSchema)).toBeNull();
+
+    const enumSchema = {
+      anyOf: [
+        { type: "null" },
+        {
+          type: "string",
+          enum: ["in progress", "done"],
+          anyOf: [{ type: "string" }, { type: "null" }],
+        },
+      ],
+    };
+    expect(coerceBySchema("in\n  progress", enumSchema)).toBe("in progress");
+    expect(coerceBySchema("null", enumSchema)).toBeNull();
+  });
 });
 
 describe("schemaAllowsNull", () => {

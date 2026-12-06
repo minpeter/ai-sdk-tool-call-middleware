@@ -266,7 +266,9 @@ function resolveAcyclicNullableBranch(u: Record<string, unknown>): unknown {
       return undefined;
     }
     seen.add(unwrapped);
-    const next = nullableBranch(unwrapped as Record<string, unknown>);
+    const next = schemaAllowsNull(unwrapped)
+      ? nullableBranch(unwrapped as Record<string, unknown>)
+      : undefined;
     if (next === undefined) {
       return unwrapped;
     }

@@ -1154,6 +1154,36 @@ describe("tool-call coercion regression coverage", () => {
         `${"<tool_call ".repeat(2000)}>__proto__: 1`
       )
     ).toBe(true);
+    // Unicode XML tag names, quoted `>` in attributes, XML comments, and adjacent CDATA.
+    expect(
+      toolCallTextHasPrototypeSensitiveKey("<도구>__proto__: 1</도구>")
+    ).toBe(true);
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        '<edit><payload attr="1 > 2">__proto__: 1</payload></edit>'
+      )
+    ).toBe(true);
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        "<edit><payload><!-- comment -->__proto__: 1</payload></edit>"
+      )
+    ).toBe(true);
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        "<edit><payload><![CDATA[]]><![CDATA[__proto__: 1]]></payload></edit>"
+      )
+    ).toBe(true);
+    // Bare CR without LF does not count as structured newline evidence.
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        "<unit>constructor:\rordinary text</unit>"
+      )
+    ).toBe(false);
+    expect(
+      toolCallTextHasPrototypeSensitiveKey(
+        "<unit>constructor:\r\nordinary text</unit>"
+      )
+    ).toBe(true);
   });
 
   it("scans pathological repeated markers and >constructor: inputs in linear work", () => {
@@ -1227,6 +1257,16 @@ describe("tool-call coercion regression coverage", () => {
       [
         ">constructor: followed by spaces",
         `<a >constructor:${" ".repeat(4000)}X`,
+        false,
+      ],
+      [
+        "LF-only multi-line blocked constructor lines",
+        "<a>constructor: x<b\na: 1\n".repeat(1500),
+        false,
+      ],
+      [
+        "repeated unclosed comments after tags",
+        `${"<a><!-- ".repeat(1500)}constructor`,
         false,
       ],
     ];

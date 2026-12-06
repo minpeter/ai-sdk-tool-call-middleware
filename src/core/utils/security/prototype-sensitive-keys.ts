@@ -1,5 +1,6 @@
 import { parse as parseRJSON } from "../../../rjson";
 import { PROTOTYPE_SENSITIVE_KEYS } from "../../../shared/prototype-keys";
+import { xmlNameEndAt } from "../../../shared/xml-name";
 import {
   decodeJsonUnicodeEscapes,
   decodeStructuredTextEscapes,
@@ -11,7 +12,6 @@ const PROTOTYPE_SENSITIVE_JSON_KEY_TEXT_REGEX =
   /\\?["'](?:__proto__|constructor|prototype)\\?["']\s*:|[{,]\s*(?:__proto__|constructor|prototype)\s*:/;
 const PROTOTYPE_SENSITIVE_TEXT_REGEX =
   /\\?["'](?:__proto__|constructor|prototype)\\?["']\s*:|[{,]\s*(?:__proto__|constructor|prototype)\s*:|<\s*(?:__proto__|constructor|prototype)(?:\s|>|\/|$)|<\s*(?:parameter|param|argument|arg)\s*=\s*["']?(?:__proto__|constructor|prototype)(?:["']?\s|["']?\s*\/?>|$)|<\s*(?:parameter|param|argument|arg)\b(?=[^>]*\bname\s*=\s*(?:"\s*(?:__proto__|constructor|prototype)\s*"|'\s*(?:__proto__|constructor|prototype)\s*'|(?:__proto__|constructor|prototype)(?=[\s/>]|$)))|<\s*(?:parameter|param|argument|arg)\s*>\s*(?:__proto__|constructor|prototype)\s*<\s*\/\s*(?:parameter|param|argument|arg)\s*>/i;
-const PROTOTYPE_SENSITIVE_XML_OPEN_HEAD_REGEX = /<\s*[A-Za-z_][\w.:-]*\b/;
 const XML_TEXT_PROTOTYPE_KEY_AT_REGEX =
   /(__proto__|constructor|prototype)\s*:/iy;
 const XML_TEXT_NEXT_LINE_YAML_KEY_AT_REGEX =
@@ -176,24 +176,57 @@ function readXmlTextKeyLineCache(
   }
   const contentEnd =
     lineEnd > 0 && text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd;
-  const lastBlocker = Math.max(
-    text.lastIndexOf("<", contentEnd - 1),
-    text.lastIndexOf("\r", contentEnd - 1)
-  );
+  let lastBlocker = -1;
+  for (let i = contentEnd - 1; i >= valStart; i -= 1) {
+    const ch = text[i];
+    if (ch === "<" || ch === "\r") {
+      lastBlocker = i;
+      break;
+    }
+  }
   return { lastBlocker, lineEnd, nextLineHasYamlKey: true };
+}
+
+function skipLeadingXmlNoise(
+  text: string,
+  from: number,
+  findCommentClose: (at: number) => number
+): number | null {
+  let cursor = skipWhitespaceChars(text, from);
+  while (cursor < text.length) {
+    if (text.startsWith("<!--", cursor)) {
+      const close = findCommentClose(cursor + 4);
+      if (close === -1) {
+        return null;
+      }
+      cursor = skipWhitespaceChars(text, close + 3);
+      continue;
+    }
+    if (
+      text[cursor] === "<" &&
+      text.slice(cursor, cursor + 9).toLowerCase() === "<![cdata["
+    ) {
+      cursor = skipWhitespaceChars(text, cursor + 9);
+      continue;
+    }
+    if (text.startsWith("]]>", cursor)) {
+      cursor = skipWhitespaceChars(text, cursor + 3);
+      continue;
+    }
+    break;
+  }
+  return cursor;
 }
 
 function xmlTextKeyFollowsGt(
   text: string,
   gtIndex: number,
-  getLineCache: (valStart: number) => XmlTextKeyLineCache
+  getLineCache: (valStart: number) => XmlTextKeyLineCache,
+  findCommentClose: (at: number) => number
 ): boolean {
-  let cursor = skipWhitespaceChars(text, gtIndex + 1);
-  if (
-    text[cursor] === "<" &&
-    text.slice(cursor, cursor + 9).toLowerCase() === "<![cdata["
-  ) {
-    cursor = skipWhitespaceChars(text, cursor + 9);
+  const cursor = skipLeadingXmlNoise(text, gtIndex + 1, findCommentClose);
+  if (cursor === null) {
+    return false;
   }
   XML_TEXT_PROTOTYPE_KEY_AT_REGEX.lastIndex = cursor;
   const keyMatch = XML_TEXT_PROTOTYPE_KEY_AT_REGEX.exec(text);
@@ -212,7 +245,7 @@ function xmlTextKeyFollowsGt(
   }
   const nextChar = text[valStart];
   if (
-    nextChar === "\r" ||
+    (nextChar === "\r" && text[valStart + 1] === "\n") ||
     nextChar === "\n" ||
     nextChar === "[" ||
     nextChar === "{" ||
@@ -225,16 +258,21 @@ function xmlTextKeyFollowsGt(
   return lineCache.nextLineHasYamlKey && lineCache.lastBlocker < valStart;
 }
 
+function openTagNameEndAfterLt(text: string, ltIndex: number): number {
+  const nameStart = skipWhitespaceChars(text, ltIndex + 1);
+  const nameEnd = xmlNameEndAt(text, nameStart);
+  return nameEnd > nameStart ? nameEnd : -1;
+}
+
 /**
- * Linear-time equivalent of matching `<\s*[A-Za-z_][\w.:-]*\b[^>]*>` followed
- * by a prototype-sensitive structured key. Scans `>` left-to-right over
- * disjoint pre-`>` slices and caches line-end metadata once per line, keeping
- * malformed `<` openings covered while guaranteeing O(N) time on repeated
- * `<tool_call `, bare `>`, and `>constructor:` inputs.
+ * Linear-time XML open-tag + prototype-sensitive text key scanner.
+ * Scans `<tag ...>` left-to-right (supporting Unicode tag names, quoted `>` in
+ * attributes, XML comments, and adjacent CDATA sections) and caches per-line
+ * metadata once per line so repeated `<tool_call `, bare `>`, `>constructor:`,
+ * and LF-only multi-line inputs all run in O(N) time.
  */
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: single-pass O(N) XML open-tag scanner with attribute quote, comment, and line-cache tracking.
 function hasPrototypeSensitiveXmlTextKey(text: string): boolean {
-  let prevGt = -1;
-  let gt = text.indexOf(">", 0);
   let lineCacheStart = -1;
   let lineCache: XmlTextKeyLineCache | null = null;
   const getLineCache = (valStart: number): XmlTextKeyLineCache => {
@@ -249,17 +287,111 @@ function hasPrototypeSensitiveXmlTextKey(text: string): boolean {
     lineCache = readXmlTextKeyLineCache(text, valStart);
     return lineCache;
   };
-  while (gt !== -1) {
-    if (
-      PROTOTYPE_SENSITIVE_XML_OPEN_HEAD_REGEX.test(
-        text.slice(prevGt + 1, gt)
-      ) &&
-      xmlTextKeyFollowsGt(text, gt, getLineCache)
-    ) {
-      return true;
+
+  let lastCommentClose: number | undefined;
+  let cachedCommentFrom = -1;
+  let cachedCommentClose = -1;
+  const findCommentClose = (from: number): number => {
+    if (lastCommentClose === undefined) {
+      lastCommentClose = text.lastIndexOf("-->");
     }
-    prevGt = gt;
-    gt = text.indexOf(">", gt + 1);
+    if (lastCommentClose < from) {
+      return -1;
+    }
+    if (
+      cachedCommentFrom !== -1 &&
+      from >= cachedCommentFrom &&
+      from <= cachedCommentClose
+    ) {
+      return cachedCommentClose;
+    }
+    const close = text.indexOf("-->", from);
+    cachedCommentFrom = from;
+    cachedCommentClose = close;
+    return close;
+  };
+
+  let lastDoubleQuote: number | undefined;
+  let lastSingleQuote: number | undefined;
+  const hasClosingQuote = (quote: '"' | "'", at: number): boolean => {
+    if (quote === '"') {
+      if (lastDoubleQuote === undefined) {
+        lastDoubleQuote = text.lastIndexOf('"');
+      }
+      return lastDoubleQuote > at;
+    }
+    if (lastSingleQuote === undefined) {
+      lastSingleQuote = text.lastIndexOf("'");
+    }
+    return lastSingleQuote > at;
+  };
+
+  let pos = 0;
+  let inOpenTag = false;
+  let tagQuote: '"' | "'" | null = null;
+  while (pos < text.length) {
+    if (!inOpenTag) {
+      const lt = text.indexOf("<", pos);
+      if (lt === -1) {
+        break;
+      }
+      if (text.startsWith("<!--", lt)) {
+        const close = findCommentClose(lt + 4);
+        pos = close === -1 ? text.length : close + 3;
+        continue;
+      }
+      const nameEnd = openTagNameEndAfterLt(text, lt);
+      if (nameEnd !== -1) {
+        inOpenTag = true;
+        tagQuote = null;
+        pos = nameEnd;
+        continue;
+      }
+      pos = lt + 1;
+      continue;
+    }
+
+    const ch = text[pos];
+    if (tagQuote !== null) {
+      if (ch === tagQuote) {
+        tagQuote = null;
+      } else if (
+        ch === ">" &&
+        xmlTextKeyFollowsGt(text, pos, getLineCache, findCommentClose)
+      ) {
+        return true;
+      }
+      pos += 1;
+      continue;
+    }
+
+    if ((ch === '"' || ch === "'") && hasClosingQuote(ch, pos)) {
+      tagQuote = ch;
+      pos += 1;
+      continue;
+    }
+    if (ch === ">") {
+      if (xmlTextKeyFollowsGt(text, pos, getLineCache, findCommentClose)) {
+        return true;
+      }
+      inOpenTag = false;
+      pos += 1;
+      continue;
+    }
+    if (ch === "<") {
+      if (text.startsWith("<!--", pos)) {
+        inOpenTag = false;
+        const close = findCommentClose(pos + 4);
+        pos = close === -1 ? text.length : close + 3;
+        continue;
+      }
+      const nameEnd = openTagNameEndAfterLt(text, pos);
+      if (nameEnd !== -1) {
+        pos = nameEnd;
+        continue;
+      }
+    }
+    pos += 1;
   }
   return false;
 }
