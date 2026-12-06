@@ -14,6 +14,7 @@ import { resolveGlm5ToolName } from "./name-resolution";
 import { extractRawGlm5ToolName, scanGlm5StructuralTags } from "./tag-scanning";
 import { parseGlm5TaggedArguments } from "./tagged-arguments";
 import { createGlm5Args } from "./value-parsing";
+import { parseXmlFallbackGlm5CallBody } from "./xml-call-recovery";
 
 interface Glm5CallBodyOptions {
   /**
@@ -102,6 +103,43 @@ function endsAtToolCallClose(options: Glm5CallBodyOptions): boolean {
   return options.closedBody ?? options.complete;
 }
 
+function resolveTaglessGlm5Arguments(options: {
+  args: Record<string, unknown>;
+  argsStart: number;
+  callOptions: Glm5CallBodyOptions;
+  recoveries: string[];
+  schema: unknown;
+}):
+  | { kind: "continue"; consumedUntil: number }
+  | { kind: "snapshot"; snapshot: Glm5CallSnapshot | null } {
+  const { callOptions } = options;
+  const hasTrailingBody =
+    callOptions.body.slice(options.argsStart).trim().length > 0;
+  if (!callOptions.complete) {
+    return hasTrailingBody
+      ? { kind: "snapshot", snapshot: null }
+      : { kind: "continue", consumedUntil: options.argsStart };
+  }
+
+  const fallbackResult = appendJsonFallbackGlm5Args({
+    args: options.args,
+    body: callOptions.body,
+    from: options.argsStart,
+    recoveries: options.recoveries,
+    schema: options.schema,
+  });
+  if (fallbackResult === "rejected") {
+    return { kind: "snapshot", snapshot: null };
+  }
+  if (fallbackResult === "none" && hasTrailingBody) {
+    return {
+      kind: "snapshot",
+      snapshot: parseXmlFallbackGlm5CallBody(callOptions),
+    };
+  }
+  return { kind: "continue", consumedUntil: callOptions.body.length };
+}
+
 export function parseGlm5CallBody(
   options: Glm5CallBodyOptions
 ): Glm5CallSnapshot | null {
@@ -129,7 +167,9 @@ export function parseGlm5CallBody(
   }
   const resolution = resolveCallName(extractedName.rawName, options);
   if (!resolution) {
-    return null;
+    return tags.length === 0 && options.complete
+      ? parseXmlFallbackGlm5CallBody(options)
+      : null;
   }
   const { toolName } = resolution;
 
@@ -170,24 +210,18 @@ export function parseGlm5CallBody(
     recoveries.push("recovered-stray-empty-arg-value-close");
   }
 
-  if (tags.length === 0 && options.complete) {
-    const fallbackResult = appendJsonFallbackGlm5Args({
+  if (tags.length === 0) {
+    const tagless = resolveTaglessGlm5Arguments({
       args,
-      body: options.body,
-      from: extractedName.argsStart,
+      argsStart: extractedName.argsStart,
+      callOptions: options,
       recoveries,
       schema,
     });
-    if (fallbackResult === "rejected") {
-      return null;
+    if (tagless.kind === "snapshot") {
+      return tagless.snapshot;
     }
-    if (
-      fallbackResult === "none" &&
-      options.body.slice(extractedName.argsStart).trim().length > 0
-    ) {
-      return null;
-    }
-    consumedUntil = options.body.length;
+    ({ consumedUntil } = tagless);
   }
 
   if (options.complete && options.body.slice(consumedUntil).trim().length > 0) {

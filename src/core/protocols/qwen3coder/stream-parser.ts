@@ -316,6 +316,23 @@ export function createQwen3CoderStreamParser({
         if (!callState) {
           return;
         }
+        if (!(callState.toolName || callState.hasEmittedStart)) {
+          const combined = callState.buffer + toolCall.innerBuffer;
+          const masked = maskCdataSections(combined, finishing);
+          const callMatch =
+            QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE.exec(masked);
+          const closeMatch =
+            QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(masked);
+          if (
+            callMatch &&
+            (!closeMatch || callMatch.index < closeMatch.index)
+          ) {
+            toolCall.mode = "multi";
+            toolCall.activeCall = null;
+            toolCall.innerBuffer = combined.slice(callMatch.index);
+            continue;
+          }
+        }
 
         const { done, remainder } = consumeCall(
           controller,

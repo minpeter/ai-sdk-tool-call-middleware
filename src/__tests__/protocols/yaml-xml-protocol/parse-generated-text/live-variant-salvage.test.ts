@@ -416,4 +416,51 @@ content:${contentWithTrailingSpaces}
       expect(JSON.parse(call?.input ?? "{}")).toEqual(expected);
     }
   });
+
+  it("keeps non-JSON <tool_call><function=...> prose blocks as text with generate/stream parity (live k-exaone-v2.5)", async () => {
+    const p = yamlXmlProtocol();
+    const text = [
+      "<tool_call>",
+      "<function=write_file>",
+      "...",
+      "</function>",
+      "</tool_call>",
+      "No, not here. Use YAML tags directly:",
+      "<write_file>",
+      "path: app.js",
+      "content: console.log(1);",
+      "</write_file>",
+    ].join("\n");
+
+    const genCalls = p
+      .parseGeneratedText({ text, tools: writeFileTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => ({
+        toolName: part.toolName,
+        input: JSON.parse(part.input),
+      }));
+
+    expect(genCalls).toEqual([
+      {
+        toolName: "write_file",
+        input: { path: "app.js", content: "console.log(1);" },
+      },
+    ]);
+
+    for (const chunkSize of [1, 7, text.length]) {
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          p.createStreamParser({ tools: writeFileTools })
+        )
+      );
+      const streamedCalls = out
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }));
+      expect(streamedCalls).toEqual(genCalls);
+    }
+  });
 });

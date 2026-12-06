@@ -5,10 +5,7 @@ import type {
 import { xmlNameCharsEndAt } from "../../../shared/xml-name";
 import { addTextSegment } from "../../utils/primitives/protocol-utils";
 import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
-import {
-  recoverMarkupOnlyForeignToolCalls,
-  recoverToolCallFromJsonCandidates,
-} from "../../utils/recovery/generated-text-json-recovery";
+import { recoverMarkupOnlyForeignToolCalls } from "../../utils/recovery/generated-text-json-recovery";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 
 const FOREIGN_SALVAGE_MARKUP_ONLY_RE = /^\s*(?:<[^<>\n]*>\s*)*$/;
@@ -211,15 +208,40 @@ export function createForeignBlockFinder(text: string): ForeignBlockFinder {
   };
 }
 
+function isForeignJsonToolCallBlock(block: string): boolean {
+  const lower = lowerAsciiForMarkers(block);
+  if (!lower.startsWith(FOREIGN_TOOL_CALL_OPEN_MARKER)) {
+    return false;
+  }
+  const afterMarker = FOREIGN_TOOL_CALL_OPEN_MARKER.length;
+  if (!isForeignToolCallOpenAt(lower, 0)) {
+    return false;
+  }
+  const tagEnd = lower.indexOf(">", afterMarker);
+  if (tagEnd === -1) {
+    return false;
+  }
+  const payloadStart = skipWhitespaceInLowercaseText(lower, tagEnd + 1);
+  if (payloadStart >= block.length) {
+    return false;
+  }
+  const ch = block[payloadStart];
+  return ch === "{" || ch === "[";
+}
+
 /**
  * Runs the shared JSON recovery over a foreign block and applies the
- * strictness gate: at least one call must resolve and any leftover text must
+ * strictness gate: the block must open a JSON payload (matching stream
+ * holdback), at least one call must resolve, and any leftover text must
  * be markup-only. Returns null when the block should stay plain text.
  */
 export function recoverGatedForeignCalls(
   block: string,
   tools: LanguageModelV4FunctionTool[]
 ): ForeignToolCallPart[] | null {
+  if (!isForeignJsonToolCallBlock(block)) {
+    return null;
+  }
   return recoverMarkupOnlyForeignToolCalls(
     block,
     tools,
@@ -241,21 +263,31 @@ export function addTextOrForeignToolCalls(
   if (segment.length === 0) {
     return;
   }
-  if (!FOREIGN_TOOL_CALL_BLOCK_RE.test(segment)) {
-    addTextSegment(segment, processedElements);
-    return;
-  }
-  const recovered = recoverToolCallFromJsonCandidates(segment, tools);
-  if (!recovered?.some((part) => part.type === "tool-call")) {
-    addForeignFallbackText(segment, processedElements);
-    return;
-  }
-  for (const part of recovered) {
-    if (part.type === "text") {
-      addForeignFallbackText(part.text, processedElements);
-    } else {
-      processedElements.push(part);
+  const lower = lowerAsciiForMarkers(segment);
+  let cursor = 0;
+
+  while (cursor < segment.length) {
+    const relStart = findForeignToolCallOpenStart(lower.slice(cursor));
+    if (relStart === -1) {
+      addTextSegment(segment.slice(cursor), processedElements);
+      return;
     }
+    const start = cursor + relStart;
+    if (start > cursor) {
+      addTextSegment(segment.slice(cursor, start), processedElements);
+    }
+    const closeMatch = FOREIGN_TOOL_CALL_CLOSE_RE.exec(lower.slice(start));
+    const end = closeMatch
+      ? start + closeMatch.index + closeMatch[0].length
+      : segment.length;
+    const block = segment.slice(start, end);
+    const calls = recoverGatedForeignCalls(block, tools);
+    if (calls) {
+      processedElements.push(...calls);
+    } else if (!toolCallTextHasPrototypeSensitiveKey(block)) {
+      addTextSegment(block, processedElements);
+    }
+    cursor = end;
   }
 }
 

@@ -16,6 +16,29 @@ import {
   stableQwen3CoderParamValuePrefix,
 } from "./value-decoding";
 
+export type Qwen3CoderToolParserParamTagParseResult =
+  | {
+      kind: "match";
+      start: number;
+      end: number;
+      name: string;
+      value: string;
+      truncated?: true;
+    }
+  | {
+      kind: "partial";
+      start: number;
+      openEnd: number | null;
+      name?: string;
+      value?: string;
+      truncated?: true;
+    }
+  | {
+      kind: "skip";
+      start: number;
+      end: number;
+    };
+
 const attrValueRegExpCache = new Map<string, RegExp>();
 
 export function findTagEndIndex(
@@ -23,20 +46,26 @@ export function findTagEndIndex(
   startIndex: number
 ): number | null {
   let quote: '"' | "'" | null = null;
+  let lastNonWs = "";
   for (let i = startIndex; i < text.length; i += 1) {
     const ch = text[i] ?? "";
     if (quote) {
       if (ch === quote) {
         quote = null;
+        lastNonWs = ch;
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if ((ch === '"' || ch === "'") && lastNonWs === "=") {
       quote = ch;
+      lastNonWs = ch;
       continue;
     }
     if (ch === ">") {
       return i;
+    }
+    if (!isAsciiWhitespace(ch)) {
+      lastNonWs = ch;
     }
   }
   return null;
@@ -76,7 +105,15 @@ export function parseShorthandValue(
     }
     i += 1;
   }
-  const value = openTag.slice(start, i);
+  let value = openTag.slice(start, i);
+  if (
+    value.length > 1 &&
+    (value.endsWith('"') || value.endsWith("'")) &&
+    !value.startsWith('"') &&
+    !value.startsWith("'")
+  ) {
+    value = value.slice(0, -1);
+  }
   return value.length > 0 ? value : null;
 }
 
@@ -276,6 +313,12 @@ export function findUnclosedParamBoundaryIndex(
       allowEndOfString
     ),
     indexOfTagOpenWithBoundary(lowerText, valueStart, "arg", allowEndOfString),
+    indexOfTagOpenWithBoundary(
+      lowerText,
+      valueStart,
+      "arg_key",
+      allowEndOfString
+    ),
     callCloseIndex,
     findClosingTagStartWithBoundary(
       lowerText,

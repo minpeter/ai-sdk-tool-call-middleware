@@ -165,6 +165,9 @@ describe("community middleware prompt templates", () => {
     const text = String(out.prompt[0]?.content ?? "");
     expect(text).toContain("<location>San Francisco</location>");
     expect(text).toContain("<parameter_name>value</parameter_name>");
+    expect(text).toContain(
+      "never emit literal <tool_name> or <parameter_name>"
+    );
     expect(text).not.toMatch(PADDED_VALUE_RE);
   });
 

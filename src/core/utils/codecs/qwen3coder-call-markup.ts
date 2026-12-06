@@ -26,7 +26,7 @@ export const QWEN3CODER_VALUE_ELEMENT_WRAPPER_RE =
  * close) and CDATA openers.
  */
 const QWEN3CODER_STRUCTURAL_MARKUP_RE =
-  /<\s*\/?\s*(?:parameter|param|argument|arg|function|call|tool|invoke|tool_call)\b|<!\[CDATA\[/i;
+  /<\s*\/?\s*(?:parameter|param|argument|arg|arg_key|arg_value|function|call|tool|invoke|tool_call)\b|<!\[CDATA\[/i;
 
 /** Names the shorthand `<function=name>` form carries without quotes. */
 const QWEN3CODER_BARE_NAME_RE = /^[^\s<>/&"'=]+$/;

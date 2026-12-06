@@ -102,7 +102,7 @@ export function matchStreamCallOpenTag(
 export const QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE =
   /<\s*\/\s*tool_call\s*>/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE =
-  /<\s*(?!\/)\s*(name|tool_name|parameter|param|argument|arg)\b/i;
+  /<\s*(?!\/)\s*(name|tool_name|parameter|param|argument|arg|arg_key)\b/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_NAME_TAG_RE =
   /<\s*(name|tool_name)\b[^>]*>([\s\S]*?)<\s*\/\s*\1\s*>/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_SELF_CLOSING_TAG_RE = /\/\s*>$/;
@@ -299,6 +299,7 @@ const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "</param>",
   "</argument>",
   "</arg>",
+  "</arg_value>",
   "</function>",
   "</call>",
   "</tool>",
@@ -308,6 +309,8 @@ const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "<param=",
   "<argument=",
   "<arg=",
+  "<arg_key>",
+  "<arg_value>",
   "<![cdata[",
 ];
 

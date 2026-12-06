@@ -1,10 +1,12 @@
 import { escapeRegExp } from "../../../shared/regex";
 import { unescapeXml } from "../../../shared/xml-escape";
+import { parseQwen3CoderArgKeyValueParamTag } from "./arg-key-value-param";
 import {
   isAsciiWhitespace,
   QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES,
   skipAsciiWhitespace,
 } from "./call-syntax";
+import type { Qwen3CoderToolParserParamTagParseResult } from "./param-tag-primitives";
 import {
   findClosingTagEnd,
   findTagEndIndex,
@@ -17,37 +19,6 @@ import {
 } from "./param-tag-primitives";
 import type { Qwen3CoderParamValueKindOf } from "./value-decoding";
 import { untypedParamValueKind } from "./value-decoding";
-
-/**
- * Parse result for one parameter tag. With `allowEndOfString`, `truncated`
- * marks a parameter the text ends inside of: its value runs to the end with
- * no close tag and no structural boundary, its open tag never ends, or (for
- * a nameless `<parameter>NAME</parameter>value` tag) its name never closes.
- * Callers that know the text is the end of the model output drop such calls.
- * `lowerText` must be a CDATA-masked lowercase copy of `text`.
- */
-export type Qwen3CoderToolParserParamTagParseResult =
-  | {
-      kind: "match";
-      start: number;
-      end: number;
-      name: string;
-      value: string;
-      truncated?: true;
-    }
-  | {
-      kind: "partial";
-      start: number;
-      openEnd: number | null;
-      name?: string;
-      value?: string;
-      truncated?: true;
-    }
-  | {
-      kind: "skip";
-      start: number;
-      end: number;
-    };
 
 function parseQwen3CoderToolParserParamName(
   openTag: string,
@@ -66,7 +37,12 @@ function parseQwen3CoderToolParserParamTagNameLower(
   startIndex: number,
   schemaParamNames?: Map<string, string> | null
 ):
-  | { kind: "match"; tagNameLower: string; isSchemaParam: boolean }
+  | {
+      kind: "match";
+      tagNameLower: string;
+      isSchemaParam: boolean;
+      isArgKeyPair?: true;
+    }
   | { kind: "partial" }
   | null {
   let i = skipAsciiWhitespace(lowerText, startIndex + 1);
@@ -92,6 +68,14 @@ function parseQwen3CoderToolParserParamTagNameLower(
   }
   if (schemaParamNames?.has(tagNameLower)) {
     return { kind: "match", tagNameLower, isSchemaParam: true };
+  }
+  if (tagNameLower === "arg_key") {
+    return {
+      kind: "match",
+      tagNameLower,
+      isSchemaParam: false,
+      isArgKeyPair: true,
+    };
   }
   return null;
 }
@@ -429,6 +413,19 @@ export function parseQwen3CoderToolParserParamTagAt(
       openEnd,
       tagNameLower,
       paramName: options?.schemaParamNames?.get(tagNameLower) ?? tagNameLower,
+      selfClosing: openTag.trimEnd().endsWith("/>"),
+      allowEndOfString: options?.allowEndOfString === true,
+      callEndTagNameLower: options?.callEndTagNameLower,
+      schemaParamNames: options?.schemaParamNames,
+      valueKindOf,
+    });
+  }
+  if (tagNameParse.isArgKeyPair) {
+    return parseQwen3CoderArgKeyValueParamTag({
+      text,
+      lowerText,
+      startIndex,
+      openEnd,
       selfClosing: openTag.trimEnd().endsWith("/>"),
       allowEndOfString: options?.allowEndOfString === true,
       callEndTagNameLower: options?.callEndTagNameLower,
