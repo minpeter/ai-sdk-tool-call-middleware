@@ -121,7 +121,7 @@ export function emitPrefixDelta(params: EmitPrefixDeltaParams): boolean {
   });
 }
 
-export function emitPrefixDeltaWithEnqueue(
+function emitPrefixDeltaWithEnqueue(
   params: EmitPrefixDeltaWithEnqueueParams
 ): boolean {
   return emitDelta({

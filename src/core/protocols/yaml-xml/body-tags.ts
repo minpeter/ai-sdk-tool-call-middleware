@@ -4,9 +4,9 @@ import { XML_NAME_CHAR_SOURCE } from "../../../shared/xml-name";
 export const PARTIAL = -2;
 
 export const LF = 10;
-export const CR = 13;
-export const SPACE = 32;
-export const TAB = 9;
+const CR = 13;
+const SPACE = 32;
+const TAB = 9;
 export const LT = 60;
 export const GT = 62;
 export const SLASH = 47;
@@ -22,9 +22,9 @@ export const LBRACE = 123;
 export const RBRACE = 125;
 export const COMMA = 44;
 export const PIPE = 124;
-export const PLUS = 43;
-export const DIGIT_1 = 49;
-export const DIGIT_9 = 57;
+const PLUS = 43;
+const DIGIT_1 = 49;
+const DIGIT_9 = 57;
 
 export function isBlank(code: number): boolean {
   return code === SPACE || code === TAB || code === CR;
@@ -51,7 +51,7 @@ const MAX_TAG_BLANKS = 16;
 const NAME_CHAR_AT_REGEX = new RegExp(XML_NAME_CHAR_SOURCE, "uy");
 
 /** End of a tag gap's blanks, or -1 when the gap is too long to be a tag. */
-export function skipTagBlanks(text: string, from: number): number {
+function skipTagBlanks(text: string, from: number): number {
   let p = from;
   while (p < text.length && isBlank(text.charCodeAt(p))) {
     if (p - from >= MAX_TAG_BLANKS) {
@@ -62,7 +62,7 @@ export function skipTagBlanks(text: string, from: number): number {
   return p;
 }
 
-export function isNameCharAt(text: string, at: number): boolean {
+function isNameCharAt(text: string, at: number): boolean {
   NAME_CHAR_AT_REGEX.lastIndex = at;
   return NAME_CHAR_AT_REGEX.test(text);
 }
@@ -72,7 +72,7 @@ export function isNameCharAt(text: string, at: number): boolean {
  * there, or PARTIAL when the text ends before that is known. Reads at most
  * `name.length + 1` characters.
  */
-export function matchTagName(text: string, at: number, name: string): number {
+function matchTagName(text: string, at: number, name: string): number {
   if (text.length - at < name.length) {
     return name.startsWith(text.slice(at)) ? PARTIAL : -1;
   }

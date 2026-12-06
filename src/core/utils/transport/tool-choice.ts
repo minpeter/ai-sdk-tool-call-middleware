@@ -16,7 +16,7 @@ import { toolCallInputHasPrototypeSensitiveKey } from "../security/prototype-sen
  * `responseFormat: json`, so the whole content array is scanned instead of
  * only inspecting `content[0]`.
  */
-export function findFirstNonEmptyTextContent(
+function findFirstNonEmptyTextContent(
   content: LanguageModelV4Content[] | undefined
 ): string | undefined {
   const textParts = content?.filter(
@@ -40,7 +40,7 @@ function isJsonObjectText(text: string): boolean {
   }
 }
 
-export function findToolChoiceTextContent(
+function findToolChoiceTextContent(
   content: LanguageModelV4Content[] | undefined
 ): string | undefined {
   const textParts = content?.filter(

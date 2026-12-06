@@ -177,7 +177,7 @@ export function emitResolvedToolCall(
   } as LanguageModelV4StreamPart);
 }
 
-export function flushBuffer(state: StreamState, controller: StreamController) {
+function flushBuffer(state: StreamState, controller: StreamController) {
   if (state.buffer.length === 0) {
     return;
   }

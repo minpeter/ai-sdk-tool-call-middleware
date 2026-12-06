@@ -66,7 +66,7 @@ function skipWs(xmlContent: string, start: number, len: number): number {
 /**
  * Parse tag name starting at position i.
  */
-export function parseTagName(
+function parseTagName(
   xmlContent: string,
   i: number,
   len: number

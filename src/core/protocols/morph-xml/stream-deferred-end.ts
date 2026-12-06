@@ -1,6 +1,6 @@
 import { escapeRegExp } from "../../../shared/regex";
 
-export interface DeferredToolCallEnd {
+interface DeferredToolCallEnd {
   endIdx: number;
   endPos: number;
 }

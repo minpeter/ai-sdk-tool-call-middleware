@@ -18,7 +18,7 @@ const CDATA_CLOSE = "]]>";
  * removed. Sections and plain text concatenate in order; a section that is
  * never closed runs to the end of the text.
  */
-export function unwrapCdataSections(raw: string): string {
+function unwrapCdataSections(raw: string): string {
   let start = raw.indexOf(CDATA_OPEN);
   if (start === -1) {
     return raw;
@@ -56,7 +56,7 @@ function partialTokenSuffixLength(text: string, token: string): number {
  * partial `<![CDATA[` (outside a section) or partial `]]>` (inside one) is
  * held back until the next chunk decides what it is.
  */
-export function unwrapCdataSectionsPrefix(raw: string): string {
+function unwrapCdataSectionsPrefix(raw: string): string {
   let out = "";
   let cursor = 0;
   while (cursor < raw.length) {

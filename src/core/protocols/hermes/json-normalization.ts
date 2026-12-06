@@ -5,7 +5,7 @@ export function canonicalizeToolInput(argumentsValue: unknown): string {
   return JSON.stringify(argumentsValue ?? {});
 }
 
-export function stringifyParsedToolInput(args: unknown): string {
+function stringifyParsedToolInput(args: unknown): string {
   return args === null ? "null" : canonicalizeToolInput(args);
 }
 

@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "examples/parser-core/src/[0-9][0-9]-*.ts",
+    "examples/rxml-core/src/[0-9][0-9]-*.ts",
+    "benchmarks/glm-5.2-tool-calling/src/analyze.ts",
+    "benchmarks/glm-5.2-tool-calling/src/audit-live-glm5-parser-failures.ts",
+    "benchmarks/glm-5.2-tool-calling/src/openai-compat-bridge.ts",
+    "benchmarks/glm-5.2-tool-calling/src/openai-compat-bridge-vakra.ts",
+    "benchmarks/glm-5.2-tool-calling/src/pilot-mcpmark-offline.ts",
+    "benchmarks/glm-5.2-tool-calling/src/replay-glm5-reference-parsers.ts",
+    "benchmarks/glm-5.2-tool-calling/src/replay-provider-capture.ts",
+    "benchmarks/glm-5.2-tool-calling/src/run-ace.ts",
+    "benchmarks/glm-5.2-tool-calling/src/run-mcpmark.ts",
+    "benchmarks/glm-5.2-tool-calling/src/run.ts",
+    "benchmarks/glm-5.2-tool-calling/src/tau2-bridge.ts",
+    "benchmarks/glm-5.2-tool-calling/tau2/run-bridge.mjs"
+  ]
+}

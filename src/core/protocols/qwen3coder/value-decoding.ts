@@ -158,7 +158,7 @@ export const untypedParamValueKind: Qwen3CoderParamValueKindOf = () =>
  *   `array`/`object`, `enum`/`const`, or unions that may change JSON type or
  *   canonicalize quotes/whitespace on completion.
  */
-export type Qwen3CoderPartialProgressMode =
+type Qwen3CoderPartialProgressMode =
   | "defer"
   | "nullable-string"
   | "string"

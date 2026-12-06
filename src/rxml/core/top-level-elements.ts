@@ -9,7 +9,7 @@
 
 import { xmlNameEndAt } from "../../shared/xml-name";
 
-export interface TopLevelElement {
+interface TopLevelElement {
   /** Whether the element's closing tag (or `/>`) was found. */
   closed: boolean;
   /** Offset of the closing tag, or the end of the text when unclosed. */

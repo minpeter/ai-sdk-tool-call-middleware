@@ -35,7 +35,7 @@ const CDATA_OPEN = "<![CDATA[";
 const CDATA_CLOSE = "]]>";
 
 /** Wraps `text` in CDATA, splitting any `]]>` across two sections. */
-export function wrapInCdata(text: string): string {
+function wrapInCdata(text: string): string {
   return `${CDATA_OPEN}${text.split(CDATA_CLOSE).join("]]]]><![CDATA[>")}${CDATA_CLOSE}`;
 }
 
@@ -70,10 +70,7 @@ export function renderQwen3CoderTagOpen(
 }
 
 /** One `<parameter=name>` block holding an already-serialized value. */
-export function renderQwen3CoderParameter(
-  name: string,
-  valueText: string
-): string {
+function renderQwen3CoderParameter(name: string, valueText: string): string {
   return `${renderQwen3CoderTagOpen("parameter", name)}\n${renderQwen3CoderParamValueText(valueText)}\n</parameter>`;
 }
 

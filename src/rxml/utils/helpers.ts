@@ -6,7 +6,6 @@ import {
   escapeXml as sharedEscapeXml,
   escapeXmlMinimalAttr as sharedEscapeXmlMinimalAttr,
   escapeXmlMinimalText as sharedEscapeXmlMinimalText,
-  unescapeXml as sharedUnescapeXml,
 } from "../../shared/xml-escape";
 import { NAME_SPACER } from "../core/types";
 
@@ -98,8 +97,4 @@ export function escapeXmlMinimalAttr(
   wrapper: '"' | "'" = '"'
 ): string {
   return sharedEscapeXmlMinimalAttr(value, wrapper);
-}
-
-export function unescapeXml(text: string): string {
-  return sharedUnescapeXml(text);
 }
