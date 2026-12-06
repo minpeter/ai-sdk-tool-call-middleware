@@ -3,6 +3,7 @@ import type {
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
+import { readRawStringValuePrefix } from "../../../rxml/utils/raw-text";
 import { generateToolCallId } from "../../utils/primitives/id";
 import {
   createFlushTextHandler,
@@ -10,20 +11,23 @@ import {
   safeToolCallMetadataError,
   safeToolCallMetadataText,
 } from "../../utils/primitives/protocol-utils";
+import { createStreamJsonRecoveryTransform } from "../../utils/recovery/stream-json-recovery";
+import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import {
   emitFailedBufferedToolInputLifecycle,
   emitFinalizedBufferedToolInputLifecycle,
+  enqueueToolInputEndAndCall,
   isPrototypeSensitiveToolCallInputError,
   shouldEmitRawToolCallTextOnError,
   stringifyToolInputWithSchema,
 } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
+import { parseMorphXmlGeneratedText } from "./generated-text";
 import {
   findPotentialLinePrefixedToolCallStart,
   findStreamingLinePrefixedToolCall,
 } from "./line-prefixed-tool-call";
-import { hasNonWhitespaceTopLevelText } from "./progress-analysis";
 import { parseXmlContentForStreamProgressWithMeta } from "./stream-progress";
 import {
   emitMorphToolInputProgressDelta,
@@ -43,7 +47,14 @@ import {
   createProcessBufferHandler,
   getToolCallContent,
 } from "./stream-state-machine";
-import { findPotentialToolTagStart } from "./tool-call-finder";
+import {
+  unclosedToolBodyEnding,
+  withoutPartialClosingTag,
+} from "./tool-body-ending";
+import {
+  findPotentialToolTagStart,
+  findToolCallsWithFallbacks,
+} from "./tool-call-finder";
 
 export function createMorphXmlStreamParser({
   tools,
@@ -91,6 +102,10 @@ export function createMorphXmlStreamParser({
       lastProgressTrailingStringTag: null,
       pendingToolInputParts: [],
       scanCarry: "",
+      scanCarryDroppedLength: 0,
+      scanDepth: 0,
+      scanOpenTagTailLastNonWs: null,
+      scanSkipUntil: null,
       streamingValue: "",
       streamingValueArgsBase: null,
       streamingValueBodyStart: null,
@@ -193,7 +208,12 @@ export function createMorphXmlStreamParser({
         toolName: toolCall.name,
         args: {
           ...toolCall.streamingValueArgsBase,
-          [toolCall.lastProgressTrailingStringTag]: toolCall.streamingValue,
+          // Only the part the final value is sure to start with: text from
+          // the first entity on waits until the value is known to be raw
+          // (or fully escaped) or ends.
+          [toolCall.lastProgressTrailingStringTag]: readRawStringValuePrefix(
+            toolCall.streamingValue
+          ),
         },
         tools,
       });
@@ -275,6 +295,61 @@ export function createMorphXmlStreamParser({
     });
   };
 
+  const replayUnclosedOuterWithInnerClosedCalls = (
+    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
+    toolCall: StreamingToolCallState,
+    unclosedContent: string
+  ) => {
+    // An unclosed outer call containing a closed tool call matches generate's
+    // `keepUnclosedCallsOnlyAtEnd`: abort the outer call and replay the
+    // buffered text through the generated-text parser for full parity.
+    const rawOuter = `<${toolCall.name}>${unclosedContent}`;
+    emitFailedBufferedToolInputLifecycle({
+      bufferedParts: toolCall.pendingToolInputParts,
+      controller,
+      id: toolCall.toolCallId,
+      emitRawToolCallTextOnError: false,
+      endInputOnError: toolCall.hasEmittedStart,
+      hideBufferedInputOnError: true,
+    });
+    const replayed = parseMorphXmlGeneratedText({
+      text: rawOuter,
+      tools,
+      options,
+      parseOptions,
+    });
+    for (const part of replayed) {
+      if (part.type === "text") {
+        if (!toolCallTextHasPrototypeSensitiveKey(part.text)) {
+          flushText(controller, part.text);
+        }
+        continue;
+      }
+      if (part.type !== "tool-call") {
+        continue;
+      }
+      flushText(controller);
+      controller.enqueue({
+        type: "tool-input-start",
+        id: part.toolCallId,
+        toolName: part.toolName,
+      });
+      if (part.input.length > 0) {
+        controller.enqueue({
+          type: "tool-input-delta",
+          id: part.toolCallId,
+          delta: part.input,
+        });
+      }
+      enqueueToolInputEndAndCall({
+        controller,
+        id: part.toolCallId,
+        toolName: part.toolName,
+        input: part.input,
+      });
+    }
+  };
+
   const finalizeUnclosedToolCall = (
     controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
   ) => {
@@ -287,6 +362,27 @@ export function createMorphXmlStreamParser({
       buffer = "";
     }
     const unclosedContent = getToolCallContent(currentToolCall);
+    const rawOuter = `<${currentToolCall.name}>${unclosedContent}`;
+    const { toolCalls: fallbackCalls } = findToolCallsWithFallbacks(
+      rawOuter,
+      tools
+    );
+    const outerIsSoleKeptCall =
+      fallbackCalls.length === 1 &&
+      fallbackCalls[0]?.unclosed === true &&
+      fallbackCalls[0].startIndex === 0 &&
+      fallbackCalls[0].toolName === currentToolCall.name;
+    if (!outerIsSoleKeptCall) {
+      const outer = currentToolCall;
+      buffer = "";
+      currentToolCall = null;
+      replayUnclosedOuterWithInnerClosedCalls(
+        controller,
+        outer,
+        unclosedContent
+      );
+      return;
+    }
     emitToolInputProgress(controller, currentToolCall, {
       length: unclosedContent.length,
       get: () => unclosedContent,
@@ -301,13 +397,43 @@ export function createMorphXmlStreamParser({
 
     const toolSchema = getMorphToolSchema(tools, currentToolCall.name);
     flushText(controller);
+    // Same rule as the generate path: keep the call only when every argument
+    // element was closed and only the tool's closing tag is missing; a value
+    // cut off at finish never becomes a call.
+    const ending = unclosedToolBodyEnding(
+      unclosedContent,
+      currentToolCall.name,
+      toolSchema
+    );
+    if (ending === "text") {
+      // Text around the tag: prose mentioning the tool, not a call. As in
+      // generate, it stays text and nothing is reported.
+      emitFailedBufferedToolInputLifecycle({
+        bufferedParts: currentToolCall.pendingToolInputParts,
+        controller,
+        id: currentToolCall.toolCallId,
+        emitRawToolCallTextOnError: true,
+        endInputOnError: currentToolCall.hasEmittedStart,
+        rawToolCallText: `<${currentToolCall.name}>${unclosedContent}`,
+        emitRawText: (rawText) => {
+          flushText(controller, rawText);
+        },
+      });
+      buffer = "";
+      currentToolCall = null;
+      return;
+    }
     try {
-      if (hasNonWhitespaceTopLevelText(unclosedContent)) {
+      if (ending !== "complete") {
         throw new Error(
-          "Cannot reconcile unclosed XML tool call with top-level plain text."
+          "XML tool call ended before its last argument was closed."
         );
       }
-      const parsedResult = parse(unclosedContent, toolSchema, parseConfig);
+      const parsedResult = parse(
+        withoutPartialClosingTag(unclosedContent, currentToolCall.name),
+        toolSchema,
+        parseConfig
+      );
       const finalInput = stringifyToolInputWithSchema({
         toolName: currentToolCall.name,
         args: parsedResult,
@@ -376,7 +502,10 @@ export function createMorphXmlStreamParser({
     handleStreamingToolCallEnd,
   });
 
-  return new TransformStream({
+  const stream = new TransformStream<
+    LanguageModelV4StreamPart,
+    LanguageModelV4StreamPart
+  >({
     transform(chunk, controller) {
       if (chunk.type === "finish") {
         processBuffer(controller, true);
@@ -435,4 +564,13 @@ export function createMorphXmlStreamParser({
       }
     },
   });
+
+  if (tools.length === 0) {
+    return stream;
+  }
+  const recovery = createStreamJsonRecoveryTransform({ tools });
+  return {
+    writable: stream.writable,
+    readable: stream.readable.pipeThrough(recovery),
+  } as TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>;
 }

@@ -4,6 +4,8 @@ import {
   getSchemaType,
   unwrapJsonSchema,
 } from "../../../schema-coerce";
+import { isStringOrNullableStringSchema } from "../../../schema-coerce/nullable";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
 import {
   hasPrototypeSensitiveStructuralKey,
@@ -21,6 +23,11 @@ const PROTOTYPE_REFERENCE_SEGMENT_RE =
 const STRICT_JSON_OPTIONS = {
   duplicate: false,
   relaxed: false,
+  tolerant: false,
+} as const;
+const RELAXED_JSON_OPTIONS = {
+  duplicate: false,
+  relaxed: true,
   tolerant: false,
 } as const;
 
@@ -109,27 +116,150 @@ export function safeAssignGlm5Arg(
 }
 
 type ParsedGlm5Value =
-  | { ok: true; recovery?: "recovered-opaque-object-reference"; value: unknown }
+  | {
+      /** The value is a string that was decoded from XML-escaped text. */
+      decoded?: boolean;
+      ok: true;
+      recovery?:
+        | "recovered-opaque-object-reference"
+        | "recovered-relaxed-json-value";
+      value: unknown;
+    }
   | { ok: false };
 
-function parseStructuredGlm5Value(
+function finalizeStructuredGlm5Value(
+  parsed: unknown,
+  propertySchema: unknown,
+  recovery?: "recovered-relaxed-json-value"
+): ParsedGlm5Value {
+  const coerced = coerceBySchema(parsed, propertySchema);
+  if (
+    toolCallInputHasSchemaAwarePrototypeSensitiveValue(coerced, propertySchema)
+  ) {
+    return { ok: false };
+  }
+  return recovery
+    ? { ok: true, recovery, value: coerced }
+    : { ok: true, value: coerced };
+}
+
+function schemaAdmitsContainerType(
+  schema: unknown,
+  target: "object" | "array",
+  seen = new Set<object>()
+): boolean {
+  const unwrapped = unwrapJsonSchema(schema);
+  if (unwrapped === false) {
+    return false;
+  }
+  if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
+    return true;
+  }
+  const rec = unwrapped as Record<string, unknown>;
+  if (seen.has(rec)) {
+    return false;
+  }
+  seen.add(rec);
+  const { type } = rec;
+  if (
+    type !== undefined &&
+    type !== target &&
+    !(Array.isArray(type) && type.includes(target))
+  ) {
+    return false;
+  }
+  if (
+    Array.isArray(rec.allOf) &&
+    rec.allOf.length > 0 &&
+    !rec.allOf.every((b) => schemaAdmitsContainerType(b, target, new Set(seen)))
+  ) {
+    return false;
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = rec[key];
+    if (
+      Array.isArray(branches) &&
+      branches.length > 0 &&
+      !branches.some((b) => schemaAdmitsContainerType(b, target, new Set(seen)))
+    ) {
+      return false;
+    }
+  }
+  if (type !== undefined) {
+    return true;
+  }
+  const inferred = getSchemaType(rec);
+  return inferred === undefined || inferred === target;
+}
+
+function parseRelaxedGlm5Container(
   value: string,
   propertySchema: unknown
 ): ParsedGlm5Value {
-  try {
-    const parsed = parseRJSON(value, STRICT_JSON_OPTIONS);
-    const coerced = coerceBySchema(parsed, propertySchema);
-    return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
-      coerced,
-      propertySchema
+  const isObjectContainer = value.startsWith("{") && value.endsWith("}");
+  const isArrayContainer = value.startsWith("[") && value.endsWith("]");
+  if (
+    !(
+      (isObjectContainer &&
+        schemaAdmitsContainerType(propertySchema, "object")) ||
+      (isArrayContainer && schemaAdmitsContainerType(propertySchema, "array"))
     )
-      ? { ok: false }
-      : { ok: true, value: coerced };
+  ) {
+    return { ok: false };
+  }
+  try {
+    const parsed = parseRJSON(value, RELAXED_JSON_OPTIONS);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) !== isArrayContainer
+    ) {
+      return { ok: false };
+    }
+    return finalizeStructuredGlm5Value(
+      parsed,
+      propertySchema,
+      "recovered-relaxed-json-value"
+    );
   } catch {
     return { ok: false };
   }
 }
 
+function parseStructuredGlm5Value(
+  value: string,
+  propertySchema: unknown,
+  allowRelaxedContainer = false
+): ParsedGlm5Value {
+  try {
+    const parsed = parseRJSON(value, STRICT_JSON_OPTIONS);
+    return finalizeStructuredGlm5Value(parsed, propertySchema);
+  } catch {
+    return allowRelaxedContainer
+      ? parseRelaxedGlm5Container(value, propertySchema)
+      : { ok: false };
+  }
+}
+
+function checkedGlm5TextValue(
+  value: unknown,
+  decoded: boolean,
+  propertySchema: unknown
+): ParsedGlm5Value {
+  if (
+    toolCallInputHasSchemaAwarePrototypeSensitiveValue(value, propertySchema)
+  ) {
+    return { ok: false };
+  }
+  return decoded ? { decoded, ok: true, value } : { ok: true, value };
+}
+
+/**
+ * A complete `<arg_value>`. A value that is not JSON is the model's text,
+ * kept raw like the GLM chat template writes it, except that a value the
+ * model XML-escaped as a whole (`i &lt;= 10`) is decoded; see
+ * `decodeIfFullyXmlEscaped`. JSON values are never decoded.
+ */
 export function parseCompletedGlm5Value(
   rawValue: string,
   propertySchema: unknown,
@@ -142,14 +272,13 @@ export function parseCompletedGlm5Value(
     value: rawValue,
   });
   const schemaType = getSchemaType(propertySchema);
-  if (schemaType === "string") {
-    const value = coerceBySchema(normalized, propertySchema);
-    return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
-      value,
+  if (isStringOrNullableStringSchema(propertySchema)) {
+    const decoded = decodeIfFullyXmlEscaped(normalized);
+    return checkedGlm5TextValue(
+      coerceBySchema(decoded, propertySchema),
+      decoded !== normalized,
       propertySchema
-    )
-      ? { ok: false }
-      : { ok: true, value };
+    );
   }
   if (
     schemaType === "array" ||
@@ -159,7 +288,11 @@ export function parseCompletedGlm5Value(
     schemaType === "number" ||
     schemaType === "object"
   ) {
-    const parsed = parseStructuredGlm5Value(normalized.trim(), propertySchema);
+    const parsed = parseStructuredGlm5Value(
+      normalized.trim(),
+      propertySchema,
+      schemaType === "object" || schemaType === "array"
+    );
     if (parsed.ok) {
       return parsed;
     }
@@ -181,13 +314,14 @@ export function parseCompletedGlm5Value(
     (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
     (trimmed.startsWith("[") && trimmed.endsWith("]"))
   ) {
-    return parseStructuredGlm5Value(trimmed, propertySchema);
+    return parseStructuredGlm5Value(trimmed, propertySchema, true);
   }
-  const value = coerceBySchema(normalized, propertySchema);
-  return toolCallInputHasSchemaAwarePrototypeSensitiveValue(
-    value,
-    propertySchema
-  )
-    ? { ok: false }
-    : { ok: true, value };
+  // With no single declared type, the value is a string unless it reads as
+  // a number or a boolean; only a string is decoded.
+  const coerced = coerceBySchema(normalized, propertySchema);
+  if (typeof coerced !== "string") {
+    return checkedGlm5TextValue(coerced, false, propertySchema);
+  }
+  const decoded = decodeIfFullyXmlEscaped(coerced);
+  return checkedGlm5TextValue(decoded, decoded !== coerced, propertySchema);
 }

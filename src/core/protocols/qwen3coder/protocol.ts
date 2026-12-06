@@ -12,10 +12,7 @@
  * The wrapper-less OpenHands original shape is covered by `qwen3CoderProtocol`.
  */
 import type { LanguageModelV4ToolCall } from "@ai-sdk/provider";
-import {
-  escapeXmlMinimalAttr,
-  escapeXmlMinimalText,
-} from "../../../shared/xml-escape";
+import { renderQwen3CoderToolCall } from "../../utils/codecs/qwen3coder-call-markup";
 import { formatToolsWithPromptTemplate } from "../../utils/primitives/protocol-utils";
 import type { TCMProtocol } from "../protocol-interface";
 import { TOOL_CALL_BLOCK_RE } from "./call-syntax";
@@ -34,12 +31,18 @@ function parseToolCallInput(input: string | null | undefined): unknown {
   }
 }
 
-function toQwen3CoderToolParserParamText(value: unknown): string {
+/**
+ * Serializes one argument value for converted-text history so the parser
+ * reads it back as the same input (with schema coercion for non-strings):
+ * strings raw, arrays and objects as JSON, null as `null`, booleans as the
+ * native template's `True`/`False`.
+ */
+function toQwen3CoderParamText(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }
   if (value === null) {
-    return "None";
+    return "null";
   }
   if (typeof value === "boolean") {
     return value ? "True" : "False";
@@ -53,33 +56,17 @@ function toQwen3CoderToolParserParamText(value: unknown): string {
   return String(value);
 }
 
-function appendQwen3CoderToolParserParameter(
-  lines: string[],
-  key: string,
-  value: unknown
-): void {
-  const nameAttr = escapeXmlMinimalAttr(key, '"');
-  const text = escapeXmlMinimalText(toQwen3CoderToolParserParamText(value));
-  lines.push(`    <parameter="${nameAttr}">${text}</parameter>`);
-}
-
-function appendQwen3CoderToolParserArgs(lines: string[], args: unknown): void {
+function toQwen3CoderParameters(args: unknown): [string, string][] {
   if (args && typeof args === "object" && !Array.isArray(args)) {
-    for (const [key, value] of Object.entries(args)) {
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          appendQwen3CoderToolParserParameter(lines, key, item);
-        }
-      } else {
-        appendQwen3CoderToolParserParameter(lines, key, value);
-      }
-    }
-    return;
+    return Object.entries(args).map(([key, value]) => [
+      key,
+      toQwen3CoderParamText(value),
+    ]);
   }
-
   if (args !== undefined && args !== null && args !== "") {
-    appendQwen3CoderToolParserParameter(lines, "input", args);
+    return [["input", toQwen3CoderParamText(args)]];
   }
+  return [];
 }
 
 export const qwen3CoderProtocol = (): TCMProtocol => ({
@@ -88,15 +75,10 @@ export const qwen3CoderProtocol = (): TCMProtocol => ({
   },
 
   formatToolCall(toolCall: LanguageModelV4ToolCall): string {
-    const args = parseToolCallInput(toolCall.input);
-    const lines: string[] = ["<tool_call>"];
-    lines.push(
-      `  <function="${escapeXmlMinimalAttr(toolCall.toolName, '"')}">`
+    return renderQwen3CoderToolCall(
+      toolCall.toolName,
+      toQwen3CoderParameters(parseToolCallInput(toolCall.input))
     );
-    appendQwen3CoderToolParserArgs(lines, args);
-    lines.push("  </function>");
-    lines.push("</tool_call>");
-    return lines.join("\n");
   },
 
   parseGeneratedText(params) {

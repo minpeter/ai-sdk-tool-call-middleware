@@ -1,4 +1,5 @@
 import type { LanguageModelV4ToolCall } from "@ai-sdk/provider";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 
 function parseToolCallInput(input: unknown): unknown {
   if (typeof input !== "string") {
@@ -12,9 +13,22 @@ function parseToolCallInput(input: unknown): unknown {
   }
 }
 
+/**
+ * A string is written as is, like the GLM chat template writes it, unless
+ * the parser would take it for XML-escaped text and decode it (the literal
+ * `Tom &amp; Jerry`). Such a string has an `&` and every `&` starts an
+ * entity, so writing each `&` as `&amp;` gives text the parser decodes back
+ * to exactly that string.
+ */
+function formatStringArgumentValue(value: string): string {
+  return decodeIfFullyXmlEscaped(value) === value
+    ? value
+    : value.replaceAll("&", "&amp;");
+}
+
 function formatArgumentValue(value: unknown): string {
   if (typeof value === "string") {
-    return value;
+    return formatStringArgumentValue(value);
   }
   const serialized = JSON.stringify(value);
   return serialized === undefined ? "null" : serialized;

@@ -1,0 +1,92 @@
+<code_mode>
+  <js><![CDATA[
+const customer: any = await tools.getCustomer({ customerId: "c_42" });
+const ordersRes: any = await tools.getOrders({ customerId: "c_42" });
+
+function findValue(v: any, key: string): any {
+  if (v && typeof v === "object") {
+    if (key in v) return v[key];
+    for (const val of Object.values(v)) {
+      const found = findValue(val, key);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+function findFirst(v: any, keys: string[]): any {
+  for (const key of keys) {
+    const found = findValue(v, key);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function extractNumber(v: any, keys: string[]): number {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  if (v && typeof v === "object") {
+    for (const key of keys) {
+      if (key in v) {
+        const n = extractNumber(v[key], keys);
+        if (Number.isFinite(n)) return n;
+      }
+    }
+    for (const val of Object.values(v)) {
+      const n = extractNumber(val, keys);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return NaN;
+}
+
+let orders: any[] = [];
+if (Array.isArray(ordersRes)) {
+  orders = ordersRes;
+} else if (Array.isArray(ordersRes?.orders)) {
+  orders = ordersRes.orders;
+} else if (Array.isArray(ordersRes?.data)) {
+  orders = ordersRes.data;
+} else if (ordersRes && typeof ordersRes === "object") {
+  const found = Object.values(ordersRes).find(Array.isArray);
+  orders = Array.isArray(found) ? found : [];
+}
+
+const sum = orders.reduce((acc: number, o: any) => {
+  const total = Number(o?.total);
+  return acc + (total < 1000 && total > 0 ? total : 0);
+}, 0);
+
+const region = String(findFirst(customer, ["region", "shippingRegion", "customerRegion"]) ?? "");
+const shippingRes: any = await tools.getShippingRate({ region, weightKg: 3.5 });
+const shipping = extractNumber(shippingRes, [
+  "rate",
+  "shippingRate",
+  "shipping",
+  "price",
+  "cost",
+  "amount",
+  "value",
+  "total",
+]);
+
+const tier = String(findFirst(customer, ["tier", "customerTier", "discountTier"]) ?? "");
+const preDiscountTotal = sum + (Number.isFinite(shipping) ? shipping : 0);
+const discountRes: any = await tools.applyDiscount({ tier, amount: preDiscountTotal });
+const discounted = extractNumber(discountRes, [
+  "finalTotal",
+  "finalAmount",
+  "discountedTotal",
+  "discountedAmount",
+  "discounted",
+  "total",
+  "amount",
+  "value",
+  "result",
+]);
+const finalTotal = Number.isFinite(discounted) ? discounted : preDiscountTotal;
+const label = `Total: ${finalTotal}`;
+
+return { sum, shipping, finalTotal, label };
+  ]]></js>
+</code_mode>

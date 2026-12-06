@@ -514,5 +514,69 @@ describe("robust-xml parser", () => {
       expect(root.children[0].children).toEqual([]);
       expect(root.children[1].children).toEqual([]);
     });
+
+    it("preserves leading and trailing whitespace on string properties with bare '<' and escaped-quote HTML", () => {
+      const schema = z.toJSONSchema(
+        z.object({
+          path: z.string(),
+          code: z.string(),
+        })
+      );
+
+      const cases = [
+        "a < b\n",
+        "\n  a < b\n  ",
+        'const html = "<div class=\\"ok\\">a < b && c > d</div>";\n',
+        '\n  const s = "<div title=\\"don\'t\\">x</div>";\n  ',
+      ];
+
+      for (const code of cases) {
+        const xml = `<path>src/check.js</path>\n<code>${code}</code>`;
+        expect(parse(xml, schema)).toEqual({ path: "src/check.js", code });
+        expect(parse(xml, schema, { repair: true })).toEqual({
+          path: "src/check.js",
+          code,
+        });
+      }
+    });
+
+    it("does not double-restore a string value that starts with the placeholder prefix", () => {
+      const schema = z.toJSONSchema(
+        z.object({
+          first: z.string(),
+          second: z.string(),
+        })
+      );
+      const xml =
+        "<first>hello</first><second>__RXML_PLACEHOLDER_first_7_12__</second>";
+      expect(parse(xml, schema)).toEqual({
+        first: "hello",
+        second: "__RXML_PLACEHOLDER_first_7_12__",
+      });
+    });
+
+    it("preserves property order when JSON container elements precede XML properties", () => {
+      const schema = z.toJSONSchema(
+        z.object({
+          title: z.string(),
+          tags: z.array(z.string()),
+          meta: z.object({
+            draft: z.boolean(),
+            retries: z.number(),
+          }),
+          note: z.string(),
+        })
+      );
+      const xml =
+        '<title>Fix</title><tags>[]</tags><meta>{"draft":false,"retries":0}</meta><note>ok</note>';
+      const parsed = parse(xml, schema);
+      expect(parsed).toEqual({
+        title: "Fix",
+        tags: [],
+        meta: { draft: false, retries: 0 },
+        note: "ok",
+      });
+      expect(Object.keys(parsed)).toEqual(["title", "tags", "meta", "note"]);
+    });
   });
 });

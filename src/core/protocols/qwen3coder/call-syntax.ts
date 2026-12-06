@@ -5,15 +5,33 @@ import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
  * prefix handling shared by generated-text and streaming parsers.
  */
 export const TOOL_CALL_OPEN_RE = /<tool_call\b[^>]*>/i;
-export const TOOL_CALL_CLOSE_RE = /<\/tool_call\s*>/i;
-const TOOL_CALL_CLOSE_TRAILING_RE = /<\/tool_call\s*>\s*$/i;
+export const TOOL_CALL_CLOSE_RE = /<\s*\/\s*tool_call\s*>/i;
+const TOOL_CALL_CLOSE_GLOBAL_RE = /<\s*\/\s*tool_call\s*>/gi;
+const TOOL_CALL_CLOSE_TRAILING_RE = /<\s*\/\s*tool_call\s*>\s*$/i;
 export const TOOL_CALL_BLOCK_RE =
-  /<tool_call\b[^>]*>[\s\S]*?<\/tool_call\s*>/gi;
+  /<tool_call\b[^>]*>[\s\S]*?<\s*\/\s*tool_call\s*>/gi;
+
+export function findLastToolCallCloseIndex(masked: string): number {
+  TOOL_CALL_CLOSE_GLOBAL_RE.lastIndex = 0;
+  let lastIndex = -1;
+  let match = TOOL_CALL_CLOSE_GLOBAL_RE.exec(masked);
+  while (match !== null) {
+    lastIndex = match.index;
+    match = TOOL_CALL_CLOSE_GLOBAL_RE.exec(masked);
+  }
+  return lastIndex;
+}
 export const LEADING_CALL_CLOSE_TAG_RE =
   /^\s*<\s*\/\s*(?:tool_call|function|call|tool|invoke)\s*>/i;
 
+/**
+ * A closed call block. Its body may not contain another call opener: a model
+ * that omits `</function>` starts the next call there, so the unclosed call
+ * ends at that opener (parsed as an implicit block), as in the stream
+ * parser, instead of absorbing the next call's parameters.
+ */
 export const CALL_BLOCK_RE =
-  /<(call|function|tool|invoke)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  /<(call|function|tool|invoke)\b[^>]*>(?:(?!<\s*(?:call|function|tool|invoke)\b[^>]*>)[\s\S])*?<\/\1\s*>/gi;
 
 export const QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES = new Set([
   "parameter",
@@ -40,10 +58,105 @@ export const QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE =
   /<\s*(?!\/)\s*(call|function|tool|invoke)\b/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE =
   /<\s*(?!\/)\s*(call|function|tool|invoke)\b[^>]*>/i;
+
+function findUnquotedLtIndex(tag: string): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = 1; i < tag.length; i += 1) {
+    const ch = tag[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "<") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Matches a streaming call opener (`<function=name>`, etc.). When a model
+ * omits the closing `>` on `<function=name` before the first `<parameter=...>`,
+ * the regex spans across the next `<`; truncate the open tag at that unquoted
+ * `<` so the following parameter tag stays in the call body (matching generate).
+ */
+export function matchStreamCallOpenTag(
+  text: string
+): { callTagName: string; index: number; openTag: string } | null {
+  const match = QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(text);
+  if (!match) {
+    return null;
+  }
+  const rawTag = match[0] ?? "";
+  const nestedLt = findUnquotedLtIndex(rawTag);
+  return {
+    index: match.index,
+    openTag: nestedLt === -1 ? rawTag : rawTag.slice(0, nestedLt),
+    callTagName: (match[1] ?? "").toLowerCase(),
+  };
+}
+
+export type MultiToolCallStreamEvent =
+  | { kind: "close"; index: number; length: number }
+  | { kind: "nested-tool-call"; index: number }
+  | { kind: "call-open"; index: number; openTag: string; callTagName: string };
+
+const ADJACENT_NESTED_TOOL_CALL_OPEN_RE = /^(\s*)<tool_call(?:\s[^>]*|>)/i;
+
+/**
+ * Picks the earliest structural boundary inside an open `<tool_call>` block in
+ * `multi` mode (between inner calls): its `</tool_call>` close, an adjacent
+ * nested `<tool_call>` opener (only whitespace after the previous inner call,
+ * matching generate's adjacent-wrapper recovery and excluding longer tag names
+ * such as `<tool_call-extra>`), or the next `<function=...>` call opener.
+ */
+export function findNextMultiToolCallEvent(
+  maskedInner: string
+): MultiToolCallStreamEvent | null {
+  const closeMatch =
+    QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(maskedInner);
+  const adjacentNestedMatch =
+    ADJACENT_NESTED_TOOL_CALL_OPEN_RE.exec(maskedInner);
+  const callOpenMatch = matchStreamCallOpenTag(maskedInner);
+
+  let earliest: MultiToolCallStreamEvent | null = null;
+  if (closeMatch) {
+    earliest = {
+      kind: "close",
+      index: closeMatch.index,
+      length: closeMatch[0].length,
+    };
+  }
+  if (adjacentNestedMatch) {
+    const nestedIndex = adjacentNestedMatch[1]?.length ?? 0;
+    if (earliest === null || nestedIndex < earliest.index) {
+      earliest = {
+        kind: "nested-tool-call",
+        index: nestedIndex,
+      };
+    }
+  }
+  if (
+    callOpenMatch &&
+    (earliest === null || callOpenMatch.index < earliest.index)
+  ) {
+    earliest = {
+      kind: "call-open",
+      index: callOpenMatch.index,
+      openTag: callOpenMatch.openTag,
+      callTagName: callOpenMatch.callTagName,
+    };
+  }
+  return earliest;
+}
 export const QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE =
   /<\s*\/\s*tool_call\s*>/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE =
-  /<\s*(?!\/)\s*(name|tool_name|parameter|param|argument|arg)\b/i;
+  /<\s*(?!\/)\s*(name|tool_name|parameter|param|argument|arg|arg_key)\b/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_NAME_TAG_RE =
   /<\s*(name|tool_name)\b[^>]*>([\s\S]*?)<\s*\/\s*\1\s*>/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_SELF_CLOSING_TAG_RE = /\/\s*>$/;
@@ -86,10 +199,22 @@ export function buildSchemaParamNameMap(
   if (!properties || typeof properties !== "object") {
     return null;
   }
-  const map = new Map<string, string>();
+  const byFold = new Map<string, string[]>();
   for (const key of Object.keys(properties)) {
-    const lower = key.toLowerCase();
+    // Same fold as the scanned text, so the tag name read there finds it.
+    const lower = toLowerCaseSameLength(key);
     if (!QWEN3CODER_RESERVED_TAG_NAMES.has(lower)) {
+      byFold.set(lower, [...(byFold.get(lower) ?? []), key]);
+    }
+  }
+  const map = new Map<string, string>();
+  for (const [lower, keys] of byFold) {
+    // Several properties can fold to one bare tag name (`Path`/`path`,
+    // `İ`/`i`). Prefer the one already spelled in the folded form; if none
+    // is, a bare tag can't say which it means, so it maps to none. The
+    // canonical `<parameter=…>` form still names each property exactly.
+    const key = keys.length === 1 ? keys[0] : keys.find((k) => k === lower);
+    if (key !== undefined) {
       map.set(lower, key);
     }
   }
@@ -228,6 +353,7 @@ const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "</param>",
   "</argument>",
   "</arg>",
+  "</arg_value>",
   "</function>",
   "</call>",
   "</tool>",
@@ -237,6 +363,9 @@ const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "<param=",
   "<argument=",
   "<arg=",
+  "<arg_key>",
+  "<arg_value>",
+  "<![cdata[",
 ];
 
 /**
@@ -266,8 +395,9 @@ function trailingPotentialTagStartIndex(
 /**
  * Streaming progress deltas must only contain value text that is certain to
  * survive final parsing: a trailing run that could still turn into a closing
- * tag (`</parameter…`) and boundary whitespace (trimmed by
- * normalizeXmlTextValue on the final pass) are held back until resolved.
+ * tag (`</parameter…`), a CDATA section whose terminator has not arrived
+ * (unwrapped on the final pass), and trailing whitespace (the final layout
+ * newline is removed) are held back until resolved.
  */
 export function sanitizePartialParamValueForProgress(
   partial: { name: string; value: string } | null,
@@ -277,7 +407,13 @@ export function sanitizePartialParamValueForProgress(
     return null;
   }
   let { value } = partial;
-  const cut = trailingPotentialTagStartIndex(value.toLowerCase(), [
+  // Complete sections are already unwrapped, so an opener left in the value
+  // is unterminated (or literal CDATA content, where holding back is safe).
+  const cdataOpen = value.indexOf("<![CDATA[");
+  if (cdataOpen !== -1) {
+    value = value.slice(0, cdataOpen);
+  }
+  const cut = trailingPotentialTagStartIndex(toLowerCaseSameLength(value), [
     ...QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES,
     ...extraHoldbackTags,
   ]);
@@ -292,6 +428,21 @@ export function sanitizePartialParamValueForProgress(
     value = value.slice(0, -1);
   }
   return value === partial.value ? partial : { name: partial.name, value };
+}
+
+/**
+ * `text.toLowerCase()` with exactly `text`'s length, so an index found in
+ * the lowered copy slices the original. The one code point whose lowercase
+ * is longer, U+0130 `İ` (lowercase `i` + U+0307, two UTF-16 units), would
+ * shift every index after it; it takes its simple lowercase `i` instead.
+ */
+export function toLowerCaseSameLength(text: string): string {
+  const lower = text.toLowerCase();
+  if (lower.length === text.length) {
+    return lower;
+  }
+  // `I` is cased like `İ`, so context rules (final sigma) are unchanged.
+  return text.replaceAll("İ", "I").toLowerCase();
 }
 
 export function isAsciiWhitespace(ch: string): boolean {
@@ -378,4 +529,63 @@ export function getPotentialTagStartIndex(
     }
   }
   return null;
+}
+
+export function stripLeadingCallCloseTags(text: string): string {
+  let out = text;
+  while (true) {
+    const match = LEADING_CALL_CLOSE_TAG_RE.exec(out);
+    if (!match) {
+      return out;
+    }
+    out = out.slice(match[0].length);
+  }
+}
+
+export function mergeParamValue(
+  args: Record<string, unknown>,
+  key: string,
+  value: string,
+  allowArray = true
+): void {
+  const existing = args[key];
+  if (existing === undefined || !allowArray) {
+    args[key] = value;
+    return;
+  }
+  if (Array.isArray(existing)) {
+    existing.push(value);
+    return;
+  }
+  args[key] = [existing, value];
+}
+
+export function mergeArgsWithPartialParam(
+  args: Record<string, unknown>,
+  partialParam: { name: string; value: string } | null,
+  allowArray = true
+): Record<string, unknown> {
+  if (!partialParam) {
+    return args;
+  }
+
+  const existing = args[partialParam.name];
+  if (existing === undefined || !allowArray) {
+    return {
+      ...args,
+      [partialParam.name]: partialParam.value,
+    };
+  }
+
+  if (Array.isArray(existing)) {
+    return {
+      ...args,
+      [partialParam.name]: [...existing, partialParam.value],
+    };
+  }
+
+  return {
+    ...args,
+    [partialParam.name]: [existing, partialParam.value],
+  };
 }

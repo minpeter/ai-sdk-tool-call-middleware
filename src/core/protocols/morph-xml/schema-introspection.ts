@@ -1,4 +1,8 @@
 import { unwrapJsonSchema } from "../../../schema-coerce";
+import {
+  isStringOrNullableStringSchema,
+  schemaAllowsNull,
+} from "../../../schema-coerce/nullable";
 
 const objectSchemaPropertyNamesCache = new WeakMap<
   object,
@@ -172,25 +176,35 @@ export function getObjectSchemaStringPropertyNames(
   return computeObjectSchemaStringPropertyNames(schema);
 }
 
+function isStrictNonNullStringSchema(schema: unknown): boolean {
+  return isStringOrNullableStringSchema(schema) && !schemaAllowsNull(schema);
+}
+
 /**
- * Whether the named schema property is exactly string-typed (no unions or
- * alternative types). Streaming a raw value prefix is only prefix-stable
- * under schema coercion when the property can never be coerced away from a
- * string (e.g. "12" must not become the number 12 once complete).
+ * Whether the named schema property is exactly string-typed (no unions,
+ * nullable, or alternative types). Streaming a raw value prefix is only
+ * prefix-stable under schema coercion when the property can never be coerced
+ * away from a string (e.g. "12" or "null" must not change JSON type once
+ * complete).
  */
 export function isStrictStringSchemaProperty(
   toolSchema: unknown,
   name: string
 ): boolean {
-  const property = unwrapJsonSchema(getSchemaObjectProperty(toolSchema, name));
-  if (!property || typeof property !== "object") {
-    return false;
-  }
-  const typeValue = (property as Record<string, unknown>).type;
-  return (
-    typeValue === "string" ||
-    (Array.isArray(typeValue) &&
-      typeValue.length === 1 &&
-      typeValue[0] === "string")
+  return isStrictNonNullStringSchema(getSchemaObjectProperty(toolSchema, name));
+}
+
+/**
+ * Whether the named schema property accepts only string (or string | null),
+ * never numbers, booleans, objects, or arrays. Unions such as
+ * `["number", "string"]` or `anyOf: [string, object]` must not commit a
+ * `{"k":"` string prefix mid-stream before the final value is known.
+ */
+export function isStringOrNullableStringSchemaProperty(
+  toolSchema: unknown,
+  name: string
+): boolean {
+  return isStringOrNullableStringSchema(
+    getSchemaObjectProperty(toolSchema, name)
   );
 }

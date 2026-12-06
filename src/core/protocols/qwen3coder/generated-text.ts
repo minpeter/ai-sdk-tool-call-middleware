@@ -7,9 +7,11 @@ import {
   safeToolCallMetadataError,
   safeToolCallMetadataText,
 } from "../../utils/primitives/protocol-utils";
+import { recoverMarkupOnlyForeignToolCalls } from "../../utils/recovery/generated-text-json-recovery";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
+import type { Qwen3CoderParsedCall } from "./call-parsing";
 import {
   extractQwen3CoderToolNameFromMarkup,
   findImplicitCallOpenIndices,
@@ -19,12 +21,21 @@ import {
 } from "./call-parsing";
 import {
   CALL_BLOCK_RE,
+  SALVAGE_MARKUP_ONLY_TEXT_REGEX,
   stripLeadingToolCallCloseTags,
   stripTrailingToolCallCloseTags,
   TOOL_CALL_BLOCK_RE,
   TOOL_CALL_CLOSE_RE,
 } from "./call-syntax";
+import {
+  cdataMaskedLower,
+  maskCdataSections,
+  matchAllOutsideCdata,
+} from "./cdata";
 import { emitTextWithSensitiveStandaloneParamDrops } from "./sensitive-standalone-param";
+
+const TRUNCATED_CALL_MESSAGE =
+  "Dropped a qwen3CoderProtocol tool call cut off inside a parameter at the end of output; keeping original text.";
 
 export function parseQwen3CoderGeneratedText({
   text,
@@ -37,10 +48,36 @@ export function parseQwen3CoderGeneratedText({
 }): LanguageModelV4Content[] {
   const processedElements: LanguageModelV4Content[] = [];
 
+  /**
+   * A call the output ends inside of (cut inside a parameter) is dropped,
+   * not run with a partial value; its markup stays as text, like any call
+   * that cannot be processed. The stream parser drops it at finish too.
+   */
+  const emitTruncatedCallAsText = (raw: string, toolName: string) => {
+    options?.onError?.(TRUNCATED_CALL_MESSAGE, {
+      toolCall: safeToolCallMetadataText(raw),
+      toolName,
+      toolCallId: generateToolCallId(),
+      dropReason: "unfinished-tool-call",
+    });
+    if (!toolCallTextHasPrototypeSensitiveKey(raw)) {
+      processedElements.push({ type: "text", text: raw });
+    }
+  };
+
   const emitToolCalls = (
-    calls: Array<{ toolName: string; args: Record<string, unknown> }>
+    calls: Qwen3CoderParsedCall[],
+    fallbackText: string
   ) => {
     for (const call of calls) {
+      if (call.truncated) {
+        // A lone call's raw text is the whole fallback (with its wrapper).
+        emitTruncatedCallAsText(
+          calls.length === 1 ? fallbackText : (call.raw ?? fallbackText),
+          call.toolName
+        );
+        continue;
+      }
       processedElements.push({
         type: "tool-call",
         toolCallId: generateToolCallId(),
@@ -76,12 +113,12 @@ export function parseQwen3CoderGeneratedText({
   };
 
   const tryEmitToolCalls = (
-    calls: Array<{ toolName: string; args: Record<string, unknown> }>,
+    calls: Qwen3CoderParsedCall[],
     fallbackText: string,
     message: string
   ): boolean => {
     try {
-      emitToolCalls(calls);
+      emitToolCalls(calls, fallbackText);
       return true;
     } catch (error) {
       emitToolCallParseFailureAsText(
@@ -137,13 +174,24 @@ export function parseQwen3CoderGeneratedText({
 
   const tryEmitToolCallSegment = (
     segment: string,
-    fallbackText: string = segment
+    fallbackText: string = segment,
+    atEnd = false
   ): boolean => {
     const parsedCalls = parseQwen3CoderToolParserToolCallSegment(
       segment,
-      tools
+      tools,
+      { atEnd }
     );
     if (!parsedCalls) {
+      const foreignCalls = recoverMarkupOnlyForeignToolCalls(
+        segment,
+        tools,
+        SALVAGE_MARKUP_ONLY_TEXT_REGEX
+      );
+      if (foreignCalls && foreignCalls.length > 0) {
+        processedElements.push(...foreignCalls);
+        return true;
+      }
       emitToolCallParseFailureAsText(
         fallbackText,
         "Could not process qwen3CoderProtocol XML tool call; keeping original text.",
@@ -168,7 +216,8 @@ export function parseQwen3CoderGeneratedText({
 
   const tryParseCallBlocksWithoutWrapperByImplicitStarts = (
     sourceText: string,
-    starts: number[]
+    starts: number[],
+    atEnd: boolean
   ): boolean => {
     let index = 0;
     for (let i = 0; i < starts.length; i += 1) {
@@ -186,14 +235,23 @@ export function parseQwen3CoderGeneratedText({
         full,
         tools
       );
-      const parsed = parseSingleFunctionCallXml(callContent, null, tools);
+      // The last block at the end of output is parsed whole, so a value
+      // bounded by trailing markup (`</tool_call>`) is not taken as cut off.
+      const blockAtEnd = atEnd && i === starts.length - 1;
+      const parsed = parseSingleFunctionCallXml(
+        blockAtEnd ? full : callContent,
+        null,
+        tools,
+        { atEnd: blockAtEnd }
+      );
       if (parsed) {
         if (
           tryEmitToolCalls(
             [parsed],
             full,
             "Could not process qwen3CoderProtocol <function> call; keeping original text."
-          )
+          ) &&
+          !parsed.truncated
         ) {
           pushRecoveredTrailingText(trailingText, full);
         }
@@ -211,18 +269,18 @@ export function parseQwen3CoderGeneratedText({
 
   const tryParseCallBlocksWithoutWrapperByMatches = (
     sourceText: string,
-    matches: RegExpMatchArray[]
+    matches: Array<{ index: number; text: string }>,
+    atEnd: boolean
   ): boolean => {
     let index = 0;
     for (const match of matches) {
-      const [full] = match;
-      const startIndex = match.index ?? -1;
+      const full = match.text;
+      const startIndex = match.index;
       if (!full || startIndex < 0) {
         continue;
       }
 
-      const leadingText = sourceText.slice(index, startIndex);
-      pushRecoveredTrailingText(leadingText, leadingText);
+      pushTextOrImplicitCalls(sourceText.slice(index, startIndex), false);
 
       const parsed = parseSingleFunctionCallXml(full, null, tools);
       if (parsed) {
@@ -237,43 +295,56 @@ export function parseQwen3CoderGeneratedText({
       index = startIndex + full.length;
     }
 
-    const trailing = sourceText.slice(index);
-    const trailingStarts = findImplicitCallOpenIndices(trailing.toLowerCase());
-    if (trailingStarts.length > 0) {
-      return tryParseCallBlocksWithoutWrapperByImplicitStarts(
-        trailing,
-        trailingStarts
-      );
-    }
-
-    pushRecoveredTrailingText(trailing, trailing);
+    pushTextOrImplicitCalls(sourceText.slice(index), atEnd);
     return true;
+  };
+
+  // Text around closed call blocks: unclosed calls in it (a model that
+  // omitted `</function>`) end at the next opener, as in the stream parser.
+  const pushTextOrImplicitCalls = (segment: string, atEnd: boolean) => {
+    const starts = findImplicitCallOpenIndices(cdataMaskedLower(segment));
+    if (starts.length > 0) {
+      tryParseCallBlocksWithoutWrapperByImplicitStarts(segment, starts, atEnd);
+      return;
+    }
+    pushRecoveredTrailingText(segment, segment);
   };
 
   // vLLM reference (qwen3CoderProtocol): fallback extraction still attempts to
   // parse when XML wrapper tags are missing (raw output starts with <function=...>).
   // https://github.com/vllm-project/vllm/blob/f13e86d8ddf81c638bacce6f8876cf6acf421d58/vllm/tool_parsers/qwen3coder_tool_parser.py#L271-L289
   // https://github.com/vllm-project/vllm/blob/f13e86d8ddf81c638bacce6f8876cf6acf421d58/tests/tool_parsers/test_qwen3coder_tool_parser.py#L356-L377
+  // `atEnd`: the source text ends where the model output ends, so its last
+  // call can be cut off inside a parameter (see emitTruncatedCallAsText).
   const tryParseCallBlocksWithoutWrapperText = (
-    sourceText: string
+    sourceText: string,
+    atEnd: boolean
   ): boolean => {
-    const matches = Array.from(sourceText.matchAll(CALL_BLOCK_RE));
+    const matches = matchAllOutsideCdata(sourceText, CALL_BLOCK_RE);
     if (matches.length > 0) {
-      return tryParseCallBlocksWithoutWrapperByMatches(sourceText, matches);
+      return tryParseCallBlocksWithoutWrapperByMatches(
+        sourceText,
+        matches,
+        atEnd
+      );
     }
 
-    const starts = findImplicitCallOpenIndices(sourceText.toLowerCase());
+    const starts = findImplicitCallOpenIndices(cdataMaskedLower(sourceText));
     if (starts.length === 0) {
       return false;
     }
-    return tryParseCallBlocksWithoutWrapperByImplicitStarts(sourceText, starts);
+    return tryParseCallBlocksWithoutWrapperByImplicitStarts(
+      sourceText,
+      starts,
+      atEnd
+    );
   };
 
-  const pushTextOrParseWrapperlessCalls = (segment: string) => {
+  const pushTextOrParseWrapperlessCalls = (segment: string, atEnd = false) => {
     if (segment.length === 0) {
       return;
     }
-    if (!tryParseCallBlocksWithoutWrapperText(segment)) {
+    if (!tryParseCallBlocksWithoutWrapperText(segment, atEnd)) {
       pushRecoveredTrailingText(segment, segment);
     }
   };
@@ -281,35 +352,42 @@ export function parseQwen3CoderGeneratedText({
   // vLLM reference (qwen3CoderProtocol): allow trailing, incomplete <tool_call>
   // blocks ("<tool_call>...$"), and still attempt best-effort parsing.
   // https://github.com/vllm-project/vllm/blob/f13e86d8ddf81c638bacce6f8876cf6acf421d58/vllm/tool_parsers/qwen3coder_tool_parser.py#L55-L61
+  // A trailing `<tool_call>` the output ends inside of, closed so the segment
+  // parser accepts it; its last call may be cut off (atEnd).
+  const tryEmitUnterminatedToolCallSegment = (trailing: string) => {
+    const closed = TOOL_CALL_CLOSE_RE.test(maskCdataSections(trailing));
+    tryEmitToolCallSegment(
+      closed ? trailing : `${trailing}</tool_call>`,
+      trailing,
+      !closed
+    );
+  };
+
   const handleCompleteToolCallRemainder = (remainder: string) => {
     if (!remainder) {
       return;
     }
-    const lowerRemainder = remainder.toLowerCase();
+    const lowerRemainder = cdataMaskedLower(remainder);
     const trailingIndex = lowerRemainder.indexOf("<tool_call");
     if (trailingIndex === -1) {
-      pushTextOrParseWrapperlessCalls(remainder);
+      pushTextOrParseWrapperlessCalls(remainder, true);
       return;
     }
 
     pushTextOrParseWrapperlessCalls(remainder.slice(0, trailingIndex));
-    const trailing = remainder.slice(trailingIndex);
-    const synthetic = TOOL_CALL_CLOSE_RE.test(trailing)
-      ? trailing
-      : `${trailing}</tool_call>`;
-    tryEmitToolCallSegment(synthetic, trailing);
+    tryEmitUnterminatedToolCallSegment(remainder.slice(trailingIndex));
   };
 
   const tryParseCompleteToolCallBlocks = (): boolean => {
-    const matches = Array.from(text.matchAll(TOOL_CALL_BLOCK_RE));
+    const matches = matchAllOutsideCdata(text, TOOL_CALL_BLOCK_RE);
     if (matches.length === 0) {
       return false;
     }
 
     let index = 0;
     for (const match of matches) {
-      const [full] = match;
-      const startIndex = match.index ?? -1;
+      const full = match.text;
+      const startIndex = match.index;
       if (!full || startIndex < 0) {
         continue;
       }
@@ -324,26 +402,22 @@ export function parseQwen3CoderGeneratedText({
   };
 
   const tryParseIncompleteToolCall = (): boolean => {
-    const lowerText = text.toLowerCase();
+    const lowerText = cdataMaskedLower(text);
     const startIndex = lowerText.indexOf("<tool_call");
     if (startIndex === -1) {
       return false;
     }
 
     pushTextOrParseWrapperlessCalls(text.slice(0, startIndex));
-    const trailing = text.slice(startIndex);
-    const synthetic = TOOL_CALL_CLOSE_RE.test(trailing)
-      ? trailing
-      : `${trailing}</tool_call>`;
-    tryEmitToolCallSegment(synthetic, trailing);
+    tryEmitUnterminatedToolCallSegment(text.slice(startIndex));
     return true;
   };
 
   const tryParseCallBlocksWithoutWrapper = (): boolean =>
-    tryParseCallBlocksWithoutWrapperText(text);
+    tryParseCallBlocksWithoutWrapperText(text, true);
 
   const tryParseSingleFunctionCall = (): boolean => {
-    const lowerText = text.toLowerCase();
+    const lowerText = cdataMaskedLower(text);
     const startIndex = lowerText.indexOf("<function");
     if (startIndex === -1) {
       return false;
@@ -354,7 +428,9 @@ export function parseQwen3CoderGeneratedText({
     );
     pushRecoveredTrailingText(leadingText, leadingText);
     const trailing = stripLeadingToolCallCloseTags(text.slice(startIndex));
-    const parsed = parseSingleFunctionCallXml(trailing, null, tools);
+    const parsed = parseSingleFunctionCallXml(trailing, null, tools, {
+      atEnd: true,
+    });
     if (!parsed) {
       emitWrapperlessCallParseFailureAsText(trailing);
       return true;

@@ -64,6 +64,30 @@ describe("morphXmlSystemPromptTemplate", () => {
     expect(prompt).toContain("<normalize_text>42</normalize_text>");
   });
 
+  it("keeps literal entities in input examples inside CDATA", () => {
+    // Written raw, `Tom &amp; Jerry` would read back as an escaped value and
+    // decode to `Tom & Jerry`; CDATA keeps it as written.
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "write",
+        inputSchema: {
+          type: "object",
+          properties: { path: { type: "string" }, content: { type: "string" } },
+          required: ["path", "content"],
+        },
+        inputExamples: [
+          { input: { path: "Tom & Jerry", content: "Tom &amp; Jerry" } },
+        ],
+      },
+    ];
+
+    const prompt = morphXmlSystemPromptTemplate(tools);
+
+    expect(prompt).toContain("<path>Tom & Jerry</path>");
+    expect(prompt).toContain("<content><![CDATA[Tom &amp; Jerry]]></content>");
+  });
+
   it("does not render input example section when no examples are provided", () => {
     const tools: LanguageModelV4FunctionTool[] = [
       {

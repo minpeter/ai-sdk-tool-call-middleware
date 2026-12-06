@@ -485,13 +485,42 @@ describe("glm5Protocol streaming lifecycle", () => {
     });
   });
 
-  it("recovers an unfinished final call when the finish event arrives", async () => {
+  // Truncation policy: the output ended inside the value, which may be cut,
+  // so no call is emitted.
+  it("drops an unfinished final call cut inside a value when the finish event arrives", async () => {
     const onError = vi.fn();
     const output = await runProtocolTextDeltaStream({
       protocol: glm5Protocol(),
       tools: glm5Tools,
       chunks: [
         "<tool_call>echo<arg_key>message</arg_key><arg_value>still useful",
+      ],
+      options: { onError },
+    });
+
+    // The value was streamed as tool input before the cut was known; the
+    // input is closed without a call.
+    const types = output.map((part) => part.type);
+    expect(types.filter((type) => type === "tool-input-start")).toHaveLength(1);
+    expect(types.filter((type) => type === "tool-input-end")).toHaveLength(1);
+    expect(extractToolInputDeltas(output).join("")).toBe(
+      '{"message":"still useful'
+    );
+    expect(normalizeStreamToolCalls(output)).toEqual([]);
+    expect(extractTextDeltas(output)).toBe("");
+    expect(onError).toHaveBeenCalledWith(
+      "Could not parse streaming GLM-5.2 tool call.",
+      expect.objectContaining({ dropReason: "unfinished-tool-call" })
+    );
+  });
+
+  it("recovers an unfinished final call missing only its </tool_call>", async () => {
+    const onError = vi.fn();
+    const output = await runProtocolTextDeltaStream({
+      protocol: glm5Protocol(),
+      tools: glm5Tools,
+      chunks: [
+        "<tool_call>echo<arg_key>message</arg_key><arg_value>still useful</arg_value>",
       ],
       options: { onError },
     });
@@ -506,10 +535,7 @@ describe("glm5Protocol streaming lifecycle", () => {
     expect(onError).toHaveBeenCalledWith(
       "Recovered malformed streaming GLM-5.2 tool call.",
       expect.objectContaining({
-        recoveryCodes: expect.arrayContaining([
-          "recovered-missing-arg-value-close",
-          "recovered-missing-tool-call-close",
-        ]),
+        recoveryCodes: ["recovered-missing-tool-call-close"],
       })
     );
   });

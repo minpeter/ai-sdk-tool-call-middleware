@@ -1,6 +1,6 @@
 import { parse as parseRJSON } from "../rjson";
 import { isPrototypeSensitiveKey } from "../shared/prototype-keys";
-import { unescapeXml } from "../shared/xml-escape";
+import { decodeIfFullyXmlEscaped } from "../shared/xml-escape";
 
 /** Python literals models leak into JSON-ish payloads (`True`, `None`). */
 const IDENTIFIER_CHAR_REGEX = /[\w$]/;
@@ -155,9 +155,9 @@ export function parseXmlChildrenValue(
     if (isPrototypeSensitiveKey(key)) {
       return null;
     }
-    // Match the yaml-xml protocol's body fallback: unescape XML entities
-    // and merge repeated keys into arrays.
-    const value = unescapeXml((match[2] ?? "").trim());
+    // Match the yaml-xml protocol's body fallback: decode a value only when
+    // the model escaped all of it, and merge repeated keys into arrays.
+    const value = decodeIfFullyXmlEscaped((match[2] ?? "").trim());
     const existing = record[key];
     if (existing === undefined) {
       record[key] = value;

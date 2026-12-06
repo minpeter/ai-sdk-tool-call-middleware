@@ -1,18 +1,21 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { unescapeXml } from "../../../shared/xml-escape";
-
+import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import {
   buildSchemaParamNameMap,
   CALL_BLOCK_RE,
+  findLastToolCallCloseIndex,
   isAsciiWhitespace,
   isTagBoundaryChar,
-  LEADING_CALL_CLOSE_TAG_RE,
+  mergeParamValue,
   NESTED_CALL_SHORTHAND_VALUE_RE,
   normalizeToolCallInnerOpenVariants,
   skipAsciiWhitespace,
   TOOL_CALL_CLOSE_RE,
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
+import { cdataMaskedLower, matchAllOutsideCdata } from "./cdata";
+import type { Qwen3CoderParamTagOptions } from "./param-tag-parsing";
 import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import {
   findClosingTagEnd,
@@ -23,10 +26,26 @@ import {
   normalizeXmlTextValue,
   toSupportedCallEndTagName,
 } from "./param-tag-primitives";
+import {
+  createQwen3CoderParamAllowsArrayOf,
+  createQwen3CoderParamValueKindOf,
+} from "./value-decoding";
 
 /**
  * Qwen3Coder call payload parsing and tool-name salvage.
  */
+
+/**
+ * One parsed call. `truncated` marks a call the model output ends inside of
+ * (cut inside a parameter value or tag); callers drop it rather than run it
+ * with a partial value. `raw` is the call's markup, for the dropped text.
+ */
+export interface Qwen3CoderParsedCall {
+  args: Record<string, unknown>;
+  raw?: string;
+  toolName: string;
+  truncated?: true;
+}
 export function extractShorthandToolNameFromRaw(
   rawText: string
 ): string | null {
@@ -40,7 +59,7 @@ export function extractShorthandToolNameFromRaw(
 }
 
 function extractFirstTagText(xml: string, tagName: string): string | null {
-  const lower = xml.toLowerCase();
+  const lower = cdataMaskedLower(xml);
   const tagLower = tagName.toLowerCase();
 
   let index = 0;
@@ -85,19 +104,20 @@ function extractToolCallInnerXml(segment: string): {
   inner: string;
   outerOpenTag: string;
 } | null {
-  const openMatch = TOOL_CALL_OPEN_RE.exec(segment);
-  const closeMatch = TOOL_CALL_CLOSE_RE.exec(segment);
+  const masked = cdataMaskedLower(segment);
+  const openMatch = TOOL_CALL_OPEN_RE.exec(masked);
+  const closeMatch = TOOL_CALL_CLOSE_RE.exec(masked);
   if (!(openMatch && closeMatch)) {
     return null;
   }
 
   const openIndex = openMatch.index;
-  const [openTag] = openMatch;
+  const openTag = segment.slice(openIndex, openIndex + openMatch[0].length);
   const openEnd = openIndex + openTag.length;
 
   // Prefer the last closing tag to avoid early matches if nested content
   // includes a literal "</tool_call>" string.
-  const closeIndex = segment.toLowerCase().lastIndexOf("</tool_call");
+  const closeIndex = findLastToolCallCloseIndex(masked);
   if (closeIndex === -1) {
     return null;
   }
@@ -112,62 +132,16 @@ function extractToolCallInnerXml(segment: string): {
   };
 }
 
-export function mergeParamValue(
-  args: Record<string, unknown>,
-  key: string,
-  value: string
-): void {
-  const existing = args[key];
-  if (existing === undefined) {
-    args[key] = value;
-    return;
-  }
-  if (Array.isArray(existing)) {
-    existing.push(value);
-    return;
-  }
-  args[key] = [existing, value];
-}
-
-export function mergeArgsWithPartialParam(
-  args: Record<string, unknown>,
-  partialParam: { name: string; value: string } | null
-): Record<string, unknown> {
-  if (!partialParam) {
-    return args;
-  }
-
-  const existing = args[partialParam.name];
-  if (existing === undefined) {
-    return {
-      ...args,
-      [partialParam.name]: partialParam.value,
-    };
-  }
-
-  if (Array.isArray(existing)) {
-    return {
-      ...args,
-      [partialParam.name]: [...existing, partialParam.value],
-    };
-  }
-
-  return {
-    ...args,
-    [partialParam.name]: [existing, partialParam.value],
-  };
-}
-
 function extractParameters(
   xml: string,
-  options?: {
-    callEndTagNameLower?: string | null;
-    schemaParamNames?: Map<string, string> | null;
+  options: Qwen3CoderParamTagOptions & {
+    allowArrayOf?: (paramName: string) => boolean;
   }
-): Record<string, unknown> {
+): { args: Record<string, unknown>; truncated: boolean } {
   const args = Object.create(null) as Record<string, unknown>;
+  let truncated = false;
 
-  const lower = xml.toLowerCase();
+  const lower = cdataMaskedLower(xml);
   let index = 0;
   while (true) {
     const lt = lower.indexOf("<", index);
@@ -175,17 +149,24 @@ function extractParameters(
       break;
     }
     const parsed = parseQwen3CoderToolParserParamTagAt(xml, lower, lt, {
+      ...options,
       allowEndOfString: true,
-      callEndTagNameLower: options?.callEndTagNameLower,
-      schemaParamNames: options?.schemaParamNames,
     });
     if (!parsed) {
       index = lt + 1;
       continue;
     }
+    if (parsed.kind !== "skip" && parsed.truncated) {
+      truncated = true;
+    }
 
     if (parsed.kind === "match") {
-      mergeParamValue(args, parsed.name, parsed.value);
+      mergeParamValue(
+        args,
+        parsed.name,
+        parsed.value,
+        options.allowArrayOf?.(parsed.name) ?? true
+      );
       index = parsed.end;
       continue;
     }
@@ -198,14 +179,19 @@ function extractParameters(
     index = (parsed.openEnd ?? lt) + 1;
   }
 
-  return args;
+  return { args, truncated };
 }
 
+/**
+ * Parses one call block. With `atEnd`, the block ends where the model output
+ * ends, so a parameter the block ends inside of marks the call `truncated`.
+ */
 export function parseSingleFunctionCallXml(
   xml: string,
   fallbackToolName: string | null,
-  tools: LanguageModelV4FunctionTool[]
-): { toolName: string; args: Record<string, unknown> } | null {
+  tools: LanguageModelV4FunctionTool[],
+  options?: { atEnd?: boolean }
+): Qwen3CoderParsedCall | null {
   const openingTag = getOpeningTag(xml);
   const toolNameAttr = openingTag
     ? getAttributeValue(openingTag, "name")
@@ -226,13 +212,15 @@ export function parseSingleFunctionCallXml(
     return null;
   }
 
-  return {
-    toolName,
-    args: extractParameters(xml, {
-      callEndTagNameLower,
-      schemaParamNames: buildSchemaParamNameMap(toolName, tools),
-    }),
-  };
+  const { args, truncated } = extractParameters(xml, {
+    callEndTagNameLower,
+    schemaParamNames: buildSchemaParamNameMap(toolName, tools),
+    valueKindOf: createQwen3CoderParamValueKindOf(toolName, tools),
+    allowArrayOf: createQwen3CoderParamAllowsArrayOf(toolName, tools),
+  });
+  return options?.atEnd === true && truncated
+    ? { toolName, args, truncated: true, raw: xml }
+    : { toolName, args };
 }
 
 export function findImplicitCallOpenIndices(lowerText: string): number[] {
@@ -273,7 +261,7 @@ export function findImplicitCallOpenIndices(lowerText: string): number[] {
 }
 
 function splitImplicitCallBlocks(xml: string): string[] {
-  const lower = xml.toLowerCase();
+  const lower = cdataMaskedLower(xml);
   const starts = findImplicitCallOpenIndices(lower);
   if (starts.length === 0) {
     return [];
@@ -286,17 +274,6 @@ function splitImplicitCallBlocks(xml: string): string[] {
     blocks.push(xml.slice(start, end));
   }
   return blocks;
-}
-
-export function stripLeadingCallCloseTags(text: string): string {
-  let out = text;
-  while (true) {
-    const match = LEADING_CALL_CLOSE_TAG_RE.exec(out);
-    if (!match) {
-      return out;
-    }
-    out = out.slice(match[0].length);
-  }
 }
 
 function getOpenTagNameLower(openTag: string): string | null {
@@ -339,7 +316,7 @@ export function splitImplicitCallAndTail(
     ? (getAttributeValue(openingTag, "name") ?? getShorthandValue(openingTag))
     : null;
   const schemaParamNames = buildSchemaParamNameMap(openingToolName, tools);
-  const lowerCallBlock = callBlock.toLowerCase();
+  const lowerCallBlock = cdataMaskedLower(callBlock);
   let consumed = 0;
 
   if (openingTag) {
@@ -393,11 +370,14 @@ export function splitImplicitCallAndTail(
 function parseQwen3CoderToolParserCallBlocks(
   blocks: string[],
   outerNameAttr: string | null,
-  tools: LanguageModelV4FunctionTool[]
-): Array<{ toolName: string; args: Record<string, unknown> }> | null {
-  const calls: Array<{ toolName: string; args: Record<string, unknown> }> = [];
-  for (const block of blocks) {
-    const parsed = parseSingleFunctionCallXml(block, outerNameAttr, tools);
+  tools: LanguageModelV4FunctionTool[],
+  lastBlockAtEnd = false
+): Qwen3CoderParsedCall[] | null {
+  const calls: Qwen3CoderParsedCall[] = [];
+  for (const [index, block] of blocks.entries()) {
+    const parsed = parseSingleFunctionCallXml(block, outerNameAttr, tools, {
+      atEnd: lastBlockAtEnd && index === blocks.length - 1,
+    });
     if (!parsed) {
       return null;
     }
@@ -409,39 +389,48 @@ function parseQwen3CoderToolParserCallBlocks(
 function parseQwen3CoderToolParserClosedMatches(
   inner: string,
   outerNameAttr: string | null,
-  tools: LanguageModelV4FunctionTool[]
-):
-  | Array<{ toolName: string; args: Record<string, unknown> }>
-  | null
-  | undefined {
-  const callBlockMatches = Array.from(inner.matchAll(CALL_BLOCK_RE));
+  tools: LanguageModelV4FunctionTool[],
+  atEnd: boolean
+): Qwen3CoderParsedCall[] | null | undefined {
+  const callBlockMatches = matchAllOutsideCdata(inner, CALL_BLOCK_RE);
   if (callBlockMatches.length === 0) {
     return;
   }
 
-  const closedBlocks: string[] = [];
+  // Closed blocks, plus any valid unclosed calls before or between them.
+  // Non-sensitive prose openers without a call name (e.g. bare `<function>`)
+  // in the gap before a closed call are skipped instead of discarding the
+  // subsequent closed calls, matching the stream parser.
+  const closedCalls: Qwen3CoderParsedCall[] = [];
   let lastClosedEnd = 0;
-  const firstClosedStart = callBlockMatches[0]?.index ?? 0;
-  const leadingBlocks = splitImplicitCallBlocks(
-    inner.slice(0, firstClosedStart)
-  ).filter((block) => block.trim().length > 0);
   for (const match of callBlockMatches) {
-    const callBlock = match[0] ?? "";
-    const startIndex = match.index ?? -1;
+    const callBlock = match.text;
+    const startIndex = match.index;
     if (!callBlock || startIndex < 0) {
       continue;
     }
-    closedBlocks.push(callBlock);
+    const gapBlocks = splitImplicitCallBlocks(
+      inner.slice(lastClosedEnd, startIndex)
+    ).filter((block) => block.trim().length > 0);
+    for (const gapBlock of gapBlocks) {
+      if (toolCallTextHasPrototypeSensitiveKey(gapBlock)) {
+        return null;
+      }
+      const parsedGap = parseSingleFunctionCallXml(gapBlock, null, tools);
+      if (parsedGap) {
+        closedCalls.push(parsedGap);
+      }
+    }
+    const parsedClosed = parseSingleFunctionCallXml(
+      callBlock,
+      outerNameAttr,
+      tools
+    );
+    if (!parsedClosed) {
+      return null;
+    }
+    closedCalls.push(parsedClosed);
     lastClosedEnd = startIndex + callBlock.length;
-  }
-
-  const closedCalls = parseQwen3CoderToolParserCallBlocks(
-    [...leadingBlocks, ...closedBlocks],
-    outerNameAttr,
-    tools
-  );
-  if (!closedCalls) {
-    return null;
   }
 
   const trailingInner = inner.slice(lastClosedEnd);
@@ -459,7 +448,8 @@ function parseQwen3CoderToolParserClosedMatches(
   const trailingCalls = parseQwen3CoderToolParserCallBlocks(
     trailingBlocks,
     outerNameAttr,
-    tools
+    tools,
+    atEnd
   );
   if (!trailingCalls) {
     return closedCalls;
@@ -468,66 +458,92 @@ function parseQwen3CoderToolParserClosedMatches(
   return closedCalls.concat(trailingCalls);
 }
 
-/**
- * Best-effort tool-name salvage regex covering every inner call-tag shape the
- * parser itself accepts in parseSingleFunctionCallXml / parseCallContent:
- *   - <(function|call|tool|invoke)="NAME">       shorthand, double-quoted
- *   - <(function|call|tool|invoke)='NAME'>       shorthand, single-quoted
- *   - <(function|call|tool|invoke)=NAME>         shorthand, bare
- *   - <(function|call|tool|invoke) name="NAME">  attribute, double-quoted
- *   - <(function|call|tool|invoke) name='NAME'>  attribute, single-quoted
- *   - <name>NAME</name>                          child element fallback
- *   - <tool_name>NAME</tool_name>                alternate child element fallback
- *
- * Bare-shorthand char class is `[^\s>/]` — exactly the parser's stop set in
- * parseShorthandValue (L159-165): it breaks on ASCII whitespace, `>`, or `/`
- * only. Quoted and attribute alternations are tried first, so the bare branch
- * is only reached when the value did not open with a quote — making it safe
- * to accept `'`, `"`, and `=` mid-value, matching the parser exactly.
- *
- * Keep this in sync with QWEN3CODER_TOOL_PARSER_CALL_TAG_NAMES and
- * parseShorthandValue's accepted character class.
- */
-const QWEN3CODER_TOOL_NAME_SALVAGE_REGEX =
-  /<(?:function|call|tool|invoke)(?:\s*=\s*"([^"]+)"|\s*=\s*'([^']+)'|\s*=\s*([^\s>/]+)|\s+name\s*=\s*"([^"]+)"|\s+name\s*=\s*'([^']+)')|<(?:name|tool_name)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:name|tool_name)\s*>/i;
+export { extractQwen3CoderToolNameFromMarkup } from "./param-tag-primitives";
+
+const NESTED_TOOL_CALL_AFTER_CLOSE_RE =
+  /(<\s*\/\s*(?:function|call|tool|invoke|parameter|param|argument|arg)\s*>\s*)<tool_call(?:\s[^>]*|>)/gi;
 
 /**
- * @internal exported only so unit tests can exhaustively verify the salvage
- * shape coverage. Not part of the public API.
+ * Rewrites malformed call-open variants at the start of a `<tool_call>` body
+ * and after any nested `<tool_call>` opener following a closed inner call or
+ * parameter outside CDATA (e.g. consecutive `<tool_call>function=NAME>...</function>`
+ * blocks missing `</tool_call>`). Nested boundaries are scanned before
+ * normalizing the leading `<function>NAME</function>` variant so its closing
+ * tag remains visible as a boundary.
  */
-export function extractQwen3CoderToolNameFromMarkup(
-  markup: string
-): string | undefined {
-  const match = markup.match(QWEN3CODER_TOOL_NAME_SALVAGE_REGEX);
-  if (!match) {
-    return;
+function normalizeToolCallInnerAndNestedOpenVariants(
+  rawInner: string,
+  tools: LanguageModelV4FunctionTool[]
+): string {
+  const masked = cdataMaskedLower(rawInner);
+  NESTED_TOOL_CALL_AFTER_CLOSE_RE.lastIndex = 0;
+  const matches: Array<{ nestedOpenStart: number; nestedOpenEnd: number }> = [];
+  let match = NESTED_TOOL_CALL_AFTER_CLOSE_RE.exec(masked);
+  while (match !== null) {
+    const closeLen = match[1]?.length ?? 0;
+    matches.push({
+      nestedOpenStart: match.index + closeLen,
+      nestedOpenEnd: match.index + match[0].length,
+    });
+    match = NESTED_TOOL_CALL_AFTER_CLOSE_RE.exec(masked);
   }
-  const name =
-    match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6];
-  if (!name) {
-    return;
+  if (matches.length === 0) {
+    return normalizeToolCallInnerOpenVariants(rawInner, tools);
   }
-  const trimmed = name.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  const chunks: string[] = [];
+  let cursor = 0;
+  let changed = false;
+  for (let i = 0; i < matches.length; i += 1) {
+    const current = matches[i];
+    if (!current) {
+      continue;
+    }
+    const segEnd = matches[i + 1]?.nestedOpenStart ?? rawInner.length;
+    const tail = rawInner.slice(current.nestedOpenEnd, segEnd);
+    const rewrittenTail = normalizeToolCallInnerOpenVariants(tail, tools);
+    if (rewrittenTail !== tail) {
+      chunks.push(
+        rawInner.slice(cursor, current.nestedOpenStart),
+        rewrittenTail
+      );
+      cursor = segEnd;
+      changed = true;
+    }
+  }
+  const withNested = changed
+    ? [...chunks, rawInner.slice(cursor)].join("")
+    : rawInner;
+  return normalizeToolCallInnerOpenVariants(withNested, tools);
 }
 
+/**
+ * Parses a `<tool_call>…</tool_call>` segment. With `atEnd`, the segment's
+ * close tag was missing (added by the caller) and the model output ends
+ * where the segment's content does, so the last call can be `truncated`.
+ */
 export function parseQwen3CoderToolParserToolCallSegment(
   segment: string,
-  tools: LanguageModelV4FunctionTool[]
-): Array<{ toolName: string; args: Record<string, unknown> }> | null {
+  tools: LanguageModelV4FunctionTool[],
+  options?: { atEnd?: boolean }
+): Qwen3CoderParsedCall[] | null {
+  const atEnd = options?.atEnd === true;
   const extracted = extractToolCallInnerXml(segment);
   if (!extracted) {
     return null;
   }
 
   const { outerOpenTag } = extracted;
-  const inner = normalizeToolCallInnerOpenVariants(extracted.inner, tools);
+  const inner = normalizeToolCallInnerAndNestedOpenVariants(
+    extracted.inner,
+    tools
+  );
   const outerNameAttr = getAttributeValue(outerOpenTag, "name");
 
   const closedCalls = parseQwen3CoderToolParserClosedMatches(
     inner,
     outerNameAttr,
-    tools
+    tools,
+    atEnd
   );
   if (closedCalls) {
     return closedCalls;
@@ -547,12 +563,13 @@ export function parseQwen3CoderToolParserToolCallSegment(
     return parseQwen3CoderToolParserCallBlocks(
       implicitBlocks,
       outerNameAttr,
-      tools
+      tools,
+      atEnd
     );
   }
 
   const single =
-    parseSingleFunctionCallXml(inner, outerNameAttr, tools) ??
+    parseSingleFunctionCallXml(inner, outerNameAttr, tools, { atEnd }) ??
     parseSingleFunctionCallXml(segment, outerNameAttr, tools);
   if (!single) {
     return null;

@@ -13,7 +13,12 @@ import {
   hasExplicitlyClosedGlm5TaggedBody,
   parseGlm5CallBody,
 } from "./call-parsing";
-import { scanGlm5StructuralTags } from "./tag-scanning";
+import { classifyGlm5CloseCandidate } from "./call-types";
+import {
+  endsWithGlm5ArgKeyClose,
+  endsWithGlm5ArgValueClose,
+} from "./tag-scanning";
+import { parseUnclosedGlm5CallBody } from "./unclosed-call";
 
 export interface Glm5TagMatch {
   end: number;
@@ -28,11 +33,7 @@ export interface ClosedGlm5CallSelection {
 }
 
 const TOOL_CALL_OPEN_RE = /<\s*tool_call\s*>/gi;
-const TOOL_CALL_CLOSE_RE = /<\s*\/\s*tool_call\s*>/gi;
-const STRUCTURAL_RECOVERY_CODES = new Set([
-  "recovered-missing-arg-key-close",
-  "recovered-missing-arg-value-close",
-]);
+const SELECT_STRUCTURAL_TAG_RE = /<\s*(\/?)\s*(arg_value|tool_call)\s*>/gi;
 const MAX_GLM5_TOOL_CALL_CLOSE_CANDIDATES = 256;
 
 function findTag(
@@ -60,34 +61,135 @@ export function findGlm5ToolCallOpen(
   return findTag(text, from, TOOL_CALL_OPEN_RE);
 }
 
-function hasStructuralRecovery(call: Glm5CallSnapshot): boolean {
-  return call.recoveries.some((code) => STRUCTURAL_RECOVERY_CODES.has(code));
+interface Glm5CloseCandidate {
+  close: Glm5TagMatch;
+  parsed: Glm5CallSnapshot | null;
 }
 
-function isClosedRejectedCallBoundary(
-  body: string,
+interface Glm5ParsedCloseCandidate {
+  close: Glm5TagMatch;
+  parsed: Glm5CallSnapshot;
+}
+
+interface CloseSelectionScanState {
+  argKeyClose: Glm5ParsedCloseCandidate | null;
+  argValueDepth: number;
+  candidateCount: number;
+  first: Glm5CloseCandidate | null;
+  last: Glm5CloseCandidate | null;
+  nestedToolCallOutsideArgValue: boolean;
+  nestedToolCallSeen: boolean;
+  recoverable: Glm5ParsedCloseCandidate | null;
+}
+
+function consumeArgValueSelectionTag(
+  state: CloseSelectionScanState,
+  closing: boolean
+): void {
+  if (!closing) {
+    state.argValueDepth += 1;
+    return;
+  }
+  state.argValueDepth = Math.max(0, state.argValueDepth - 1);
+  if (state.argValueDepth === 0 && !state.nestedToolCallOutsideArgValue) {
+    state.argKeyClose = null;
+    state.first = null;
+    state.last = null;
+    state.nestedToolCallSeen = false;
+    state.recoverable = null;
+  }
+}
+
+function consumeToolCallOpenTag(
+  state: CloseSelectionScanState
+): ClosedGlm5CallSelection | null {
+  if (state.argKeyClose) {
+    return { ...state.argKeyClose, rejected: false };
+  }
+  if (state.first && state.argValueDepth === 0) {
+    return { ...state.first, rejected: false };
+  }
+  if (state.argValueDepth === 0) {
+    state.nestedToolCallOutsideArgValue = true;
+  }
+  state.nestedToolCallSeen = true;
+  return null;
+}
+
+function consumeToolCallCloseCandidate(
+  state: CloseSelectionScanState,
   close: Glm5TagMatch,
-  nestedOpen: Glm5TagMatch | null
+  options: {
+    open: Glm5TagMatch;
+    protocolOptions: ResolvedGlm5ProtocolOptions;
+    text: string;
+    tools: LanguageModelV4FunctionTool[];
+  }
+): ClosedGlm5CallSelection | null {
+  state.argKeyClose = null;
+  state.candidateCount += 1;
+  if (state.candidateCount > MAX_GLM5_TOOL_CALL_CLOSE_CANDIDATES) {
+    return { close, parsed: null, rejected: true };
+  }
+  const body = options.text.slice(options.open.end, close.start);
+  const parsed = parseGlm5CallBody({
+    body,
+    complete: true,
+    protocolOptions: options.protocolOptions,
+    tools: options.tools,
+  });
+  state.first ??= { close, parsed };
+  state.last = { close, parsed };
+  if (!parsed && hasExplicitlyClosedGlm5TaggedBody(body)) {
+    return { close, parsed: null, rejected: false };
+  }
+  if (!parsed) {
+    return null;
+  }
+  const kind = classifyGlm5CloseCandidate(
+    parsed,
+    endsWithGlm5ArgKeyClose(body),
+    endsWithGlm5ArgValueClose(body)
+  );
+  if (kind === "final") {
+    return { close, parsed, rejected: false };
+  }
+  if (kind === "arg-key-close") {
+    state.argKeyClose = { close, parsed };
+  }
+  state.recoverable ??= { close, parsed };
+  return null;
+}
+
+export function hasUnclosedGlm5NestedToolCall(
+  text: string,
+  from: number
 ): boolean {
-  if (hasExplicitlyClosedGlm5TaggedBody(body)) {
-    return true;
-  }
-  if (!(nestedOpen && close.end <= nestedOpen.start)) {
-    return false;
-  }
-  const tags = scanGlm5StructuralTags(body);
-  if (!tags) {
-    return false;
-  }
+  const tagRe = new RegExp(SELECT_STRUCTURAL_TAG_RE.source, "gi");
+  tagRe.lastIndex = from;
   let argValueDepth = 0;
-  for (const tag of tags) {
-    if (tag.name === "arg_value") {
-      argValueDepth = tag.closing
-        ? Math.max(0, argValueDepth - 1)
-        : argValueDepth + 1;
+  let nestedToolCallOutsideArgValue = false;
+  let nestedToolCallSeen = false;
+  for (let match = tagRe.exec(text); match !== null; match = tagRe.exec(text)) {
+    const closing = match[1] === "/";
+    const name = match[2]?.toLowerCase();
+    if (name === "arg_value") {
+      if (closing) {
+        argValueDepth = Math.max(0, argValueDepth - 1);
+        if (argValueDepth === 0 && !nestedToolCallOutsideArgValue) {
+          nestedToolCallSeen = false;
+        }
+      } else {
+        argValueDepth += 1;
+      }
+    } else if (!closing) {
+      if (argValueDepth === 0) {
+        nestedToolCallOutsideArgValue = true;
+      }
+      nestedToolCallSeen = true;
     }
   }
-  return argValueDepth === 0;
+  return nestedToolCallSeen;
 }
 
 export function selectClosedGlm5Call(options: {
@@ -96,59 +198,53 @@ export function selectClosedGlm5Call(options: {
   text: string;
   tools: LanguageModelV4FunctionTool[];
 }): ClosedGlm5CallSelection | null {
-  const nestedOpen = findGlm5ToolCallOpen(options.text, options.open.end);
-  let cursor = options.open.end;
-  let candidateCount = 0;
-  let first: {
-    close: Glm5TagMatch;
-    parsed: Glm5CallSnapshot | null;
-  } | null = null;
-  let last: {
-    close: Glm5TagMatch;
-    parsed: Glm5CallSnapshot | null;
-  } | null = null;
-  let recoverable: {
-    close: Glm5TagMatch;
-    parsed: Glm5CallSnapshot;
-  } | null = null;
+  const state: CloseSelectionScanState = {
+    argKeyClose: null,
+    argValueDepth: 0,
+    candidateCount: 0,
+    first: null,
+    last: null,
+    nestedToolCallOutsideArgValue: false,
+    nestedToolCallSeen: false,
+    recoverable: null,
+  };
+  const tagRe = new RegExp(SELECT_STRUCTURAL_TAG_RE.source, "gi");
+  tagRe.lastIndex = options.open.end;
 
-  while (cursor < options.text.length) {
-    const close = findTag(options.text, cursor, TOOL_CALL_CLOSE_RE);
-    if (!close) {
-      break;
+  for (
+    let match = tagRe.exec(options.text);
+    match !== null;
+    match = tagRe.exec(options.text)
+  ) {
+    const closing = match[1] === "/";
+    const name = match[2]?.toLowerCase();
+    if (name === "arg_value") {
+      consumeArgValueSelectionTag(state, closing);
+      continue;
     }
-    candidateCount += 1;
-    if (candidateCount > MAX_GLM5_TOOL_CALL_CLOSE_CANDIDATES) {
-      return { close, parsed: null, rejected: true };
+    if (!closing) {
+      const decided = consumeToolCallOpenTag(state);
+      if (decided) {
+        return decided;
+      }
+      continue;
     }
-    const body = options.text.slice(options.open.end, close.start);
-    const parsed = parseGlm5CallBody({
-      body,
-      complete: true,
-      protocolOptions: options.protocolOptions,
-      tools: options.tools,
-    });
-    first ??= { close, parsed };
-    last = { close, parsed };
-    if (!parsed && isClosedRejectedCallBoundary(body, close, nestedOpen)) {
-      return { close, parsed: null, rejected: false };
+    const close: Glm5TagMatch = {
+      end: match.index + match[0].length,
+      raw: match[0],
+      start: match.index,
+    };
+    const decided = consumeToolCallCloseCandidate(state, close, options);
+    if (decided) {
+      return decided;
     }
-    if (parsed && !hasStructuralRecovery(parsed)) {
-      return { close, parsed, rejected: false };
-    }
-    if (parsed && !recoverable) {
-      recoverable = { close, parsed };
-    }
-    cursor = close.end;
   }
 
-  if (nestedOpen && last) {
-    return { close: last.close, parsed: null, rejected: true };
+  if (state.nestedToolCallSeen && state.last) {
+    return { close: state.last.close, parsed: null, rejected: true };
   }
-  if (recoverable) {
-    return { ...recoverable, rejected: false };
-  }
-  return first ? { ...first, rejected: false } : null;
+  const selected = state.argKeyClose ?? state.recoverable ?? state.first;
+  return selected ? { ...selected, rejected: false } : null;
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: Extraction mirrors parser recovery, Markdown non-execution, and resynchronization branches explicitly.
@@ -190,16 +286,15 @@ export function extractGlm5ToolCallSegments(options: {
       break;
     }
     if (!selected) {
-      const nestedOpen = findGlm5ToolCallOpen(options.text, open.end);
+      const nestedOpen = hasUnclosedGlm5NestedToolCall(options.text, open.end);
       if (options.protocolOptions.recoverIncompleteToolCalls && !nestedOpen) {
         const raw = options.text.slice(open.start);
-        const parsed = parseGlm5CallBody({
+        const unclosed = parseUnclosedGlm5CallBody({
           body: options.text.slice(open.end),
-          complete: true,
           protocolOptions: options.protocolOptions,
           tools: options.tools,
         });
-        if (parsed) {
+        if (unclosed.kind === "call") {
           segments.push(raw);
         }
       }

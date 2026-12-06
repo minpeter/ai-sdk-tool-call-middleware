@@ -4,9 +4,9 @@
 
 import {
   findMatchingCloseTag,
-  parseTagName,
+  readCloseTagAt,
+  readOpenTagAt,
   skipSpecialConstruct,
-  skipToTagEnd,
 } from "./tag-navigation";
 
 function updateBestMatch(
@@ -45,55 +45,65 @@ function processTargetTag(options: {
   return null;
 }
 
-function handleClosingTagWithDepth(
+interface OpenTagStack {
+  indicesByName: Map<string, number[]>;
+  names: string[];
+}
+
+function createOpenTagStack(): OpenTagStack {
+  return { indicesByName: new Map(), names: [] };
+}
+
+function pushOpenTag(stack: OpenTagStack, name: string): void {
+  const index = stack.names.length;
+  stack.names.push(name);
+  const list = stack.indicesByName.get(name);
+  if (list) {
+    list.push(index);
+  } else {
+    stack.indicesByName.set(name, [index]);
+  }
+}
+
+function popOpenTag(stack: OpenTagStack, closeName: string): void {
+  const list = stack.indicesByName.get(closeName);
+  if (!list || list.length === 0) {
+    return;
+  }
+  const targetIndex = list.at(-1);
+  if (targetIndex === undefined) {
+    return;
+  }
+  for (let idx = stack.names.length - 1; idx >= targetIndex; idx -= 1) {
+    const popped = stack.names.pop();
+    if (popped === undefined) {
+      continue;
+    }
+    const poppedList = stack.indicesByName.get(popped);
+    if (!poppedList) {
+      continue;
+    }
+    poppedList.pop();
+    if (poppedList.length === 0) {
+      stack.indicesByName.delete(popped);
+    }
+  }
+}
+
+function advancePastCloseTag(
   xmlContent: string,
   i: number,
   len: number,
-  depth: number
-): { newPos: number; newDepth: number } {
-  const gt = xmlContent.indexOf(">", i + 1);
-  return {
-    newPos: gt === -1 ? len : gt + 1,
-    newDepth: Math.max(0, depth - 1),
-  };
-}
-
-function processOpeningTagInExtract(options: {
-  xmlContent: string;
-  i: number;
-  len: number;
-  target: string;
-  depth: number;
-  bestDepth: number;
-}): {
-  newPos: number;
-  newDepth: number;
-  bestMatch: { start: number; end: number; depth: number } | null;
-} {
-  const { xmlContent, i, len, target, depth, bestDepth } = options;
-  const tagInfo = parseTagName(xmlContent, i, len);
-  const tagEndInfo = skipToTagEnd(xmlContent, tagInfo.pos, len);
-  const tagEnd = tagEndInfo.pos;
-  const { isSelfClosing } = tagEndInfo;
-
-  let bestMatch: { start: number; end: number; depth: number } | null = null;
-  if (tagInfo.name === target) {
-    bestMatch = processTargetTag({
-      xmlContent,
-      tagEnd,
-      isSelfClosing,
-      target,
-      len,
-      depth,
-      bestDepth,
-    });
+  openStack?: OpenTagStack
+): number {
+  const closeTag = readCloseTagAt(xmlContent, i, len);
+  if (!closeTag) {
+    return i;
   }
-
-  return {
-    newPos: tagEnd + 1,
-    newDepth: depth + (isSelfClosing ? 0 : 1),
-    bestMatch,
-  };
+  if (openStack) {
+    popOpenTag(openStack, closeTag.name);
+  }
+  return closeTag.end;
 }
 
 /**
@@ -110,44 +120,52 @@ export function extractRawInner(
   let bestDepth = Number.POSITIVE_INFINITY;
 
   let i = 0;
-  let depth = 0;
+  const openStack = createOpenTagStack();
 
   while (i < len) {
     const lt = xmlContent.indexOf("<", i);
     if (lt === -1 || lt + 1 >= len) {
-      return;
+      break;
     }
     i = lt + 1;
 
-    const ch = xmlContent[i];
     const specialPos = skipSpecialConstruct(xmlContent, i, len);
     if (specialPos !== -1) {
       i = specialPos;
       continue;
     }
 
-    if (ch === "/") {
-      const result = handleClosingTagWithDepth(xmlContent, i, len, depth);
-      i = result.newPos;
-      depth = result.newDepth;
+    if (xmlContent[i] === "/") {
+      i = advancePastCloseTag(xmlContent, i, len, openStack);
       continue;
     }
 
-    const result = processOpeningTagInExtract({
-      xmlContent,
-      i,
-      len,
-      target,
-      depth,
-      bestDepth,
-    });
-    if (result.bestMatch) {
-      bestStart = result.bestMatch.start;
-      bestEnd = result.bestMatch.end;
-      bestDepth = result.bestMatch.depth;
+    const openTag = readOpenTagAt(xmlContent, i, len);
+    if (!openTag) {
+      continue;
     }
-    i = result.newPos;
-    depth = result.newDepth;
+
+    const bestMatch =
+      openTag.name === target
+        ? processTargetTag({
+            xmlContent,
+            tagEnd: openTag.tagEnd,
+            isSelfClosing: openTag.isSelfClosing,
+            target,
+            len,
+            depth: openStack.names.length,
+            bestDepth,
+          })
+        : null;
+    if (bestMatch) {
+      bestStart = bestMatch.start;
+      bestEnd = bestMatch.end;
+      bestDepth = bestMatch.depth;
+    }
+    if (!openTag.isSelfClosing) {
+      pushOpenTag(openStack, openTag.name);
+    }
+    i = openTag.tagEnd + 1;
   }
 
   if (bestStart !== -1) {
@@ -209,25 +227,27 @@ export function findAllInnerRanges(
     }
 
     if (ch === "/") {
-      const gt = xmlContent.indexOf(">", i + 1);
-      i = gt === -1 ? len : gt + 1;
+      const closeTag = readCloseTagAt(xmlContent, i, len);
+      if (closeTag) {
+        i = closeTag.end;
+      }
       continue;
     }
 
-    const tagInfo = parseTagName(xmlContent, i, len);
-    const tagEndInfo = skipToTagEnd(xmlContent, tagInfo.pos, len);
-    const tagEnd = tagEndInfo.pos;
-    const { isSelfClosing } = tagEndInfo;
+    const openTag = readOpenTagAt(xmlContent, i, len);
+    if (!openTag) {
+      continue;
+    }
 
-    if (tagInfo.name !== target) {
-      i = tagEnd + 1;
+    if (openTag.name !== target) {
+      i = openTag.tagEnd + 1;
       continue;
     }
 
     const nextPos = processOpeningTag({
       xmlContent,
-      tagEnd,
-      isSelfClosing,
+      tagEnd: openTag.tagEnd,
+      isSelfClosing: openTag.isSelfClosing,
       target,
       len,
       ranges,
@@ -272,7 +292,7 @@ export function findFirstTopLevelRange(
   const target = tagName;
 
   let i = 0;
-  let depth = 0;
+  const openStack = createOpenTagStack();
 
   while (i < len) {
     const lt = xmlContent.indexOf("<", i);
@@ -281,36 +301,35 @@ export function findFirstTopLevelRange(
     }
     i = lt + 1;
 
-    const ch = xmlContent[i];
     const specialPos = skipSpecialConstruct(xmlContent, i, len);
     if (specialPos !== -1) {
       i = specialPos;
       continue;
     }
 
-    if (ch === "/") {
-      const result = handleClosingTagWithDepth(xmlContent, i, len, depth);
-      i = result.newPos;
-      depth = result.newDepth;
+    if (xmlContent[i] === "/") {
+      i = advancePastCloseTag(xmlContent, i, len, openStack);
       continue;
     }
 
-    const tagInfo = parseTagName(xmlContent, i, len);
-    const tagEndInfo = skipToTagEnd(xmlContent, tagInfo.pos, len);
-    const tagEnd = tagEndInfo.pos;
-    const { isSelfClosing } = tagEndInfo;
+    const openTag = readOpenTagAt(xmlContent, i, len);
+    if (!openTag) {
+      continue;
+    }
 
-    if (depth === 0 && tagInfo.name === target) {
+    if (openStack.names.length === 0 && openTag.name === target) {
       return findTopLevelTargetRange({
         xmlContent,
-        tagEnd,
-        isSelfClosing,
+        tagEnd: openTag.tagEnd,
+        isSelfClosing: openTag.isSelfClosing,
         target,
         len,
       });
     }
-    i = tagEnd + 1;
-    depth += isSelfClosing ? 0 : 1;
+    if (!openTag.isSelfClosing) {
+      pushOpenTag(openStack, openTag.name);
+    }
+    i = openTag.tagEnd + 1;
   }
 }
 
@@ -355,28 +374,28 @@ export function countTagOccurrences(
       break;
     }
 
-    const ch = xmlContent[i];
     const specialPos = skipSpecialConstruct(xmlContent, i, len);
     if (specialPos !== -1) {
       i = specialPos;
       continue;
     }
-    if (ch === "/") {
-      const gt = xmlContent.indexOf(">", i + 1);
-      i = gt === -1 ? len : gt + 1;
+    if (xmlContent[i] === "/") {
+      i = advancePastCloseTag(xmlContent, i, len);
       continue;
     }
 
-    const tagInfo = parseTagName(xmlContent, i, len);
-    const tagEndInfo = skipToTagEnd(xmlContent, tagInfo.pos, len);
-    if (tagInfo.name === target && !isPositionExcluded(lt, excludeRanges)) {
+    const openTag = readOpenTagAt(xmlContent, i, len);
+    if (!openTag) {
+      continue;
+    }
+    if (openTag.name === target && !isPositionExcluded(lt, excludeRanges)) {
       if (skipFirstLocal) {
         skipFirstLocal = false;
       } else {
         count += 1;
       }
     }
-    i = tagEndInfo.pos + 1;
+    i = openTag.tagEnd + 1;
   }
 
   return count;

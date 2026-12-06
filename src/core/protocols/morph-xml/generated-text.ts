@@ -14,6 +14,10 @@ import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/proto
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
 import { plainTextBodyFallback } from "./progress-analysis";
+import {
+  unclosedToolBodyEnding,
+  withoutPartialClosingTag,
+} from "./tool-body-ending";
 import { findToolCalls, findToolCallsWithFallbacks } from "./tool-call-finder";
 
 interface ProcessToolCallParams {
@@ -26,8 +30,39 @@ interface ProcessToolCallParams {
     content: string;
     startIndex: number;
     endIndex: number;
+    unclosed?: boolean;
   };
   tools: LanguageModelV4FunctionTool[];
+}
+
+/**
+ * Whether a call the text ends inside is dropped before parsing (P2): it is
+ * kept only when every argument element was closed and only the tool's
+ * closing tag is missing. A value cut off at the end never becomes a call;
+ * text around the tag reads as prose mentioning the tool ("silent": the
+ * rest stays text). The stream applies the same rule at finish.
+ */
+function dropUnclosedCall(
+  toolCall: ProcessToolCallParams["toolCall"],
+  toolSchema: unknown
+): { dropReason: string; message: string } | "silent" | null {
+  if (!toolCall.unclosed) {
+    return null;
+  }
+  const ending = unclosedToolBodyEnding(
+    toolCall.content,
+    toolCall.toolName,
+    toolSchema
+  );
+  if (ending === "complete") {
+    return null;
+  }
+  return ending === "text"
+    ? "silent"
+    : {
+        dropReason: "unfinished-tool-call",
+        message: `Could not complete XML tool call at end of text: ${toolCall.toolName}`,
+      };
 }
 
 function getToolSchema(tools: LanguageModelV4FunctionTool[], toolName: string) {
@@ -45,6 +80,24 @@ function processToolCall(params: ProcessToolCallParams): void {
     params;
   const toolSchema = getToolSchema(tools, toolCall.toolName);
 
+  const drop = dropUnclosedCall(toolCall, toolSchema);
+  if (drop !== null && drop !== "silent") {
+    const originalCallText = text.slice(toolCall.startIndex, toolCall.endIndex);
+    options?.onError?.(drop.message, {
+      toolCall: safeToolCallMetadataText(originalCallText),
+      toolName: toolCall.toolName,
+      toolCallId: generateToolCallId(),
+      dropReason: drop.dropReason,
+    });
+    if (!toolCallTextHasPrototypeSensitiveKey(originalCallText)) {
+      processedElements.push({ type: "text", text: originalCallText });
+    }
+    return;
+  }
+
+  const body = toolCall.unclosed
+    ? withoutPartialClosingTag(toolCall.content, toolCall.toolName)
+    : toolCall.content;
   const parseConfig = {
     ...(parseOptions ?? {}),
     onError:
@@ -56,8 +109,8 @@ function processToolCall(params: ProcessToolCallParams): void {
   try {
     const parsed =
       (allowPlainTextBodyFallback(parseOptions)
-        ? plainTextBodyFallback(toolCall.content, toolSchema)
-        : null) ?? parse(toolCall.content, toolSchema, parseConfig);
+        ? plainTextBodyFallback(body, toolSchema)
+        : null) ?? parse(body, toolSchema, parseConfig);
     processedElements.push({
       type: "tool-call",
       toolCallId: generateToolCallId(),
@@ -125,6 +178,13 @@ export function parseMorphXmlGeneratedText({
   const { parseText, toolCalls } = findToolCallsWithFallbacks(text, tools);
 
   for (const tc of toolCalls) {
+    if (
+      tc.unclosed &&
+      dropUnclosedCall(tc, getToolSchema(tools, tc.toolName)) === "silent"
+    ) {
+      // Not a call: the rest of the text stays text.
+      continue;
+    }
     if (tc.startIndex > currentIndex) {
       pushGeneratedTextSegment(
         processedElements,
@@ -166,5 +226,17 @@ export function extractMorphXmlToolCallSegments({
     return [];
   }
 
-  return findToolCalls(text, toolNames).map((tc) => tc.segment);
+  // A call the text ends inside is kept by the parser only when nothing but
+  // its closing tag is missing; only those count as call segments.
+  return findToolCalls(text, toolNames)
+    .filter(
+      (tc) =>
+        !tc.unclosed ||
+        unclosedToolBodyEnding(
+          tc.content,
+          tc.toolName,
+          getToolSchema(tools, tc.toolName)
+        ) === "complete"
+    )
+    .map((tc) => tc.segment);
 }

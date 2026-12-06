@@ -5,7 +5,7 @@ const SNAKE_SEGMENT_REGEX = /_([a-zA-Z0-9])/g;
 const CAMEL_BOUNDARY_REGEX = /([a-z0-9])([A-Z])/g;
 const LEADING_UNDERSCORES_REGEX = /^_+/;
 
-interface StrictObjectSchemaInfo {
+export interface StrictObjectSchemaInfo {
   patternProperties?: Record<string, unknown>;
   properties: Record<string, unknown>;
   required: string[];
@@ -111,6 +111,30 @@ function isUnexpectedKey(
     return patternSchemas.every((schema) => schema === false);
   }
   return true;
+}
+
+/**
+ * Whether `key` is an unexpected key on `schemaInfo` that could be renamed to
+ * one of `schemaInfo`'s currently-missing required properties under the exact
+ * singular/plural (array) or snake_case/camelCase rules used by
+ * `applyStrictRequiredKeyRename`.
+ */
+export function isStrictRequiredKeyRenameCandidate(
+  key: string,
+  schemaInfo: StrictObjectSchemaInfo,
+  presentKeys: readonly string[]
+): boolean {
+  if (!isUnexpectedKey(key, schemaInfo)) {
+    return false;
+  }
+  return schemaInfo.required.some(
+    (targetKey) =>
+      !presentKeys.includes(targetKey) &&
+      Object.hasOwn(schemaInfo.properties, targetKey) &&
+      (isCaseStylePair(targetKey, key) ||
+        (getSchemaType(schemaInfo.properties[targetKey]) === "array" &&
+          isSingularPluralPair(targetKey, key)))
+  );
 }
 
 function computeMissingAndUnexpectedKeys(

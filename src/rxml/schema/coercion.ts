@@ -8,9 +8,16 @@ import {
   getSchemaType,
   unwrapJsonSchema,
 } from "../../schema-coerce";
+import { nullableBranch } from "../../schema-coerce/nullable";
 import { isPrototypeSensitiveKey } from "../../shared/prototype-keys";
+import { decodedElementText, elementHasCdata } from "../core/element-text";
 import type { RXMLNode } from "../core/types";
 import { RXMLCoercionError } from "../errors/types";
+import {
+  containerType,
+  itemSchemaAt,
+  objectPropertySchema,
+} from "./container-schema";
 
 function assertSafeXmlObjectKey(key: string): void {
   if (isPrototypeSensitiveKey(key)) {
@@ -18,6 +25,38 @@ function assertSafeXmlObjectKey(key: string): void {
       `RXML: Prototype-sensitive XML key "${key}" is not allowed.`
     );
   }
+}
+
+export function assertSafeXmlObjectKeysDeep(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertSafeXmlObjectKeysDeep(item);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      assertSafeXmlObjectKey(key);
+      assertSafeXmlObjectKeysDeep(record[key]);
+    }
+  }
+}
+
+/**
+ * Whether values of `schema` are strings read raw: `type: "string"`, or a
+ * nullable string (`["string", "null"]`, zod `.nullable()`).
+ */
+export function isStringValueSchema(schema: unknown): boolean {
+  if (getSchemaType(schema) === "string") {
+    return true;
+  }
+  const unwrapped = unwrapJsonSchema(schema);
+  if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
+    return false;
+  }
+  const branch = nullableBranch(unwrapped as Record<string, unknown>);
+  return branch !== undefined && getSchemaType(branch) === "string";
 }
 
 /**
@@ -36,25 +75,54 @@ export function getPropertySchema(toolSchema: unknown, key: string): unknown {
 }
 
 /**
- * Get node value from children
+ * The schema of a child element: an item of an array (by position; an
+ * element holding more elements around string items wraps them and keeps the
+ * array's schema), or a property of an object.
+ */
+function childElementSchema(
+  parentSchema: unknown,
+  child: RXMLNode,
+  index: number
+): unknown {
+  if (containerType(parentSchema) !== "array") {
+    return objectPropertySchema(parentSchema, child.tagName);
+  }
+  const itemSchema = itemSchemaAt(parentSchema, index);
+  if (
+    isStringValueSchema(itemSchema) &&
+    child.children.some((grandchild) => typeof grandchild !== "string")
+  ) {
+    return parentSchema;
+  }
+  return itemSchema;
+}
+
+/**
+ * The value of an element given its own schema. Text read as a string value
+ * is decoded when the model XML-escaped all of it (see `element-text`).
  */
 function getNodeValue(
-  children: (RXMLNode | string)[],
-  schema: unknown,
-  tagName: string,
+  node: RXMLNode,
+  nodeSchema: unknown,
   textNodeName: string
 ): unknown {
+  const { children } = node;
   if (children.length === 0) {
     return "";
   }
   if (children.length === 1 && typeof children[0] === "string") {
-    return children[0];
+    const decoded = decodedElementText(node);
+    return decoded !== undefined && isStringValueSchema(nodeSchema)
+      ? decoded
+      : children[0];
   }
-  return processComplexContent(
-    children,
-    getPropertySchema(schema, tagName),
-    textNodeName
-  );
+  if (
+    children.every((child): child is string => typeof child === "string") &&
+    (isStringValueSchema(nodeSchema) || elementHasCdata(node))
+  ) {
+    return children.join("");
+  }
+  return processComplexContent(children, nodeSchema, textNodeName);
 }
 
 /**
@@ -96,7 +164,8 @@ function addToResult(
   value: unknown
 ): void {
   assertSafeXmlObjectKey(tagName);
-  if (result[tagName]) {
+  // An earlier empty element (value "") still counts as an occurrence.
+  if (Object.hasOwn(result, tagName)) {
     if (!Array.isArray(result[tagName])) {
       result[tagName] = [result[tagName]];
     }
@@ -121,8 +190,12 @@ export function domToObject(
       continue;
     }
 
-    const { tagName, children, attributes } = node;
-    let value = getNodeValue(children, schema, tagName, textNodeName);
+    const { tagName, attributes } = node;
+    let value = getNodeValue(
+      node,
+      getPropertySchema(schema, tagName),
+      textNodeName
+    );
     value = addAttributesToValue(value, attributes, textNodeName);
     addToResult(result, tagName, value);
   }
@@ -135,26 +208,10 @@ export function domToObject(
  */
 function processChildElement(
   child: RXMLNode,
-  schema: unknown,
+  childSchema: unknown,
   textNodeName: string
 ): unknown {
-  let childValue: unknown;
-
-  if (child.children.length === 0) {
-    childValue = "";
-  } else if (
-    child.children.length === 1 &&
-    typeof child.children[0] === "string"
-  ) {
-    [childValue] = child.children;
-  } else {
-    childValue = processComplexContent(
-      child.children,
-      getPropertySchema(schema, child.tagName),
-      textNodeName
-    );
-  }
-
+  const childValue = getNodeValue(child, childSchema, textNodeName);
   return addAttributesToValue(childValue, child.attributes, textNodeName);
 }
 
@@ -198,11 +255,17 @@ function processComplexContent(
   const textContent: string[] = [];
   const elements = Object.create(null) as Record<string, unknown>;
 
+  let elementIndex = 0;
   for (const child of children) {
     if (typeof child === "string") {
       textContent.push(child);
     } else {
-      const childValue = processChildElement(child, schema, textNodeName);
+      const childValue = processChildElement(
+        child,
+        childElementSchema(schema, child, elementIndex),
+        textNodeName
+      );
+      elementIndex += 1;
       addToResult(elements, child.tagName, childValue);
     }
   }
@@ -231,13 +294,15 @@ export function coerceDomBySchema(
 function visitObjectProperties(
   props: Record<string, unknown>,
   collected: Set<string>,
+  nonStringNames: Set<string>,
   visit: (s: unknown) => void
 ): void {
   for (const [key, propSchema] of Object.entries(props)) {
-    const t = getSchemaType(propSchema);
-    if (t === "string") {
+    if (isStringValueSchema(propSchema)) {
       collected.add(key);
-    } else if (t === "object" || t === "array") {
+    } else {
+      nonStringNames.add(key);
+      // Containers (also nullable ones) hold more string properties.
       visit(propSchema);
     }
   }
@@ -248,15 +313,28 @@ function visitObjectProperties(
  */
 function visitArrayItems(
   u: Record<string, unknown>,
+  nonStringNames: Set<string>,
   visit: (s: unknown) => void
 ): void {
   const items = u.items as unknown;
+  const prefix = u.prefixItems as unknown[] | undefined;
+  if (items === undefined && (!Array.isArray(prefix) || prefix.length === 0)) {
+    // Untyped `{ type: "array" }` may serialize elements inside `<item>` wrappers.
+    nonStringNames.add("item");
+  }
   if (items) {
+    if (!isStringValueSchema(items)) {
+      // `<item>` wraps non-string elements in array serialization; shielding
+      // `<item>` as a raw string leaf would swallow the whole element.
+      nonStringNames.add("item");
+    }
     visit(items);
   }
-  const prefix = u.prefixItems as unknown[] | undefined;
   if (Array.isArray(prefix)) {
     for (const item of prefix) {
+      if (!isStringValueSchema(item)) {
+        nonStringNames.add("item");
+      }
       visit(item);
     }
   }
@@ -267,26 +345,44 @@ function visitArrayItems(
  */
 export function getStringTypedProperties(schema: unknown): Set<string> {
   const collected = new Set<string>();
+  const nonStringNames = new Set<string>();
+  const seen = new Set<object>();
 
   const visit = (s: unknown): void => {
     const unwrapped = unwrapJsonSchema(s);
-    if (!unwrapped || typeof unwrapped !== "object") {
+    if (!unwrapped || typeof unwrapped !== "object" || seen.has(unwrapped)) {
       return;
     }
+    seen.add(unwrapped);
     const u = unwrapped as Record<string, unknown>;
     const type = getSchemaType(unwrapped);
 
-    if (type === "object") {
+    if (type === undefined) {
+      // A nullable container: its non-null branch.
+      const branch = nullableBranch(u);
+      if (branch !== undefined) {
+        visit(branch);
+      }
+    } else if (type === "object") {
       const props = u.properties as Record<string, unknown> | undefined;
       if (props && typeof props === "object") {
-        visitObjectProperties(props, collected, visit);
+        visitObjectProperties(props, collected, nonStringNames, visit);
+      }
+      if (
+        u.additionalProperties &&
+        typeof u.additionalProperties === "object"
+      ) {
+        visit(u.additionalProperties);
       }
     } else if (type === "array") {
-      visitArrayItems(u, visit);
+      visitArrayItems(u, nonStringNames, visit);
     }
   };
 
   visit(schema);
+  for (const name of nonStringNames) {
+    collected.delete(name);
+  }
   return collected;
 }
 

@@ -24,7 +24,10 @@ import {
   recoverKnownToolCallsFromText,
   resolveToolCall,
 } from "./call-parsing";
-import { exceedsToolCallJsonNestingDepth } from "./json-nesting-guard";
+import {
+  containsTagOutsideRjsonStrings,
+  exceedsToolCallJsonNestingDepth,
+} from "./json-nesting-guard";
 import {
   canonicalizeToolInput,
   isParsedToolCallRecord,
@@ -342,14 +345,51 @@ export function recoverCompleteCallArrayBeforePartialEnd(
   };
 }
 
+/** Removes an end tag cut off at the very end of the output (`…</tool_`). */
+export function stripPartialToolCallEnd(
+  body: string,
+  toolCallEnd: string
+): string {
+  const max = Math.min(toolCallEnd.length - 1, body.length);
+  for (let length = max; length > 0; length -= 1) {
+    if (body.endsWith(toolCallEnd.slice(0, length))) {
+      return body.slice(0, -length);
+    }
+  }
+  return body;
+}
+
 /**
- * Salvage tool calls from an unterminated streaming tool-call body. A call
- * closed with the wrong tag (e.g. `<tool_call>{...}</think>`) or a run of
- * calls separated by bare `<tool_call>` tags never sees an end tag, but the
- * JSON bodies themselves are complete. Genuinely truncated JSON stays
- * unbalanced, fails recovery, and the caller falls through to the error
- * fallback. Returns true when at least one call was emitted.
+ * Recovers complete calls from the body of a final tool call that never
+ * closed. Used by the stream parser at finish and by `parseGeneratedText`, so
+ * both modes keep the same calls. A call closed with the wrong tag
+ * (`<tool_call>{…}</think>`), a run of calls separated by bare `<tool_call>`
+ * tags, or a run whose `</tool_call>` was cut off still has complete JSON.
+ * Truncated JSON stays unbalanced and is not recovered.
+ *
+ * Returns the recovered calls, or `null` when none could be recovered.
  */
+export function salvageCompleteToolCallsFromUnclosedBody(
+  rawToolCallContent: string,
+  tools: LanguageModelV4FunctionTool[],
+  toolCallEnd: string,
+  resolver: ProtocolToolCallResolver
+): ReturnType<typeof recoverKnownToolCallsFromText> {
+  const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+    rawToolCallContent,
+    toolCallEnd,
+    tools,
+    resolver
+  );
+  return arrayRecovery.matchedArrayShape
+    ? arrayRecovery.recoveredCalls
+    : recoverKnownToolCallsFromText(
+        stripPartialToolCallEnd(rawToolCallContent, toolCallEnd),
+        tools,
+        resolver
+      );
+}
+
 function salvageIncompleteToolCalls(
   state: StreamState,
   controller: StreamController,
@@ -358,15 +398,12 @@ function salvageIncompleteToolCalls(
   toolCallEnd: string,
   resolver: ProtocolToolCallResolver
 ): boolean {
-  const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+  const recoveredCalls = salvageCompleteToolCallsFromUnclosedBody(
     rawToolCallContent,
-    toolCallEnd,
     tools,
+    toolCallEnd,
     resolver
   );
-  const recoveredCalls = arrayRecovery.matchedArrayShape
-    ? arrayRecovery.recoveredCalls
-    : recoverKnownToolCallsFromText(rawToolCallContent, tools, resolver);
   if (!recoveredCalls || recoveredCalls.length === 0) {
     return false;
   }
@@ -384,28 +421,33 @@ function salvageIncompleteToolCalls(
   return true;
 }
 
-function emitIncompleteToolCall(
+export function tryRecoverIncompleteToolCall(
   state: StreamState,
   controller: StreamController,
   toolCallStart: string,
   toolCallEnd: string,
   trailingBuffer: string,
   tools: LanguageModelV4FunctionTool[],
-  options: ParserOptions | undefined,
   resolver: ProtocolToolCallResolver
-) {
+): boolean {
   if (!state.currentToolCallJson && trailingBuffer.length === 0) {
     state.isInsideToolCall = false;
-    return;
+    return true;
   }
 
-  if (state.currentToolCallJson) {
+  const rawToolCallContent = `${state.currentToolCallJson}${trailingBuffer}`;
+  const candidateJson = stripPartialToolCallEnd(
+    rawToolCallContent,
+    toolCallEnd
+  );
+
+  if (candidateJson) {
     try {
-      const resolved = resolver(state.currentToolCallJson, tools);
+      const resolved = resolver(candidateJson, tools);
       if (!resolved.ok) {
         throw resolved.error;
       }
-      if (state.currentToolCallJson.includes("<tool_call>")) {
+      if (containsTagOutsideRjsonStrings(candidateJson, toolCallStart)) {
         throw new Error("Tool call body contains nested call separators");
       }
       emitResolvedToolCall(
@@ -416,7 +458,7 @@ function emitIncompleteToolCall(
       );
       state.currentToolCallJson = "";
       state.isInsideToolCall = false;
-      return;
+      return true;
     } catch {
       // Incomplete tool calls (no closing </tool_call>) are not candidates
       // for quote repair — the JSON may be genuinely truncated.
@@ -424,21 +466,41 @@ function emitIncompleteToolCall(
     }
   }
 
-  const rawToolCallContent = `${state.currentToolCallJson}${trailingBuffer}`;
+  return salvageIncompleteToolCalls(
+    state,
+    controller,
+    rawToolCallContent,
+    tools,
+    toolCallEnd,
+    resolver
+  );
+}
 
+function emitIncompleteToolCall(
+  state: StreamState,
+  controller: StreamController,
+  toolCallStart: string,
+  toolCallEnd: string,
+  trailingBuffer: string,
+  tools: LanguageModelV4FunctionTool[],
+  options: ParserOptions | undefined,
+  resolver: ProtocolToolCallResolver
+) {
   if (
-    salvageIncompleteToolCalls(
+    tryRecoverIncompleteToolCall(
       state,
       controller,
-      rawToolCallContent,
-      tools,
+      toolCallStart,
       toolCallEnd,
+      trailingBuffer,
+      tools,
       resolver
     )
   ) {
     return;
   }
 
+  const rawToolCallContent = `${state.currentToolCallJson}${trailingBuffer}`;
   const errorContent = `${toolCallStart}${rawToolCallContent}`;
   const shouldEmitRawFallback = shouldEmitRawToolCallTextOnError(options);
 

@@ -29,6 +29,12 @@ export interface ParseOptions {
   keepComments?: boolean;
   /** Keep whitespace like spaces, tabs and line breaks as string content */
   keepWhitespace?: boolean;
+  /**
+   * @internal What the repair heuristics write in place of a bare `<` (see
+   * `chooseLiteralLtMarker`), restored to `<` after parsing. A string value
+   * holding it had a bare `<`, so it is not entity-decoded.
+   */
+  literalLtMarker?: string;
   /** Maximum reparses when repair heuristics are enabled */
   maxReparses?: number;
   /** Array of tag names that don't have children and don't need to be closed */

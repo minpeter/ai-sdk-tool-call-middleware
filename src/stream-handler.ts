@@ -203,18 +203,22 @@ export async function wrapStream({
 
   // Citations ride on the provider's `text-end`, which the protocol parser
   // drops, so they are captured before parsing and restored after it.
-  const coreStream = tappedStream
+  const parsedStream = tappedStream
     .pipeThrough(rawOutputTap)
     .pipeThrough(createCitationCaptureTransform())
-    .pipeThrough(protocol.createStreamParser({ tools, options }))
-    .pipeThrough(
-      createStreamJsonRecoveryTransform({
-        allowsRecovery: (text) =>
-          protocol.allowsFallbackRecovery?.(text) ?? true,
-        tools,
-      })
-    )
-    .pipeThrough(createCitationRestoreTransform());
+    .pipeThrough(protocol.createStreamParser({ tools, options }));
+  const recoveredStream = protocol.handlesStreamFallbackRecovery
+    ? parsedStream
+    : parsedStream.pipeThrough(
+        createStreamJsonRecoveryTransform({
+          allowsRecovery: (text) =>
+            protocol.allowsFallbackRecovery?.(text) ?? true,
+          tools,
+        })
+      );
+  const coreStream = recoveredStream.pipeThrough(
+    createCitationRestoreTransform()
+  );
 
   let seenToolCall = false;
   let emittedExtraWarnings = extraWarnings.length === 0;

@@ -1,195 +1,229 @@
-import {
-  NAME_CHAR_RE,
-  WHITESPACE_REGEX,
-} from "../../utils/primitives/regex-constants";
-import { findNextToolTag } from "../../utils/xml/xml-tool-tag-scanner";
+import { findSelfClosingTag } from "../../utils/xml/xml-tool-tag-scanner";
+import { YamlBodyScanner } from "./body-scanner";
+import { matchSelfClosingToolTag } from "./body-tags";
 
 export interface ToolCallMatch {
+  /**
+   * For an unclosed call: whether only its closing tag is missing (see
+   * `YamlBodyScanner`). Closed calls are always complete.
+   */
+  complete: boolean;
   content: string;
   endIndex: number;
   startIndex: number;
+  /**
+   * `closed`: ended by its closing tag (or self-closing). `interrupted`:
+   * another tool tag started first. `unclosed`: the text ended first.
+   */
+  status: "closed" | "interrupted" | "unclosed";
   toolName: string;
 }
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: XML tag parsing with nested tag tracking inherently requires complex state management
-function findClosingTagEnd(
+export interface NextToolTag {
+  index: number;
+  length: number;
+  name: string;
+  selfClosing: boolean;
+}
+
+/**
+ * The next self-closing `<name/>` at or after `from`, in the tag grammar the
+ * body scanner uses (`matchSelfClosingToolTag`). The shared scanner's
+ * pattern also takes line breaks and long runs of blanks around the name;
+ * those stay text here, so a body never runs past a tag that would start a
+ * call outside it.
+ */
+function findNextSelfClosingTag(
   text: string,
-  contentStart: number,
-  toolName: string
-): number {
-  let pos = contentStart;
-  let depth = 1;
-  // `>` positions only move forward, so one lookup serves every `<` before it.
-  // Reusing it keeps the scan linear even for long runs of bare `<`.
-  let gtFrom = -1;
-  let gtAt = -1;
-  const nextGt = (from: number) => {
-    if (gtFrom !== -1 && from >= gtFrom && (gtAt === -1 || gtAt >= from)) {
-      return gtAt;
+  from: number,
+  name: string
+): NextToolTag | null {
+  let self = findSelfClosingTag(text, name, from);
+  while (self !== null) {
+    if (matchSelfClosingToolTag(text, self.index, name) >= 0) {
+      return {
+        index: self.index,
+        length: self.length,
+        name,
+        selfClosing: true,
+      };
     }
-    gtFrom = from;
-    gtAt = text.indexOf(">", from);
-    return gtAt;
+    self = findSelfClosingTag(text, name, self.index + 1);
+  }
+  return null;
+}
+
+function findNextOpenTag(
+  text: string,
+  from: number,
+  name: string
+): NextToolTag | null {
+  const openTag = `<${name}>`;
+  const index = text.indexOf(openTag, from);
+  return index === -1
+    ? null
+    : { index, length: openTag.length, name, selfClosing: false };
+}
+
+function earlier(
+  a: NextToolTag | null,
+  b: NextToolTag | null
+): NextToolTag | null {
+  if (a === null || (b !== null && b.index < a.index)) {
+    return b;
+  }
+  return a;
+}
+
+/** The earliest tool tag of any name at or after `from` (see above). */
+export function findEarliestYamlToolTag(
+  text: string,
+  toolNames: readonly string[],
+  from = 0
+): NextToolTag | null {
+  let best: NextToolTag | null = null;
+  for (const name of toolNames) {
+    best = earlier(best, findNextOpenTag(text, from, name));
+    best = earlier(best, findNextSelfClosingTag(text, from, name));
+  }
+  return best;
+}
+
+/**
+ * Finds the earliest tool tag at or after a position that never decreases.
+ * Each name's next open tag and next self-closing tag are cached separately
+ * and only searched again once the position passes them (a search that
+ * found none is final), so a full left-to-right pass stays linear per name.
+ */
+function createNextToolTagFinder(
+  text: string,
+  toolNames: readonly string[]
+): (from: number) => NextToolTag | null {
+  const cache = new Map<string, NextToolTag | null>();
+  const cached = (
+    key: string,
+    from: number,
+    find: () => NextToolTag | null
+  ): NextToolTag | null => {
+    let next = cache.get(key);
+    if (next === undefined || (next !== null && next.index < from)) {
+      next = find();
+      cache.set(key, next);
+    }
+    return next;
   };
-
-  while (pos < text.length) {
-    const ltIdx = text.indexOf("<", pos);
-    if (ltIdx === -1) {
-      break;
+  return (from) => {
+    let best: NextToolTag | null = null;
+    for (const name of toolNames) {
+      best = earlier(
+        best,
+        cached(`<${name}>`, from, () => findNextOpenTag(text, from, name))
+      );
+      best = earlier(
+        best,
+        cached(`<${name}/>`, from, () =>
+          findNextSelfClosingTag(text, from, name)
+        )
+      );
     }
-    const gtIdx = nextGt(ltIdx);
-    if (gtIdx === -1) {
-      break;
-    }
-    // A `<` with another `<` before its `>` is not markup (`a < b`, `"</"`,
-    // `<?php` without `?>`). Jumping to that `>` could land inside our own
-    // `</toolName>` and skip it, so continue at the next `<` instead.
-    const nextLt = text.indexOf("<", ltIdx + 1);
-    if (nextLt !== -1 && nextLt < gtIdx) {
-      pos = nextLt;
-      continue;
-    }
-
-    const next = text[ltIdx + 1];
-    if (next === "/") {
-      let p = ltIdx + 2;
-      while (p < gtIdx && WHITESPACE_REGEX.test(text[p])) {
-        p += 1;
-      }
-      const nameStart = p;
-      while (p < gtIdx && NAME_CHAR_RE.test(text.charAt(p))) {
-        p += 1;
-      }
-      if (text.slice(nameStart, p) === toolName) {
-        depth -= 1;
-        if (depth === 0) {
-          return gtIdx + 1;
-        }
-      }
-      pos = gtIdx + 1;
-    } else if (next === "!" || next === "?") {
-      pos = gtIdx + 1;
-    } else {
-      // A start tag has its name right after `<`; `x < weather and y > 3` is
-      // a comparison, not a nested <weather>.
-      const nameStart = ltIdx + 1;
-      let p = nameStart;
-      while (p < gtIdx && NAME_CHAR_RE.test(text.charAt(p))) {
-        p += 1;
-      }
-      const name = text.slice(nameStart, p);
-      if (name === "") {
-        pos = ltIdx + 1;
-        continue;
-      }
-
-      let r = gtIdx - 1;
-      while (r >= nameStart && WHITESPACE_REGEX.test(text[r])) {
-        r -= 1;
-      }
-      const selfClosing = text[r] === "/";
-
-      if (name === toolName && !selfClosing) {
-        depth += 1;
-      }
-      pos = gtIdx + 1;
-    }
-  }
-
-  return -1;
+    return best;
+  };
 }
 
-function collectToolCallsForName(
+/** The call starting with `tag`, read with `YamlBodyScanner`. */
+function readToolCall(
   text: string,
-  toolName: string
-): ToolCallMatch[] {
-  const toolCalls: ToolCallMatch[] = [];
-  let searchIndex = 0;
-  const startTag = `<${toolName}>`;
-
-  while (searchIndex < text.length) {
-    const match = findNextToolTag(text, searchIndex, toolName);
-    if (match === null) {
-      break;
-    }
-
-    const { tagStart, isSelfClosing } = match;
-
-    if (isSelfClosing) {
-      const endIndex = tagStart + match.tagLength;
-      toolCalls.push({
-        toolName,
-        startIndex: tagStart,
-        endIndex,
-        content: "",
-      });
-      searchIndex = endIndex;
-      continue;
-    }
-
-    const contentStart = tagStart + startTag.length;
-    const fullTagEnd = findClosingTagEnd(text, contentStart, toolName);
-    if (fullTagEnd !== -1 && fullTagEnd > contentStart) {
-      const endTag = `</${toolName}>`;
-      const endTagStart = fullTagEnd - endTag.length;
-      const content = text.slice(contentStart, endTagStart);
-      toolCalls.push({
-        toolName,
-        startIndex: tagStart,
-        endIndex: fullTagEnd,
-        content,
-      });
-      searchIndex = fullTagEnd;
-    } else {
-      searchIndex = contentStart;
-    }
+  tag: NextToolTag,
+  nameSet: ReadonlySet<string>
+): ToolCallMatch | null {
+  const { index: startIndex, name: toolName } = tag;
+  if (tag.selfClosing) {
+    return {
+      toolName,
+      startIndex,
+      endIndex: startIndex + tag.length,
+      content: "",
+      status: "closed",
+      complete: true,
+    };
   }
-
-  return toolCalls;
+  const contentStart = startIndex + tag.length;
+  const scan = new YamlBodyScanner(toolName, nameSet, contentStart).scan(
+    text,
+    true
+  );
+  if (scan.kind === "closed") {
+    return {
+      toolName,
+      startIndex,
+      endIndex: scan.closeEnd,
+      content: text.slice(contentStart, scan.contentEnd),
+      status: "closed",
+      complete: true,
+    };
+  }
+  if (scan.kind === "pending") {
+    return null;
+  }
+  // An unclosed call ends where the next call starts, or takes the rest of
+  // the text (including a closing tag cut off at the very end).
+  return {
+    toolName,
+    startIndex,
+    endIndex: scan.kind === "interrupted" ? scan.contentEnd : text.length,
+    content: text.slice(contentStart, scan.contentEnd),
+    status: scan.kind,
+    complete: scan.complete,
+  };
 }
 
-export function findToolCalls(
+export interface ToolCallReader {
+  /** The next tool tag at or after `from`; `from` should not decrease. */
+  nextTag: (from: number) => NextToolTag | null;
+  /** The call that `tag` starts, or null when none can be read. */
+  readCall: (tag: NextToolTag) => ToolCallMatch | null;
+}
+
+/**
+ * Reads yaml-xml tool calls left to right, one at a time, so a caller can
+ * skip ahead (past a foreign block) without searching the text again: tags
+ * are cached per name, and only the calls actually read are scanned.
+ */
+export function createToolCallReader(
   text: string,
   toolNames: string[]
-): ToolCallMatch[] {
-  const toolCalls = toolNames.flatMap((toolName) =>
-    collectToolCallsForName(text, toolName)
-  );
-  return toolCalls.sort((a, b) => a.startIndex - b.startIndex);
+): ToolCallReader {
+  const names = [...new Set(toolNames.filter((name) => name.length > 0))];
+  const nameSet: ReadonlySet<string> = new Set(names);
+  const nextToolTag = createNextToolTagFinder(text, names);
+  return {
+    nextTag: nextToolTag,
+    readCall: (tag) => readToolCall(text, tag, nameSet),
+  };
 }
 
-export function stripTrailingPartialCloseTag(
-  content: string,
-  toolName: string
-): string {
-  const closeTag = `</${toolName}>`;
-  const lastLineBreakIndex = Math.max(
-    content.lastIndexOf("\n"),
-    content.lastIndexOf("\r")
-  );
-  const lineStartIndex = lastLineBreakIndex === -1 ? 0 : lastLineBreakIndex + 1;
-  const trailingLine = content.slice(lineStartIndex);
-  const trimmedTrailingLine = trailingLine.trim();
-
-  if (
-    trimmedTrailingLine.length === 0 ||
-    !trimmedTrailingLine.startsWith("</") ||
-    trimmedTrailingLine === closeTag ||
-    !closeTag.startsWith(trimmedTrailingLine)
-  ) {
-    return content;
+/**
+ * Splits text into yaml-xml tool calls, left to right. A call's body ends
+ * where `YamlBodyScanner` says, so the tool's own tags inside its YAML values
+ * stay part of the value. The stream parser makes the same decisions on the
+ * same text.
+ */
+export function findToolCalls(
+  text: string,
+  toolNames: string[],
+  from = 0
+): ToolCallMatch[] {
+  const reader = createToolCallReader(text, toolNames);
+  const toolCalls: ToolCallMatch[] = [];
+  let searchIndex = from;
+  while (searchIndex < text.length) {
+    const tag = reader.nextTag(searchIndex);
+    const call = tag && reader.readCall(tag);
+    if (!call) {
+      break;
+    }
+    toolCalls.push(call);
+    searchIndex = call.endIndex;
   }
-
-  const leadingWhitespaceLength =
-    trailingLine.length - trailingLine.trimStart().length;
-  const preservedLeadingWhitespace = trailingLine.slice(
-    0,
-    leadingWhitespaceLength
-  );
-  const contentWithoutPartial = `${content.slice(
-    0,
-    lineStartIndex
-  )}${preservedLeadingWhitespace}`;
-
-  return contentWithoutPartial.trimEnd();
+  return toolCalls;
 }

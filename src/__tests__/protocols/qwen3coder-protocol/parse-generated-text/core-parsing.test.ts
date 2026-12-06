@@ -32,9 +32,11 @@ describe("qwen3CoderProtocol", () => {
     }
     expect(toolCall.type).toBe("tool-call");
     expect(toolCall.toolName).toBe("search");
+    // String values keep their whitespace; only one layout newline after
+    // the open tag and one before the close tag are removed.
     expect(JSON.parse(toolCall.input)).toEqual({
-      query: ["AI", "ML"],
-      lang: "en",
+      query: ["      AI\n    ", " ML "],
+      lang: " en ",
     });
   });
 
@@ -100,7 +102,7 @@ describe("qwen3CoderProtocol", () => {
     expect(alpha.toolName).toBe("alpha");
     expect(JSON.parse(alpha.input)).toEqual({ x: "1" });
     expect(beta.toolName).toBe("beta");
-    expect(JSON.parse(beta.input)).toEqual({ y: ["2", "3"] });
+    expect(JSON.parse(beta.input)).toEqual({ y: [" 2 ", "3"] });
   });
 
   it("extractToolCallSegments returns raw <tool_call> segments in order", () => {

@@ -1,10 +1,8 @@
 import { unwrapJsonSchema } from "../../../schema-coerce";
 import { escapeRegExp } from "../../../shared/regex";
-import { unescapeXml } from "../../../shared/xml-escape";
-import {
-  NAME_CHAR_RE,
-  WHITESPACE_REGEX,
-} from "../../utils/primitives/regex-constants";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
+import { XML_NAME_SOURCE, xmlNameCharsEndAt } from "../../../shared/xml-name";
+import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 import {
   getObjectSchemaPropertyNames,
   getSchemaObjectProperty,
@@ -61,14 +59,7 @@ function parseXmlTagName(rawTagBody: string): string {
   ) {
     index += 1;
   }
-  const nameStart = index;
-  while (
-    index < rawTagBody.length &&
-    NAME_CHAR_RE.test(rawTagBody.charAt(index))
-  ) {
-    index += 1;
-  }
-  return rawTagBody.slice(nameStart, index);
+  return rawTagBody.slice(index, xmlNameCharsEndAt(rawTagBody, index));
 }
 
 type XmlSpecialConsumeResult =
@@ -199,84 +190,6 @@ export function analyzeXmlFragmentForProgress(
   return { topLevelTagNames };
 }
 
-type XmlTopLevelTextScanResult =
-  | { kind: "found" }
-  | { kind: "invalid" }
-  | { kind: "next"; nextPos: number }
-  | { kind: "done"; value: boolean };
-
-function scanXmlFragmentTopLevelTextStep(options: {
-  fragment: string;
-  position: number;
-  stack: string[];
-}): XmlTopLevelTextScanResult {
-  const { fragment, position, stack } = options;
-
-  const ltIndex = fragment.indexOf("<", position);
-  if (ltIndex === -1) {
-    const trailingText = fragment.slice(position);
-    return {
-      kind: "done",
-      value: stack.length === 0 && trailingText.trim().length > 0,
-    };
-  }
-
-  const textBetweenTags = fragment.slice(position, ltIndex);
-  if (stack.length === 0 && textBetweenTags.trim().length > 0) {
-    return { kind: "found" };
-  }
-
-  const special = consumeXmlSpecialSection(fragment, ltIndex);
-  if (special.kind === "incomplete") {
-    return { kind: "invalid" };
-  }
-  if (special.kind === "consumed") {
-    return { kind: "next", nextPos: special.nextPos };
-  }
-
-  const token = parseXmlTagToken(fragment, ltIndex);
-  if (token === null) {
-    return { kind: "invalid" };
-  }
-
-  if (token.kind === "close") {
-    const openName = stack.pop();
-    if (!openName || openName !== token.name) {
-      return { kind: "invalid" };
-    }
-  } else if (!token.selfClosing) {
-    stack.push(token.name);
-  }
-
-  return { kind: "next", nextPos: token.nextPos };
-}
-
-export function hasNonWhitespaceTopLevelText(fragment: string): boolean {
-  if (!fragment.includes("<")) {
-    return fragment.trim().length > 0;
-  }
-
-  const stack: string[] = [];
-  let position = 0;
-
-  while (position < fragment.length) {
-    const step = scanXmlFragmentTopLevelTextStep({ fragment, position, stack });
-    if (step.kind === "found") {
-      return true;
-    }
-    if (step.kind === "invalid") {
-      return false;
-    }
-    if (step.kind === "done") {
-      return step.value;
-    }
-
-    position = step.nextPos;
-  }
-
-  return false;
-}
-
 function getRequiredMessageStringProperty(schema: unknown): string | null {
   if (!schema || typeof schema !== "object") {
     return null;
@@ -360,13 +273,18 @@ const restoreProtectedXmlText = (
   return restored;
 };
 
+const XML_TAG_RE_G = new RegExp(
+  String.raw`</?${XML_NAME_SOURCE}(?:\s[^>]*)?\s*/?>`,
+  "gu"
+);
+
 function stripXmlTagsFromTextBody(text: string): string {
   const [protectedSource, protectedTexts] = protectCdataText(text);
   const stripped = protectedSource
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<\?[\s\S]*?\?>/g, "")
     .replace(/<![^>]*>/g, "")
-    .replace(/<\/?[a-z_][a-z0-9._:-]*(?:\s[^>]*)?\s*\/?>/gi, "");
+    .replace(XML_TAG_RE_G, "");
   return restoreProtectedXmlText(stripped, protectedTexts);
 }
 
@@ -408,7 +326,12 @@ export function plainTextBodyFallback(
     return null;
   }
 
-  const recovered = unescapeXml(stripXmlTagsFromTextBody(normalized)).trim();
+  // The body is the value's raw text: decoded only when the model escaped
+  // all of it (then it holds no markup to strip).
+  const decoded = decodeIfFullyXmlEscaped(normalized);
+  const recovered = (
+    decoded === normalized ? stripXmlTagsFromTextBody(normalized) : decoded
+  ).trim();
   if (!recovered) {
     return null;
   }

@@ -10,36 +10,15 @@ import {
 } from "../../shared/xml-escape";
 import { NAME_SPACER } from "../core/types";
 
-const NAME_START_CHAR_REGEX = /[A-Za-z_:]/;
-const NAME_CHAR_REGEX = /[A-Za-z0-9_.:-]/;
-
 /**
- * Check if a character is a valid XML name start character
- */
-export function isNameStartChar(ch: string): boolean {
-  return NAME_START_CHAR_REGEX.test(ch);
-}
-
-/**
- * Check if a character is a valid XML name character
- */
-export function isNameChar(ch: string): boolean {
-  return NAME_CHAR_REGEX.test(ch);
-}
-
-/**
- * Skip over quoted string content in XML
+ * Skip over quoted string content in XML (XML attributes do not use
+ * backslash escapes, so `\"` terminates the quoted value).
  */
 export function skipQuoted(s: string, i: number): number {
   const quote = s[i];
   let pos = i + 1;
   while (pos < s.length) {
-    const ch = s[pos];
-    if (ch === "\\") {
-      pos += 2;
-      continue;
-    }
-    if (ch === quote) {
+    if (s[pos] === quote) {
       return pos + 1;
     }
     pos += 1;

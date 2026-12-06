@@ -115,6 +115,58 @@ describe("qwen3coderSystemPromptTemplate", () => {
     expect(prompt).toContain("<parameter=city>");
     expect(prompt).toContain("Seoul");
   });
+
+  it("renders Input Examples values raw, the way the parser reads them", () => {
+    const prompt = qwen3coderSystemPromptTemplate([
+      {
+        type: "function",
+        name: "run",
+        inputSchema: {
+          type: "object",
+          properties: { code: { type: "string" }, tags: { type: "array" } },
+        },
+        inputExamples: [
+          {
+            input: {
+              code: "if (a < b && c) { x = '&amp;'; }",
+              tags: ["</parameter>"],
+            },
+          },
+        ],
+      } satisfies LanguageModelV4FunctionTool & {
+        inputExamples: Array<{ input: unknown }>;
+      },
+    ]);
+
+    // No entity escaping: the parser keeps values raw.
+    expect(prompt).toContain(
+      "<parameter=code>\nif (a < b && c) { x = '&amp;'; }\n</parameter>"
+    );
+    expect(prompt).toContain(
+      '<parameter=tags>\n<![CDATA[["</parameter>"]]]>\n</parameter>'
+    );
+  });
+
+  it("writes an Input Examples value the parser would decode in CDATA", () => {
+    const prompt = qwen3coderSystemPromptTemplate([
+      {
+        type: "function",
+        name: "run",
+        inputSchema: {
+          type: "object",
+          properties: { title: { type: "string" } },
+        },
+        inputExamples: [{ input: { title: "Tom &amp; Jerry" } }],
+      } satisfies LanguageModelV4FunctionTool & {
+        inputExamples: Array<{ input: unknown }>;
+      },
+    ]);
+
+    // Written bare, the parser would read it as escaped `Tom & Jerry`.
+    expect(prompt).toContain(
+      "<parameter=title>\n<![CDATA[Tom &amp; Jerry]]>\n</parameter>"
+    );
+  });
 });
 
 describe("formatToolResponseAsQwen3CoderXml", () => {

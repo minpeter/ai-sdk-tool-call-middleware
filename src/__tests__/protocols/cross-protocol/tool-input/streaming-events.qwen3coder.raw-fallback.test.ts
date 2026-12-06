@@ -36,7 +36,7 @@ describe("cross-protocol tool-input streaming events: qwen3coder", () => {
     expect(textOut).not.toContain("<tool_call>");
   });
 
-  it("qwen3CoderProtocol emits malformed finish-time tool_call raw fallback once without duplicating trailing text", async () => {
+  it("qwen3CoderProtocol emits a malformed call's raw fallback once without duplicating trailing text", async () => {
     const input =
       "<tool_call><function><parameter=x>1</parameter></tool_call>AFTER";
     const out = await runQwenRawFallbackStream([input], true);
@@ -50,7 +50,10 @@ describe("cross-protocol tool-input streaming events: qwen3coder", () => {
     expect(out.some((part) => part.type === "tool-input-start")).toBe(false);
     expect(out.some((part) => part.type === "tool-input-delta")).toBe(false);
     expect(out.some((part) => part.type === "tool-input-end")).toBe(false);
-    expect(textOut).toBe(input);
+    // The nameless call ends at its container's </tool_call>, as generate
+    // splits it, so its raw text is the call block (like any closed block
+    // that fails), followed once by the prose after the container.
+    expect(textOut).toBe("<function><parameter=x>1</parameter>AFTER");
   });
 
   it("qwen3CoderProtocol flushes buffered partial tool_call at finish as text when enabled", async () => {

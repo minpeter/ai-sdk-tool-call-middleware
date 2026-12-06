@@ -56,6 +56,12 @@ export interface TCMProtocol {
   }) => string;
 
   /**
+   * True when `createStreamParser` already pipes through shared fallback
+   * recovery so `wrapStream` does not wrap a duplicate recovery transform.
+   */
+  readonly handlesStreamFallbackRecovery?: boolean;
+
+  /**
    * Optional O(n) fast-path predicate returning true only when `text` is
    * provably plain text containing neither protocol markup nor recoverable
    * fallback tool-call candidates.

@@ -2,9 +2,9 @@ import type {
   LanguageModelV4FunctionTool,
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
-import { escapeRegExp } from "../../../shared/regex";
 import { findEarliestToolTag } from "../../utils/xml/xml-tool-tag-scanner";
 import type { ParserOptions } from "../protocol-interface";
+import { scanForToolCallEnd } from "./stream-tool-call-end";
 
 export interface StreamingToolCallState {
   /**
@@ -46,6 +46,14 @@ export interface StreamingToolCallState {
    * be scanned per chunk; everything before it was proven closing-tag-free.
    */
   scanCarry: string;
+  /** Redundant whitespace dropped from `scanCarry` (see ToolCallEndScanState). */
+  scanCarryDroppedLength: number;
+  /** Open elements named like the tool (see ToolCallEndScanState). */
+  scanDepth: number;
+  /** In-progress nested `<toolName ...` attribute tail state. */
+  scanOpenTagTailLastNonWs: string | null;
+  /** Terminator of the skipped construct the scan stopped inside, if any. */
+  scanSkipUntil: string | null;
   /**
    * Live-streaming state for the trailing unclosed string property value.
    * Set when the last full progress computation identified a strictly
@@ -103,84 +111,6 @@ export interface LinePrefixedToolCall {
 type StreamController =
   TransformStreamDefaultController<LanguageModelV4StreamPart>;
 
-// Module-level cache keyed by tool name, mirroring selfClosingTagCache in
-// xml-tool-tag-scanner.ts. The keyspace is bounded by the set of tool names
-// seen by the process, so eviction is unnecessary.
-const endTagPatternCache = new Map<string, RegExp>();
-
-function getEndTagPattern(toolName: string): RegExp {
-  let pattern = endTagPatternCache.get(toolName);
-  if (!pattern) {
-    pattern = new RegExp(`</\\s*${escapeRegExp(toolName)}\\s*>`);
-    endTagPatternCache.set(toolName, pattern);
-  }
-  return pattern;
-}
-
-const END_TAG_WS_RE = /\s/;
-
-/**
- * True when `suffix` (which starts with `<`) could still grow into
- * `</\s*toolName\s*>` with future chunks. Used to compute how far the
- * closing-tag search can safely skip on the next scan.
- */
-function couldBeEndTagPrefix(suffix: string, toolName: string): boolean {
-  let i = 1; // suffix[0] === "<"
-  if (i >= suffix.length) {
-    return true;
-  }
-  if (suffix[i] !== "/") {
-    return false;
-  }
-  i += 1;
-  while (i < suffix.length && END_TAG_WS_RE.test(suffix[i])) {
-    i += 1;
-  }
-  let j = 0;
-  while (
-    i < suffix.length &&
-    j < toolName.length &&
-    suffix[i] === toolName[j]
-  ) {
-    i += 1;
-    j += 1;
-  }
-  if (i >= suffix.length) {
-    return true; // partial (or empty) name so far
-  }
-  if (j < toolName.length) {
-    return false; // diverged from the tool name
-  }
-  // Full name matched; only trailing whitespace may remain (a `>` here would
-  // have completed the tag and been found by the scan).
-  while (i < suffix.length && END_TAG_WS_RE.test(suffix[i])) {
-    i += 1;
-  }
-  return i >= suffix.length;
-}
-
-/**
- * Suffix of `region` (the previous carry plus newly appended text) that
- * could still grow into the closing tag with future chunks, or "" when the
- * region tail is provably closing-tag-free. The closing-tag pattern contains
- * no `<` after its first character, so only the last `<` can begin a match
- * that completes later.
- */
-function nextEndTagScanCarry(region: string, toolName: string): string {
-  let lastLt = -1;
-  for (let k = region.length - 1; k >= 0; k -= 1) {
-    if (region.charCodeAt(k) === 60 /* `<` */) {
-      lastLt = k;
-      break;
-    }
-  }
-  if (lastLt === -1) {
-    return "";
-  }
-  const suffix = region.slice(lastLt);
-  return couldBeEndTagPrefix(suffix, toolName) ? suffix : "";
-}
-
 export type FlushTextFn = (controller: StreamController, text?: string) => void;
 
 type HandleStreamingToolCallEnd = (params: {
@@ -230,29 +160,34 @@ function processToolCallInBuffer(params: ProcessToolCallInBufferParams): {
 
   // Consume the pending buffer into the content accumulator; only
   // `scanCarry + buffer` needs to be scanned for the closing tag.
+  const prevCarryLength = currentToolCall.scanCarry.length;
+  const prevCarryDroppedLength = currentToolCall.scanCarryDroppedLength;
   const region = currentToolCall.scanCarry + buffer;
   appendToolCallContent(currentToolCall, buffer);
   setBuffer("");
 
-  const endTagPattern = getEndTagPattern(currentToolCall.name);
-  const endMatch = endTagPattern.exec(region);
-  if (!endMatch || endMatch.index === undefined) {
-    currentToolCall.scanCarry = nextEndTagScanCarry(
-      region,
-      currentToolCall.name
-    );
+  const endMatch = scanForToolCallEnd(
+    region,
+    currentToolCall.name,
+    currentToolCall
+  );
+  if (!endMatch) {
     emitToolInputProgress(controller, currentToolCall, {
       length: currentToolCall.contentLength,
       get: () => getToolCallContent(currentToolCall),
-      appendedTail: region,
+      appendedTail: prevCarryDroppedLength === 0 ? region : buffer,
     });
     return { buffer: "", currentToolCall, shouldBreak: true };
   }
 
   // Translate the region-relative match back to absolute content offsets.
-  const regionStart = currentToolCall.contentLength - region.length;
-  const endIdx = regionStart + endMatch.index;
-  const endPos = endIdx + endMatch[0].length;
+  const bufferStart = currentToolCall.contentLength - buffer.length;
+  const endIdx =
+    endMatch.index === 0
+      ? bufferStart - prevCarryLength - prevCarryDroppedLength
+      : bufferStart + (endMatch.index - prevCarryLength);
+  const endPos =
+    bufferStart + (endMatch.index + endMatch.length - prevCarryLength);
   const flatContent = getToolCallContent(currentToolCall);
   const content = flatContent.slice(0, endIdx);
   emitToolInputProgress(controller, currentToolCall, {

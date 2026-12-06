@@ -8,23 +8,23 @@ import { createFlushTextHandler } from "../../utils/primitives/protocol-utils";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import type { ParserOptions } from "../protocol-interface";
 import {
-  getPotentialTagStartIndex,
+  findNextMultiToolCallEvent,
+  matchStreamCallOpenTag,
   normalizeStreamToolCallInnerOpenVariants,
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE,
-  QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_SELF_CLOSING_TAG_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE,
-  stripLeadingToolCallCloseTags,
   TOOL_CALL_OPEN_RE,
 } from "./call-syntax";
+import { maskCdataSections } from "./cdata";
 import { getAttributeValue, getShorthandValue } from "./param-tag-primitives";
 import { createQwenStreamCallConsumption } from "./stream-call-consumption";
 import { createQwenStreamCallLifecycle } from "./stream-call-lifecycle";
 import type { QwenStreamMutableState } from "./stream-finish-reconciliation";
 import { reconcileQwenStreamFinish } from "./stream-finish-reconciliation";
 import { createQwenStreamFinishReporting } from "./stream-finish-reporting";
-import { createQwenStreamTextRecovery } from "./stream-text-recovery";
+import { createQwenStreamTextBuffer } from "./stream-text-boundary";
 import type { StreamController, StreamingCallState } from "./stream-types";
 
 export function createQwen3CoderStreamParser({
@@ -35,13 +35,6 @@ export function createQwen3CoderStreamParser({
   options?: ParserOptions;
 }): TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart> {
   const toolCallStartPrefixLower = "<tool_call";
-  const implicitCallPrefixesLower = ["<function", "<call", "<tool", "<invoke"];
-  const standaloneParamPrefixesLower = [
-    "<parameter",
-    "<param",
-    "<argument",
-    "<arg",
-  ];
 
   const state: QwenStreamMutableState = {
     buffer: "",
@@ -51,26 +44,44 @@ export function createQwen3CoderStreamParser({
   };
   let currentTextId: string | null = null;
   let hasEmittedTextStart = false;
+  // Set at finish: the text is final, so an unterminated CDATA opener is
+  // plain text (as in generate) instead of hiding the rest of the buffer.
+  let finishing = false;
 
-  const flushText = createFlushTextHandler(
-    () => currentTextId,
-    (id) => {
-      currentTextId = id;
-    },
-    () => hasEmittedTextStart,
-    (value) => {
-      hasEmittedTextStart = value;
-    }
-  );
+  const {
+    flushRecoveredBufferText,
+    flushRecoveredTrailingText,
+    flushSafeTextPrefix,
+    flushText,
+    isTextAtSegmentStart,
+    markCallEnd,
+    stripLeadingToolCallCloseTagsFromBuffer,
+  } = createQwenStreamTextBuffer({
+    state,
+    options,
+    isFinalText: () => finishing,
+    emitText: createFlushTextHandler(
+      () => currentTextId,
+      (id) => {
+        currentTextId = id;
+      },
+      () => hasEmittedTextStart,
+      (value) => {
+        hasEmittedTextStart = value;
+      }
+    ),
+  });
 
-  const { flushRecoveredBufferText, flushRecoveredTrailingText } =
-    createQwenStreamTextRecovery({ flushText, options });
-
-  const { finalizeCall, maybeEmitToolInputStart, parseStreamingCallContent } =
-    createQwenStreamCallLifecycle({ flushText, options, tools });
+  const {
+    failTruncatedStreamingCall,
+    finalizeCall,
+    maybeEmitToolInputStart,
+    parseStreamingCallContent,
+  } = createQwenStreamCallLifecycle({ flushText, options, tools });
 
   const { consumeCall, disableScanDeferral, finalizeCallAtFinish } =
     createQwenStreamCallConsumption({
+      failTruncatedCall: failTruncatedStreamingCall,
       finalizeCall,
       onFinalized: () => {
         if (state.toolCall) {
@@ -79,45 +90,6 @@ export function createQwen3CoderStreamParser({
       },
       parseStreamingCallContent,
     });
-
-  const flushSafeTextPrefix = (controller: StreamController) => {
-    const lower = state.buffer.toLowerCase();
-
-    const potentialIndices = [
-      getPotentialTagStartIndex(lower, toolCallStartPrefixLower),
-      ...implicitCallPrefixesLower.map((prefix) =>
-        getPotentialTagStartIndex(lower, prefix)
-      ),
-      ...standaloneParamPrefixesLower.map((prefix) =>
-        getPotentialTagStartIndex(lower, prefix)
-      ),
-    ].filter((value): value is number => value != null);
-
-    const potentialIndex =
-      potentialIndices.length > 0 ? Math.min(...potentialIndices) : null;
-    if (potentialIndex == null) {
-      if (state.buffer.length > 0) {
-        flushRecoveredBufferText(controller, state.buffer);
-        state.buffer = "";
-      }
-      return;
-    }
-
-    if (potentialIndex > 0) {
-      flushText(controller, state.buffer.slice(0, potentialIndex));
-      state.buffer = state.buffer.slice(potentialIndex);
-    }
-  };
-
-  const stripLeadingToolCallCloseTagsFromBuffer = () => {
-    if (!state.buffer) {
-      return;
-    }
-    const stripped = stripLeadingToolCallCloseTags(state.buffer);
-    if (stripped !== state.buffer) {
-      state.buffer = stripped;
-    }
-  };
 
   const startToolCallIfPresent = () => {
     if (state.toolCall || state.implicitCall) {
@@ -163,15 +135,11 @@ export function createQwen3CoderStreamParser({
       return;
     }
 
-    const match = QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(
-      state.buffer
-    );
-    const startIndex = match?.index ?? -1;
-    const openTag = match?.[0] ?? "";
-    const callTagName = (match?.[1] ?? "").toLowerCase();
-    if (!match || startIndex !== 0 || !openTag || !callTagName) {
+    const match = matchStreamCallOpenTag(state.buffer);
+    if (match?.index !== 0 || !match.openTag || !match.callTagName) {
       return;
     }
+    const { openTag, callTagName } = match;
 
     const inlineToolName =
       getAttributeValue(openTag, "name") ?? getShorthandValue(openTag);
@@ -194,12 +162,14 @@ export function createQwen3CoderStreamParser({
       raw: openTag,
       args: Object.create(null) as Record<string, unknown>,
       buffer: "",
+      placement: "top-level",
     };
 
     maybeEmitToolInputStart(controller, newCall);
 
     if (selfClosing) {
       finalizeCall(controller, newCall, inlineToolName, newCall.raw);
+      markCallEnd();
       return;
     }
 
@@ -227,6 +197,7 @@ export function createQwen3CoderStreamParser({
         state.buffer = remainder;
       }
 
+      markCallEnd();
       stripLeadingToolCallCloseTagsFromBuffer();
       flushSafeTextPrefix(controller);
       startToolCallIfPresent();
@@ -280,13 +251,39 @@ export function createQwen3CoderStreamParser({
         if (normalization.status === "rewritten") {
           toolCall.innerBuffer = normalization.value;
         }
-        const callMatch = QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE.exec(
-          toolCall.innerBuffer
-        );
+        const maskedInner = maskCdataSections(toolCall.innerBuffer, finishing);
+        const closeMatch =
+          QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(
+            maskedInner
+          );
+        const callMatch =
+          QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE.exec(maskedInner);
         const signalMatch =
           QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE.exec(
-            toolCall.innerBuffer
+            maskedInner
           );
+        if (
+          closeMatch &&
+          (!callMatch || closeMatch.index < callMatch.index) &&
+          (!signalMatch || closeMatch.index < signalMatch.index)
+        ) {
+          const closeEnd = closeMatch.index + closeMatch[0].length;
+          const closedBlock =
+            toolCall.outerOpenTag + toolCall.innerBuffer.slice(0, closeEnd);
+          const remainder = toolCall.innerBuffer.slice(closeEnd);
+          state.toolCall = null;
+          if (remainder.length > 0) {
+            state.buffer = remainder + state.buffer;
+          }
+          reportUnfinishedToolCallAtFinish(controller, closedBlock, {
+            toolName: toolCall.outerNameAttr,
+          });
+          markCallEnd();
+          stripLeadingToolCallCloseTagsFromBuffer();
+          flushSafeTextPrefix(controller);
+          startToolCallIfPresent();
+          continue;
+        }
         if (
           callMatch &&
           (!signalMatch || (callMatch.index ?? 0) < (signalMatch.index ?? 0))
@@ -320,6 +317,23 @@ export function createQwen3CoderStreamParser({
         if (!callState) {
           return;
         }
+        if (!(callState.toolName || callState.hasEmittedStart)) {
+          const combined = callState.buffer + toolCall.innerBuffer;
+          const masked = maskCdataSections(combined, finishing);
+          const callMatch =
+            QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE.exec(masked);
+          const closeMatch =
+            QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(masked);
+          if (
+            callMatch &&
+            (!closeMatch || callMatch.index < closeMatch.index)
+          ) {
+            toolCall.mode = "multi";
+            toolCall.activeCall = null;
+            toolCall.innerBuffer = combined.slice(callMatch.index);
+            continue;
+          }
+        }
 
         const { done, remainder } = consumeCall(
           controller,
@@ -337,6 +351,8 @@ export function createQwen3CoderStreamParser({
         if (remainder.length > 0) {
           state.buffer = remainder + state.buffer;
         }
+        markCallEnd();
+        stripLeadingToolCallCloseTagsFromBuffer();
         flushSafeTextPrefix(controller);
         startToolCallIfPresent();
         continue;
@@ -362,48 +378,32 @@ export function createQwen3CoderStreamParser({
           continue;
         }
 
-        const closeMatch =
-          QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(
-            toolCall.innerBuffer
-          );
-        const callOpenMatch =
-          QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(
-            toolCall.innerBuffer
-          );
-
-        if (!(closeMatch || callOpenMatch)) {
+        const maskedInner = maskCdataSections(toolCall.innerBuffer, finishing);
+        const event = findNextMultiToolCallEvent(maskedInner);
+        if (!event) {
           return;
         }
-
-        const closeIndex = closeMatch?.index ?? -1;
-        const callIndex = callOpenMatch?.index ?? -1;
-        const hasClose = closeIndex !== -1;
-        const hasCall = callIndex !== -1;
-
-        const chooseClose = hasClose && (!hasCall || closeIndex < callIndex);
-        const nextIndex = chooseClose ? closeIndex : callIndex;
-        if (nextIndex > 0) {
-          toolCall.innerBuffer = toolCall.innerBuffer.slice(nextIndex);
+        if (event.index > 0) {
+          toolCall.innerBuffer = toolCall.innerBuffer.slice(event.index);
         }
 
-        if (chooseClose) {
-          const matchLen = closeMatch?.[0]?.length ?? 0;
-          const remainder = toolCall.innerBuffer.slice(matchLen);
+        if (event.kind === "close" || event.kind === "nested-tool-call") {
+          const remainder =
+            event.kind === "close"
+              ? toolCall.innerBuffer.slice(event.length)
+              : toolCall.innerBuffer;
           state.toolCall = null;
           if (remainder.length > 0) {
             state.buffer = remainder + state.buffer;
           }
+          markCallEnd();
+          stripLeadingToolCallCloseTagsFromBuffer();
           flushSafeTextPrefix(controller);
           startToolCallIfPresent();
           continue;
         }
 
-        if (!callOpenMatch) {
-          return;
-        }
-
-        const openTag = callOpenMatch[0] ?? "";
-        const callTagName = (callOpenMatch[1] ?? "").toLowerCase();
+        const { openTag, callTagName } = event;
         const rest = toolCall.innerBuffer.slice(openTag.length);
 
         const selfClosing =
@@ -451,6 +451,7 @@ export function createQwen3CoderStreamParser({
           raw: openTag,
           args: Object.create(null) as Record<string, unknown>,
           buffer: "",
+          placement: "in-container",
         };
 
         if (toolNameAttr) {
@@ -469,6 +470,7 @@ export function createQwen3CoderStreamParser({
   } = createQwenStreamFinishReporting({ flushText, options, tools });
 
   const handleFinish = (controller: StreamController) => {
+    finishing = true;
     reconcileQwenStreamFinish(controller, state, {
       consumeCall,
       disableScanDeferral,
@@ -478,6 +480,8 @@ export function createQwen3CoderStreamParser({
       flushRecoveredTrailingText,
       flushSafeTextPrefix,
       flushText,
+      isTextAtSegmentStart,
+      markCallEnd,
       options,
       processToolCall,
       reportUnfinishedImplicitCallAtFinish,
@@ -506,6 +510,9 @@ export function createQwen3CoderStreamParser({
       state.toolCall.raw += delta;
       state.toolCall.innerBuffer += delta;
       processToolCall(controller);
+      if (!(state.toolCall || state.implicitCall) && state.buffer.length > 0) {
+        drainStarts(controller);
+      }
       return;
     }
 
@@ -525,6 +532,7 @@ export function createQwen3CoderStreamParser({
       if (remainder.length > 0) {
         state.buffer = remainder + state.buffer;
       }
+      markCallEnd();
       stripLeadingToolCallCloseTagsFromBuffer();
       flushSafeTextPrefix(controller);
       drainStarts(controller);

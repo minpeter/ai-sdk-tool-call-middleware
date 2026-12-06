@@ -11,9 +11,12 @@ import type {
 } from "../protocol-interface";
 import { findNextToolCallSpan } from "./call-boundary";
 import { processToolCallJson } from "./call-parsing";
+import { containsTagOutsideRjsonStrings } from "./json-nesting-guard";
 import {
   recoverCompleteCallArrayBeforePartialEnd,
   recoverCompleteKnownCallBeforeNestedStart,
+  salvageCompleteToolCallsFromUnclosedBody,
+  stripPartialToolCallEnd,
 } from "./stream-lifecycle";
 
 function dropSensitiveOrphanToolCall(options: {
@@ -116,22 +119,12 @@ function handleOrphanToolCallSpan(options: {
 function findUnclosedJsonToolCallStart(
   text: string,
   span: NonNullable<ReturnType<typeof findNextToolCallSpan>>,
-  toolCallStart: string,
-  toolCallEnd: string,
   tools: LanguageModelV4FunctionTool[]
 ): number | null {
-  if (span.found) {
+  if (span.found || span.nestedStartIndex !== undefined) {
     return null;
   }
   const { startIdx: startIndex } = span;
-  const bodyStart = startIndex + toolCallStart.length;
-  let jsonStart = bodyStart;
-  while (jsonStart < text.length && text[jsonStart]?.trim().length === 0) {
-    jsonStart += 1;
-  }
-  if (text[jsonStart] !== "{" || text.indexOf(toolCallEnd, bodyStart) !== -1) {
-    return null;
-  }
   if (
     extractSensitiveIncompleteToolCallDropSpans(
       text.slice(startIndex),
@@ -143,6 +136,159 @@ function findUnclosedJsonToolCallStart(
   return startIndex;
 }
 
+/**
+ * The final `<tool_call>` never closed. Like the stream parser at finish,
+ * keep calls whose JSON is complete and whose leftovers are only markup
+ * (`{…}</｜DSML｜ parameter>`, `{…}</think>`, `{…}<tool_call>{…}`).
+ * Truncated JSON never resolves, so it stays text. A start tag inside a
+ * string value is argument text, so it does not skip the resolver.
+ */
+function recoverUnclosedToolCalls(options: {
+  body: string;
+  resolveToolCall: ProtocolToolCallResolver;
+  toolCallEnd: string;
+  toolCallStart: string;
+  tools: LanguageModelV4FunctionTool[];
+}): { input: string; toolName: string }[] | null {
+  const json = stripPartialToolCallEnd(options.body, options.toolCallEnd);
+  if (!containsTagOutsideRjsonStrings(json, options.toolCallStart)) {
+    const resolved = options.resolveToolCall(json, options.tools);
+    if (resolved.ok) {
+      return [{ input: resolved.input, toolName: resolved.toolName }];
+    }
+    const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+      options.body,
+      options.toolCallEnd,
+      options.tools,
+      options.resolveToolCall
+    );
+    if (
+      arrayRecovery.recoveredCalls &&
+      arrayRecovery.recoveredCalls.length > 0
+    ) {
+      return arrayRecovery.recoveredCalls;
+    }
+  }
+  const salvaged = salvageCompleteToolCallsFromUnclosedBody(
+    options.body,
+    options.tools,
+    options.toolCallEnd,
+    options.resolveToolCall
+  );
+  return salvaged && salvaged.length > 0 ? salvaged : null;
+}
+
+/**
+ * Whether an unclosed `<tool_call>` body starts like a real relaxed-JSON call
+ * payload (`{`, `[`, or a leading RJSON comment). When true, rescanning inside
+ * the unclosed body would lose the caller's string/comment state and could
+ * execute literal `<tool_call>` text embedded inside an unclosed argument.
+ */
+export function startsLikeRjsonToolCallBody(body: string): boolean {
+  const trimmed = body.trimStart();
+  return (
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[") ||
+    trimmed.startsWith("/*") ||
+    trimmed.startsWith("//")
+  );
+}
+
+function handleUnclosedJsonToolCallSpan(options: {
+  currentIndex: number;
+  lastEndTagIndex: number;
+  processedElements: LanguageModelV4Content[];
+  resolveToolCall: ProtocolToolCallResolver;
+  text: string;
+  toolCallEnd: string;
+  toolCallStart: string;
+  tools: LanguageModelV4FunctionTool[];
+  unclosedRescanBudget: number;
+  unclosedStartIndex: number;
+}): { done: boolean; nextIndex: number; unclosedRescanBudget: number } {
+  const {
+    currentIndex,
+    lastEndTagIndex,
+    processedElements,
+    resolveToolCall,
+    text,
+    toolCallEnd,
+    toolCallStart,
+    tools,
+    unclosedStartIndex,
+  } = options;
+  const bodyStart = unclosedStartIndex + toolCallStart.length;
+  const recoveredCalls = recoverUnclosedToolCalls({
+    body: text.slice(bodyStart),
+    resolveToolCall,
+    toolCallEnd,
+    toolCallStart,
+    tools,
+  });
+  if (recoveredCalls) {
+    if (unclosedStartIndex > currentIndex) {
+      addTextSegment(
+        text.slice(currentIndex, unclosedStartIndex),
+        processedElements
+      );
+    }
+    for (const call of recoveredCalls) {
+      processedElements.push({
+        type: "tool-call",
+        toolCallId: generateToolCallId(),
+        toolName: call.toolName,
+        input: call.input,
+      });
+    }
+    return {
+      done: true,
+      nextIndex: text.length,
+      unclosedRescanBudget: options.unclosedRescanBudget,
+    };
+  }
+  // Never rescan inside an unclosed RJSON call body (`{...`, `[...`, `/*...`,
+  // `//...`): dropping the outer string/comment state could execute a literal
+  // `<tool_call>` embedded inside an unclosed argument. Also stop in O(N) when
+  // no closing tag exists anywhere after this opener.
+  if (
+    startsLikeRjsonToolCallBody(text.slice(bodyStart)) ||
+    lastEndTagIndex < bodyStart
+  ) {
+    return {
+      done: true,
+      nextIndex: currentIndex,
+      unclosedRescanBudget: options.unclosedRescanBudget,
+    };
+  }
+  // Unclosed span could not be recovered, but a closing tag appears later
+  // (e.g. prose `<tool_call> Let's ...` trapped inside an unclosed quote or
+  // comment). Advance past this opener while bounding total rescanning to O(N).
+  const remainingBudget =
+    options.unclosedRescanBudget - (text.length - bodyStart);
+  let skipTo = bodyStart;
+  if (remainingBudget <= 0) {
+    const nextEndIdx = text.indexOf(toolCallEnd, bodyStart);
+    const lastStartBeforeEnd =
+      nextEndIdx === -1 ? -1 : text.lastIndexOf(toolCallStart, nextEndIdx - 1);
+    if (lastStartBeforeEnd <= unclosedStartIndex) {
+      return {
+        done: true,
+        nextIndex: currentIndex,
+        unclosedRescanBudget: 0,
+      };
+    }
+    skipTo = lastStartBeforeEnd;
+  }
+  if (skipTo > currentIndex) {
+    addTextSegment(text.slice(currentIndex, skipTo), processedElements);
+  }
+  return {
+    done: false,
+    nextIndex: skipTo,
+    unclosedRescanBudget: Math.max(0, remainingBudget),
+  };
+}
+
 export function parseHermesGeneratedText({
   text,
   tools,
@@ -150,6 +296,7 @@ export function parseHermesGeneratedText({
   toolCallStart,
   toolCallEnd,
   resolveToolCall,
+  onScanStep,
 }: {
   text: string;
   tools: LanguageModelV4FunctionTool[];
@@ -157,8 +304,11 @@ export function parseHermesGeneratedText({
   toolCallStart: string;
   toolCallEnd: string;
   resolveToolCall: ProtocolToolCallResolver;
+  onScanStep?: () => void;
 }): LanguageModelV4Content[] {
   const processedElements: LanguageModelV4Content[] = [];
+  const lastEndTagIndex = text.lastIndexOf(toolCallEnd);
+  let unclosedRescanBudget = Math.max(8192, text.length * 4);
   let currentIndex = 0;
   let searchFrom = 0;
 
@@ -167,28 +317,33 @@ export function parseHermesGeneratedText({
       text,
       searchFrom,
       toolCallStart,
-      toolCallEnd
+      toolCallEnd,
+      onScanStep
     );
     if (span === null) {
       break;
     }
-    const unclosedStartIndex = findUnclosedJsonToolCallStart(
-      text,
-      span,
-      toolCallStart,
-      toolCallEnd,
-      tools
-    );
+    const unclosedStartIndex = findUnclosedJsonToolCallStart(text, span, tools);
     if (unclosedStartIndex !== null) {
-      if (unclosedStartIndex > currentIndex) {
-        addTextSegment(
-          text.slice(currentIndex, unclosedStartIndex),
-          processedElements
-        );
+      const outcome = handleUnclosedJsonToolCallSpan({
+        currentIndex,
+        lastEndTagIndex,
+        processedElements,
+        resolveToolCall,
+        text,
+        toolCallEnd,
+        toolCallStart,
+        tools,
+        unclosedRescanBudget,
+        unclosedStartIndex,
+      });
+      currentIndex = outcome.nextIndex;
+      ({ unclosedRescanBudget } = outcome);
+      if (outcome.done) {
+        break;
       }
-      addTextSegment(text.slice(unclosedStartIndex), processedElements);
-      currentIndex = text.length;
-      break;
+      searchFrom = currentIndex;
+      continue;
     }
 
     if (!span.found) {

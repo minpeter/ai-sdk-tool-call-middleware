@@ -6,7 +6,9 @@ import {
   normalizeToolCallInnerOpenVariants,
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE,
+  TOOL_CALL_CLOSE_RE,
 } from "./call-syntax";
+import { maskCdataSections } from "./cdata";
 import type {
   StreamController,
   StreamingCallState,
@@ -32,11 +34,18 @@ export interface QwenStreamFinishReconcilerDeps {
   finalizeCallAtFinish: (
     controller: StreamController,
     callState: StreamingCallState,
-    outerNameAttr: string | null
-  ) => { ok: boolean; trailingText: string };
+    outerNameAttr: string | null,
+    rawText?: string
+  ) => {
+    ok: boolean;
+    rawTrailingText: string;
+    trailingText: string;
+    truncated?: true;
+  };
   flushRecoveredBufferText: (
     controller: StreamController,
-    text: string
+    text: string,
+    edges?: { leading: boolean; trailing: boolean }
   ) => void;
   flushRecoveredTrailingText: (
     controller: StreamController,
@@ -45,6 +54,8 @@ export interface QwenStreamFinishReconcilerDeps {
   ) => void;
   flushSafeTextPrefix: (controller: StreamController) => void;
   flushText: (controller: StreamController, text?: string) => void;
+  isTextAtSegmentStart: () => boolean;
+  markCallEnd: () => void;
   options?: ParserOptions;
   processToolCall: (controller: StreamController) => void;
   reportUnfinishedImplicitCallAtFinish: (
@@ -98,28 +109,40 @@ function classifyUnknownToolCallAtFinish(
   }
 }
 
+/**
+ * Text left in a container call at finish is part of the `<tool_call>`
+ * (generate's segment swallows it) up to the container's close tag; only
+ * what follows that close is prose.
+ */
+function textAfterToolCallClose(trailingText: string): string {
+  const close = TOOL_CALL_CLOSE_RE.exec(maskCdataSections(trailingText));
+  return close ? trailingText.slice(close.index + close[0].length) : "";
+}
+
 function finalizeActiveContainerCallAtFinish(
   controller: StreamController,
   toolCall: ToolCallContainerState,
   activeCall: StreamingCallState,
   deps: QwenStreamFinishReconcilerDeps
 ): void {
+  // A lone call's raw text is the whole container, wrapper included.
   const result = deps.finalizeCallAtFinish(
     controller,
     activeCall,
-    toolCall.outerNameAttr
+    toolCall.outerNameAttr,
+    toolCall.emittedToolCallCount === 0 ? toolCall.raw : activeCall.raw
   );
+  if (result.truncated) {
+    return;
+  }
   if (result.ok) {
     toolCall.emittedToolCallCount += 1;
   }
   const shouldFlushTrailingText =
     result.ok || !shouldEmitRawToolCallTextOnError(deps.options);
-  if (shouldFlushTrailingText && result.trailingText.length > 0) {
-    deps.flushRecoveredTrailingText(
-      controller,
-      activeCall,
-      result.trailingText
-    );
+  const trailingText = textAfterToolCallClose(result.rawTrailingText);
+  if (shouldFlushTrailingText && trailingText.length > 0) {
+    deps.flushRecoveredTrailingText(controller, activeCall, trailingText);
   }
   if (!result.ok && toolCall.emittedToolCallCount === 0) {
     deps.reportUnfinishedToolCallAtFinish(controller, toolCall.raw, {
@@ -174,6 +197,7 @@ function reconcileOpenToolCallAtFinish(
   }
 
   state.toolCall = null;
+  deps.markCallEnd();
 }
 
 function reconcileRemainingImplicitCallAtFinish(
@@ -193,6 +217,10 @@ function reconcileRemainingImplicitCallAtFinish(
   state.implicitCallOpenTag = null;
 
   const result = deps.finalizeCallAtFinish(controller, callState, null);
+  deps.markCallEnd();
+  if (result.truncated) {
+    return;
+  }
   const shouldFlushTrailingText =
     result.ok || !shouldEmitRawToolCallTextOnError(deps.options);
   if (shouldFlushTrailingText && result.trailingText.length > 0) {
@@ -226,20 +254,33 @@ export function reconcileQwenStreamFinish(
       if (remainder.length > 0) {
         state.buffer = remainder + state.buffer;
       }
+      deps.markCallEnd();
       deps.stripLeadingToolCallCloseTagsFromBuffer();
       deps.flushSafeTextPrefix(controller);
       deps.drainStarts(controller);
     }
   }
 
-  if (state.toolCall) {
-    reconcileOpenToolCallAtFinish(controller, state, deps);
+  // Prose held behind an unterminated `<![CDATA[` is plain text now, so
+  // calls in it start here (in reconcileRemainingImplicitCallAtFinish's
+  // drainStarts); settle each one, and every call after it, before flushing
+  // what is left. Each pass settles a call or shrinks the buffer.
+  while (true) {
+    const before = state.buffer;
+    if (state.toolCall) {
+      reconcileOpenToolCallAtFinish(controller, state, deps);
+    }
+    reconcileRemainingImplicitCallAtFinish(controller, state, deps);
+    if (!(state.toolCall || state.implicitCall) && state.buffer === before) {
+      break;
+    }
   }
 
-  reconcileRemainingImplicitCallAtFinish(controller, state, deps);
-
   if (state.buffer.length > 0) {
-    deps.flushRecoveredBufferText(controller, state.buffer);
+    deps.flushRecoveredBufferText(controller, state.buffer, {
+      leading: deps.isTextAtSegmentStart(),
+      trailing: true,
+    });
     state.buffer = "";
   }
 

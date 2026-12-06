@@ -121,12 +121,13 @@ describe("qwen3coder chat-template alignment via existing transform pipeline", (
       .map((part) => part.text ?? "")
       .join("\n");
     expect(assistantText).toContain("<tool_call>");
-    expect(assistantText).toContain('<function="get_weather">');
+    // History uses the native template's unquoted layout, values raw.
+    expect(assistantText).toContain("<function=get_weather>");
     expect(assistantText).toContain(
-      '<parameter="options">{"unit":"celsius"}</parameter>'
+      '<parameter=options>\n{"unit":"celsius"}\n</parameter>'
     );
-    expect(assistantText).toContain('<parameter="days">3</parameter>');
-    expect(assistantText).toContain('<parameter="strict">False</parameter>');
+    expect(assistantText).toContain("<parameter=days>\n3\n</parameter>");
+    expect(assistantText).toContain("<parameter=strict>\nFalse\n</parameter>");
 
     const user = out.prompt.find((m) => m.role === "user") as
       | { content: Array<{ type: string; text?: string }> }

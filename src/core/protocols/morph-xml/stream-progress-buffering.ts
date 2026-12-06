@@ -3,6 +3,7 @@ import type {
   LanguageModelV4StreamPart,
 } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
+import { XML_NAME_SOURCE } from "../../../shared/xml-name";
 import {
   safeToolCallMetadataError,
   safeToolCallMetadataText,
@@ -23,7 +24,7 @@ import type {
   StreamingToolCallState,
 } from "./stream-state-machine";
 
-const XML_PROGRESS_TAG_NAME_REGEX = /^[A-Za-z_][\w.:-]*/;
+const XML_PROGRESS_TAG_NAME_REGEX = new RegExp(`^${XML_NAME_SOURCE}`, "u");
 
 /**
  * Cap between progress-candidate rebuilds while live-streaming a trailing

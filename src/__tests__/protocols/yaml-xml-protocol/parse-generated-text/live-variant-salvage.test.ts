@@ -1,6 +1,7 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { convertReadableStreamToArray } from "@ai-sdk/provider-utils/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { YamlBodyScanner } from "../../../../core/protocols/yaml-xml/body-scanner";
 import { yamlXmlProtocol } from "../../../../core/protocols/yaml-xml/protocol";
 import {
   createChunkedStream,
@@ -250,6 +251,74 @@ content:${contentWithTrailingSpaces}
     });
   }
 
+  it("salvages a foreign block after text whose lowercase form is longer (İ)", async () => {
+    // "İ".toLowerCase() is two code units; marker offsets must still point
+    // into the original text.
+    const text = `İstanbul İ: <TOOL_CALL>{"name":"write_file","arguments":{"path":"a.txt","content":"x"}}</TOOL_CALL> done`;
+    const expected = { path: "a.txt", content: "x" };
+    const generated = yamlXmlProtocol().parseGeneratedText({
+      text,
+      tools: writeFileTools,
+    });
+    expect(
+      generated
+        .filter((part) => part.type === "tool-call")
+        .map((part) => JSON.parse((part as { input: string }).input))
+    ).toEqual([expected]);
+    for (const chunkSize of [1, 7, text.length]) {
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          yamlXmlProtocol().createStreamParser({ tools: writeFileTools })
+        )
+      );
+      expect(
+        out
+          .filter((part) => part.type === "tool-call")
+          .map((part) => JSON.parse((part as { input: string }).input))
+      ).toEqual([expected]);
+      expect(
+        out
+          .filter((part) => part.type === "text-delta")
+          .map((part) => (part as { delta: string }).delta)
+          .join("")
+      ).toBe("İstanbul İ:  done");
+    }
+  });
+
+  it("reads past many foreign blocks holding tool tags without rereading the rest", () => {
+    // Each block's JSON string mentions `<write_file>`. Once a block is
+    // recovered, the search goes on after it; no later call body is read
+    // again, so the body scans grow with the calls, not their square.
+    const block =
+      '<tool_call>{"name":"write_file","arguments":{"path":"a","content":"see <write_file> here"}}</tool_call>\n';
+    const count = 200;
+    const text = `${block.repeat(count)}<write_file>\npath: b\ncontent: last\n</write_file>`;
+    const scan = vi.spyOn(YamlBodyScanner.prototype, "scan");
+    let out: ReturnType<
+      ReturnType<typeof yamlXmlProtocol>["parseGeneratedText"]
+    >;
+    let scans: number;
+    try {
+      out = yamlXmlProtocol().parseGeneratedText({
+        text,
+        tools: writeFileTools,
+      });
+      scans = scan.mock.calls.length;
+    } finally {
+      scan.mockRestore();
+    }
+    const calls = out.filter((part) => part.type === "tool-call");
+    expect(calls).toHaveLength(count + 1);
+    expect(JSON.parse((calls.at(-1) as { input: string }).input)).toEqual({
+      path: "b",
+      content: "last",
+    });
+    // Only the last, real call is read (the tag in the first block is
+    // checked against its block before its body is scanned).
+    expect(scans).toBe(1);
+  });
+
   it("keeps ordinary prose mentioning tool_call as plain text", async () => {
     const p = yamlXmlProtocol();
     const text = "The <tool_call> wrapper is not used by this format.";
@@ -265,5 +334,190 @@ content:${contentWithTrailingSpaces}
       .map((part) => (part as { delta: string }).delta)
       .join("");
     expect(flushed).toBe(text);
+  });
+
+  it("repairs unindented block scalars while preserving preceding YAML objects, quoted strings, and streaming delta monotonicity", async () => {
+    const bundleTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "publish_bundle",
+        description: "Publish a code bundle.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            tags: { type: "array", items: { type: "string" } },
+            meta: {
+              type: "object",
+              properties: {
+                draft: { type: "boolean" },
+                retries: { type: "number" },
+              },
+            },
+            header: { type: "string" },
+            code: { type: "string" },
+            footer: { type: "string" },
+          },
+          required: ["tags", "meta", "header", "code", "footer"],
+        },
+      },
+    ];
+    const unindentedYaml = [
+      "<publish_bundle>",
+      "tags: []",
+      "meta:",
+      "  draft: false",
+      "  retries: 0",
+      'header: "#include <stdio.h> // <!-- start"',
+      "code: |",
+      "",
+      "const f1 = (a) => a + 1;",
+      "function check() {",
+      "  return f1(1);",
+      "}",
+      'footer: "end --> ??"',
+      "</publish_bundle>",
+    ].join("\n");
+
+    const expected = {
+      tags: [],
+      meta: { draft: false, retries: 0 },
+      header: "#include <stdio.h> // <!-- start",
+      code: "\nconst f1 = (a) => a + 1;\nfunction check() {\n  return f1(1);\n}\n",
+      footer: "end --> ??",
+    };
+
+    const p = yamlXmlProtocol();
+    const generated = p.parseGeneratedText({
+      text: unindentedYaml,
+      tools: bundleTools,
+    });
+    const genCall = generated.find((part) => part.type === "tool-call");
+    expect(genCall?.type).toBe("tool-call");
+    expect(JSON.parse((genCall as { input: string }).input)).toEqual(expected);
+
+    for (const chunkSize of [1, 7]) {
+      const onError = vi.fn();
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(unindentedYaml, chunkSize)),
+          p.createStreamParser({ tools: bundleTools, options: { onError } })
+        )
+      );
+      const deltas = out
+        .filter((part) => part.type === "tool-input-delta")
+        .map((part) => (part as { delta: string }).delta)
+        .join("");
+      const call = out.find((part) => part.type === "tool-call") as
+        | { input: string }
+        | undefined;
+      expect(onError).not.toHaveBeenCalled();
+      expect(call).toBeDefined();
+      expect(deltas).toBe(call?.input);
+      expect(JSON.parse(call?.input ?? "{}")).toEqual(expected);
+    }
+  });
+
+  it("keeps non-JSON <tool_call><function=...> prose blocks as text with generate/stream parity (live k-exaone-v2.5)", async () => {
+    const p = yamlXmlProtocol();
+    const text = [
+      "<tool_call>",
+      "<function=write_file>",
+      "...",
+      "</function>",
+      "</tool_call>",
+      "No, not here. Use YAML tags directly:",
+      "<write_file>",
+      "path: app.js",
+      "content: console.log(1);",
+      "</write_file>",
+    ].join("\n");
+
+    const expectedPrefix = text.slice(0, text.indexOf("<write_file>"));
+    const genParts = p.parseGeneratedText({ text, tools: writeFileTools });
+    const genCalls = genParts
+      .filter((part) => part.type === "tool-call")
+      .map((part) => ({
+        toolName: part.toolName,
+        input: JSON.parse(part.input),
+      }));
+    const genText = genParts
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("");
+
+    expect(genCalls).toEqual([
+      {
+        toolName: "write_file",
+        input: { path: "app.js", content: "console.log(1);" },
+      },
+    ]);
+    expect(genText).toBe(expectedPrefix);
+
+    for (const chunkSize of [1, 7, text.length]) {
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          p.createStreamParser({ tools: writeFileTools })
+        )
+      );
+      const streamedCalls = out
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }));
+      const streamedText = out
+        .filter((part) => part.type === "text-delta")
+        .map((part) => part.delta)
+        .join("");
+      expect(streamedCalls).toEqual(genCalls);
+      expect(streamedText).toBe(expectedPrefix);
+    }
+  });
+
+  it("does not truncate foreign JSON <tool_call> blocks on literal </tool_call> inside JSON strings", async () => {
+    const p = yamlXmlProtocol();
+    const text =
+      '<tool_call>{"name":"write_file","arguments":{"path":"doc.md","content":"literal </tool_call> inside string"}}</tool_call>';
+    const expected = [
+      {
+        toolName: "write_file",
+        input: {
+          path: "doc.md",
+          content: "literal </tool_call> inside string",
+        },
+      },
+    ];
+    const genCalls = p
+      .parseGeneratedText({ text, tools: writeFileTools })
+      .filter((part) => part.type === "tool-call")
+      .map((part) => ({
+        toolName: part.toolName,
+        input: JSON.parse(part.input),
+      }));
+    expect(genCalls).toEqual(expected);
+
+    for (const chunkSize of [1, 7, text.length]) {
+      const out = await convertReadableStreamToArray(
+        pipeWithTransformer(
+          createChunkedStream(toChunks(text, chunkSize)),
+          p.createStreamParser({ tools: writeFileTools })
+        )
+      );
+      const streamedCalls = out
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }));
+      expect(streamedCalls, `chunkSize=${chunkSize}`).toEqual(expected);
+      expect(
+        out
+          .filter((part) => part.type === "text-delta")
+          .map((part) => part.delta)
+          .join(""),
+        `chunkSize=${chunkSize}`
+      ).toBe("");
+    }
   });
 });

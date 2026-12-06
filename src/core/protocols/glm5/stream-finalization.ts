@@ -8,11 +8,15 @@ import {
   enqueueToolInputEndAndCall,
 } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
-import type { ResolvedGlm5ProtocolOptions } from "./call-parsing";
+import type {
+  Glm5CallSnapshot,
+  ResolvedGlm5ProtocolOptions,
+} from "./call-parsing";
 import { parseGlm5CallBody, stringifyGlm5CallInput } from "./call-parsing";
 import { materializeGlm5StreamBody } from "./stream-body";
 import type { ActiveGlm5Call } from "./stream-close-scanner";
 import { materializeRawGlm5Call } from "./stream-close-scanner";
+import { parseUnclosedGlm5CallBody } from "./unclosed-call";
 
 type StreamController =
   TransformStreamDefaultController<LanguageModelV4StreamPart>;
@@ -21,7 +25,8 @@ type MarkCallFailed = (
   controller: StreamController,
   call: ActiveGlm5Call,
   raw: string,
-  error?: unknown
+  error?: unknown,
+  dropReason?: string
 ) => void;
 
 interface Glm5StreamFinalizationOptions {
@@ -56,8 +61,23 @@ export function createGlm5CallFinalizer({
   protocolOptions,
   tools,
 }: Glm5StreamFinalizationOptions): FinalizeGlm5Call {
-  const parseFinalSnapshot = (call: ActiveGlm5Call, incomplete: boolean) => {
+  /** The final parse; `dropReason` explains a call that will not be emitted. */
+  const parseFinalSnapshot = (
+    call: ActiveGlm5Call,
+    incomplete: boolean
+  ): { dropReason?: string; snapshot: Glm5CallSnapshot | null } => {
     const body = materializeGlm5StreamBody(call.body);
+    if (incomplete) {
+      const unclosed = parseUnclosedGlm5CallBody({
+        body,
+        protocolOptions,
+        tools,
+      });
+      if (unclosed.kind === "truncated") {
+        return { dropReason: "unfinished-tool-call", snapshot: null };
+      }
+      return { snapshot: unclosed.kind === "call" ? unclosed.parsed : null };
+    }
     const declared = parseGlm5CallBody({
       body,
       complete: true,
@@ -66,21 +86,18 @@ export function createGlm5CallFinalizer({
     });
     // An undeclared name never started a tool input, so it can only be
     // surfaced here, once the call is explicitly closed.
-    if (
-      declared ||
-      call.id ||
-      incomplete ||
-      !protocolOptions.surfaceUndeclaredToolCalls
-    ) {
-      return declared;
+    if (declared || call.id || !protocolOptions.surfaceUndeclaredToolCalls) {
+      return { snapshot: declared };
     }
-    return parseGlm5CallBody({
-      allowUndeclaredTool: true,
-      body,
-      complete: true,
-      protocolOptions,
-      tools,
-    });
+    return {
+      snapshot: parseGlm5CallBody({
+        allowUndeclaredTool: true,
+        body,
+        complete: true,
+        protocolOptions,
+        tools,
+      }),
+    };
   };
 
   const finalizeExecutableCall = (
@@ -94,16 +111,17 @@ export function createGlm5CallFinalizer({
       return;
     }
 
-    let snapshot: ReturnType<typeof parseGlm5CallBody>;
+    let final: ReturnType<typeof parseFinalSnapshot>;
     try {
-      snapshot = parseFinalSnapshot(call, incomplete);
+      final = parseFinalSnapshot(call, incomplete);
     } catch (error) {
       markCallFailed(controller, call, raw, error);
       emitRawFallback(controller, raw);
       return;
     }
+    const { snapshot } = final;
     if (!snapshot) {
-      markCallFailed(controller, call, raw);
+      markCallFailed(controller, call, raw, undefined, final.dropReason);
       emitRawFallback(controller, raw);
       return;
     }

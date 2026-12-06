@@ -14,6 +14,7 @@ import { resolveGlm5ToolName } from "./name-resolution";
 import { extractRawGlm5ToolName, scanGlm5StructuralTags } from "./tag-scanning";
 import { parseGlm5TaggedArguments } from "./tagged-arguments";
 import { createGlm5Args } from "./value-parsing";
+import { parseXmlFallbackGlm5CallBody } from "./xml-call-recovery";
 
 interface Glm5CallBodyOptions {
   /**
@@ -23,12 +24,18 @@ interface Glm5CallBodyOptions {
    */
   allowUndeclaredTool?: boolean;
   body: string;
+  /**
+   * The body ends at the call's `</tool_call>`. Defaults to `complete`; a
+   * final parse of a call that was never closed passes false.
+   */
+  closedBody?: boolean;
   complete: boolean;
   protocolOptions: ResolvedGlm5ProtocolOptions;
   tools: LanguageModelV4FunctionTool[];
 }
 
 const UNDECLARED_TOOL_NAME_RE = /^[A-Za-z_][\w.:-]{0,127}$/;
+const UNDECLARED_TOOL_RECOVERY = "undeclared-tool-name";
 // Same tolerance as the nested-call checks in call-validation/segment-selection.
 const NESTED_TOOL_CALL_OPEN_RE = /<\s*tool_call\s*>/i;
 
@@ -45,11 +52,24 @@ function isPrototypeSensitiveToolName(name: string): boolean {
   return name === "prototype" || name in Object.prototype;
 }
 
+/** An undeclared call is only surfaced exactly as written: any repair (a
+ * missing `</arg_key>` or `</arg_value>`, a JSON arguments body, ...) means it
+ * was not a well-formed call, so it fails closed like any other unknown name. */
+function isRepairedUndeclaredCall(
+  resolution: { undeclared: boolean },
+  recoveries: string[]
+): boolean {
+  return (
+    resolution.undeclared &&
+    recoveries.some((code) => code !== UNDECLARED_TOOL_RECOVERY)
+  );
+}
+
 /** The tool name to use and the recovery codes that choosing it implies. */
 function resolveCallName(
   rawName: string,
   options: Glm5CallBodyOptions
-): { recoveries: string[]; toolName: string } | null {
+): { recoveries: string[]; toolName: string; undeclared: boolean } | null {
   const declared = resolveGlm5ToolName(
     rawName,
     options.tools,
@@ -59,6 +79,7 @@ function resolveCallName(
     return {
       recoveries: declared.recovered ? ["recovered-tool-name"] : [],
       toolName: declared.value,
+      undeclared: false,
     };
   }
   if (
@@ -69,9 +90,54 @@ function resolveCallName(
     // Nothing to resolve against: any nested call is structurally ambiguous.
     !NESTED_TOOL_CALL_OPEN_RE.test(options.body)
   ) {
-    return { recoveries: ["undeclared-tool-name"], toolName: rawName };
+    return {
+      recoveries: [UNDECLARED_TOOL_RECOVERY],
+      toolName: rawName,
+      undeclared: true,
+    };
   }
   return null;
+}
+
+function endsAtToolCallClose(options: Glm5CallBodyOptions): boolean {
+  return options.closedBody ?? options.complete;
+}
+
+function resolveTaglessGlm5Arguments(options: {
+  args: Record<string, unknown>;
+  argsStart: number;
+  callOptions: Glm5CallBodyOptions;
+  recoveries: string[];
+  schema: unknown;
+}):
+  | { kind: "continue"; consumedUntil: number }
+  | { kind: "snapshot"; snapshot: Glm5CallSnapshot | null } {
+  const { callOptions } = options;
+  const hasTrailingBody =
+    callOptions.body.slice(options.argsStart).trim().length > 0;
+  if (!callOptions.complete) {
+    return hasTrailingBody
+      ? { kind: "snapshot", snapshot: null }
+      : { kind: "continue", consumedUntil: options.argsStart };
+  }
+
+  const fallbackResult = appendJsonFallbackGlm5Args({
+    args: options.args,
+    body: callOptions.body,
+    from: options.argsStart,
+    recoveries: options.recoveries,
+    schema: options.schema,
+  });
+  if (fallbackResult === "rejected") {
+    return { kind: "snapshot", snapshot: null };
+  }
+  if (fallbackResult === "none" && hasTrailingBody) {
+    return {
+      kind: "snapshot",
+      snapshot: parseXmlFallbackGlm5CallBody(callOptions),
+    };
+  }
+  return { kind: "continue", consumedUntil: callOptions.body.length };
 }
 
 export function parseGlm5CallBody(
@@ -101,7 +167,9 @@ export function parseGlm5CallBody(
   }
   const resolution = resolveCallName(extractedName.rawName, options);
   if (!resolution) {
-    return null;
+    return tags.length === 0 && options.complete
+      ? parseXmlFallbackGlm5CallBody(options)
+      : null;
   }
   const { toolName } = resolution;
 
@@ -113,6 +181,7 @@ export function parseGlm5CallBody(
     args,
     argsStart: extractedName.argsStart,
     body: options.body,
+    closedBody: endsAtToolCallClose(options),
     complete: options.complete,
     protocolOptions: options.protocolOptions,
     recoveries,
@@ -141,27 +210,24 @@ export function parseGlm5CallBody(
     recoveries.push("recovered-stray-empty-arg-value-close");
   }
 
-  if (tags.length === 0 && options.complete) {
-    const fallbackResult = appendJsonFallbackGlm5Args({
+  if (tags.length === 0) {
+    const tagless = resolveTaglessGlm5Arguments({
       args,
-      body: options.body,
-      from: extractedName.argsStart,
+      argsStart: extractedName.argsStart,
+      callOptions: options,
       recoveries,
       schema,
     });
-    if (fallbackResult === "rejected") {
-      return null;
+    if (tagless.kind === "snapshot") {
+      return tagless.snapshot;
     }
-    if (
-      fallbackResult === "none" &&
-      options.body.slice(extractedName.argsStart).trim().length > 0
-    ) {
-      return null;
-    }
-    consumedUntil = options.body.length;
+    ({ consumedUntil } = tagless);
   }
 
   if (options.complete && options.body.slice(consumedUntil).trim().length > 0) {
+    return null;
+  }
+  if (isRepairedUndeclaredCall(resolution, recoveries)) {
     return null;
   }
 

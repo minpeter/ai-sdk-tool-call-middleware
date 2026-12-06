@@ -1,7 +1,13 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { describe, expect, it, vi } from "vitest";
 import { glm5Protocol } from "../../../core/protocols/glm5/protocol";
-import { glm5Tools, normalizeContentToolCalls, toolCallInput } from "./shared";
+import { runProtocolTextDeltaStream } from "../cross-protocol/tool-input/streaming-events.shared";
+import {
+  glm5Tools,
+  normalizeContentToolCalls,
+  normalizeStreamToolCalls,
+  toolCallInput,
+} from "./shared";
 
 const typedCall = [
   "<tool_call>typed_action",
@@ -161,8 +167,33 @@ describe("glm5Protocol anchored bare-call fallback", () => {
 });
 
 describe("glm5Protocol string whitespace handling", () => {
-  it("removes newline layout indentation but preserves intentional inline spaces", () => {
-    const output = glm5Protocol().parseGeneratedText({
+  it("keeps string values exactly as written by default", async () => {
+    const value = "\n\tif (x < 1) {\n\t\treturn a;\n\t}\n\n";
+    const text = [
+      "<tool_call>echo",
+      "<arg_key>message</arg_key>",
+      `<arg_value>${value}</arg_value>`,
+      "</tool_call>",
+    ].join("");
+    expect(
+      toolCallInput(
+        glm5Protocol().parseGeneratedText({ text, tools: glm5Tools })
+      )
+    ).toEqual({ message: value });
+    const streamed = await runProtocolTextDeltaStream({
+      protocol: glm5Protocol(),
+      tools: glm5Tools,
+      chunks: text.split(""),
+    });
+    expect(normalizeStreamToolCalls(streamed)).toEqual([
+      { toolName: "echo", input: { message: value } },
+    ]);
+  });
+
+  it("removes newline layout indentation when configured, but keeps inline spaces", () => {
+    const output = glm5Protocol({
+      stringBoundaryNormalization: "layout",
+    }).parseGeneratedText({
       text: [
         "<tool_call>echo",
         "<arg_key>message</arg_key>",
@@ -189,6 +220,42 @@ describe("glm5Protocol string whitespace handling", () => {
     });
 
     expect(toolCallInput(output)).toEqual({ message: "\n  exact \n" });
+  });
+
+  it("keeps brace/bracket strings verbatim on nullable string schemas", () => {
+    const nullableStringTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "echo",
+        inputSchema: {
+          type: "object",
+          properties: {
+            msg: { anyOf: [{ type: "string" }, { type: "null" }] },
+          },
+          required: ["msg"],
+        },
+      },
+    ];
+    for (const val of ["{id}", '{"a":1}', "[1,2]", "[not json]"]) {
+      const text = `<tool_call>echo<arg_key>msg</arg_key><arg_value>${val}</arg_value></tool_call>`;
+      expect(
+        toolCallInput(
+          glm5Protocol().parseGeneratedText({
+            text,
+            tools: nullableStringTools,
+          })
+        ),
+        val
+      ).toEqual({ msg: val });
+    }
+    expect(
+      toolCallInput(
+        glm5Protocol().parseGeneratedText({
+          text: "<tool_call>echo<arg_key>msg</arg_key><arg_value>null</arg_value></tool_call>",
+          tools: nullableStringTools,
+        })
+      )
+    ).toEqual({ msg: null });
   });
 });
 
@@ -418,10 +485,27 @@ describe("glm5Protocol conservative recovery", () => {
     );
   });
 
-  it("recovers a final value and call whose close tags were truncated", () => {
+  // Truncation policy: the output ended inside the value, which may be cut,
+  // so no call is emitted.
+  it("drops a final call whose output ended inside a value", () => {
     const onError = vi.fn();
     const output = glm5Protocol().parseGeneratedText({
       text: "<tool_call>echo<arg_key>message</arg_key><arg_value>still useful",
+      tools: glm5Tools,
+      options: { onError },
+    });
+
+    expect(output.filter((part) => part.type === "tool-call")).toEqual([]);
+    expect(onError).toHaveBeenCalledWith(
+      "Could not parse GLM-5.2 tool call.",
+      expect.objectContaining({ dropReason: "unfinished-tool-call" })
+    );
+  });
+
+  it("recovers a final call missing only its </tool_call>", () => {
+    const onError = vi.fn();
+    const output = glm5Protocol().parseGeneratedText({
+      text: "<tool_call>echo<arg_key>message</arg_key><arg_value>still useful</arg_value>",
       tools: glm5Tools,
       options: { onError },
     });
@@ -430,10 +514,7 @@ describe("glm5Protocol conservative recovery", () => {
     expect(onError).toHaveBeenCalledWith(
       "Recovered malformed GLM-5.2 tool call.",
       expect.objectContaining({
-        recoveryCodes: expect.arrayContaining([
-          "recovered-missing-arg-value-close",
-          "recovered-missing-tool-call-close",
-        ]),
+        recoveryCodes: ["recovered-missing-tool-call-close"],
       })
     );
   });
@@ -996,6 +1077,43 @@ describe("glm5Protocol dynamic object properties", () => {
       fixed: "ok",
       count_a: 3,
       enabled: true,
+    });
+  });
+
+  it("preserves brace/bracket text verbatim for allOf-wrapped nullable string schemas", () => {
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "note_tool",
+        inputSchema: {
+          type: "object",
+          properties: {
+            note: {
+              allOf: [
+                { anyOf: [{ type: "string" }, { type: "null" }] },
+                { minLength: 1 },
+              ],
+            },
+            tag: {
+              allOf: [{ type: ["string", "null"] }],
+            },
+          },
+        },
+      },
+    ];
+    const output = glm5Protocol().parseGeneratedText({
+      text: [
+        "<tool_call>note_tool",
+        "<arg_key>note</arg_key><arg_value>{id}</arg_value>",
+        "<arg_key>tag</arg_key><arg_value>[not json]</arg_value>",
+        "</tool_call>",
+      ].join(""),
+      tools,
+    });
+
+    expect(toolCallInput(output)).toEqual({
+      note: "{id}",
+      tag: "[not json]",
     });
   });
 });

@@ -4,6 +4,11 @@ import {
   parseXmlChildrenValue,
 } from "./loose-structured-string";
 import {
+  nullableBranch,
+  schemaAllowsNull,
+  schemaAllowsStringType,
+} from "./nullable";
+import {
   coercePrimitiveToString,
   coerceStringByEnumWhitespace,
   coerceStringToPrimitive,
@@ -24,6 +29,8 @@ import {
   applyStrictRequiredKeyRename,
   getStrictObjectSchemaInfo,
 } from "./strict-object-key-rename";
+
+export { schemaAllowsNull } from "./nullable";
 
 export function unwrapJsonSchema(schema: unknown): unknown {
   return unwrapSchema(schema);
@@ -228,6 +235,66 @@ function coerceByStrictAllOfObjectSchemas(
   return output;
 }
 
+/**
+ * Text that means `null` for a schema that allows null: a literal `null`
+ * (models write it for nullable fields in every text protocol), or an empty
+ * value when the schema has no string branch to hold it.
+ */
+function isNullText(value: string, valueSchema: unknown): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed === "null" ||
+    (trimmed === "" && !schemaAllowsStringType(valueSchema))
+  );
+}
+
+const NOT_NULLABLE = Symbol("not-nullable");
+
+function resolveAcyclicNullableBranch(u: Record<string, unknown>): unknown {
+  const seen = new Set<object>([u]);
+  let current: unknown = nullableBranch(u);
+  while (current !== undefined) {
+    const unwrapped = unwrapJsonSchema(current);
+    if (
+      !unwrapped ||
+      typeof unwrapped !== "object" ||
+      Array.isArray(unwrapped)
+    ) {
+      return current;
+    }
+    if (seen.has(unwrapped)) {
+      return undefined;
+    }
+    seen.add(unwrapped);
+    const next = schemaAllowsNull(unwrapped)
+      ? nullableBranch(unwrapped as Record<string, unknown>)
+      : undefined;
+    if (next === undefined) {
+      return unwrapped;
+    }
+    current = next;
+  }
+  return undefined;
+}
+
+/** Null handling for a schema that allows null, or NOT_NULLABLE to go on. */
+function coerceNullable(
+  value: unknown,
+  u: Record<string, unknown>
+): unknown | typeof NOT_NULLABLE {
+  if (!schemaAllowsNull(u)) {
+    return NOT_NULLABLE;
+  }
+  const branch = resolveAcyclicNullableBranch(u);
+  if (value === null) {
+    return null;
+  }
+  if (typeof value === "string" && isNullText(value, branch ?? u)) {
+    return null;
+  }
+  return branch === undefined ? NOT_NULLABLE : coerceBySchema(value, branch);
+}
+
 export function coerceBySchema(value: unknown, schema?: unknown): unknown {
   const unwrapped = unwrapJsonSchema(schema);
   if (!unwrapped || typeof unwrapped !== "object") {
@@ -235,6 +302,11 @@ export function coerceBySchema(value: unknown, schema?: unknown): unknown {
       return coerceStringWithoutSchema(value);
     }
     return value;
+  }
+
+  const nullable = coerceNullable(value, unwrapped as Record<string, unknown>);
+  if (nullable !== NOT_NULLABLE) {
+    return nullable;
   }
 
   const schemaType = getSchemaType(unwrapped);

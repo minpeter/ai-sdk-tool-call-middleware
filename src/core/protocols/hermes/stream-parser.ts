@@ -18,6 +18,7 @@ import type {
 import { isArgumentKeyPolicyError } from "./argument-key-policy";
 import { findToolCallBoundaryOutsideRjsonSyntax } from "./call-boundary";
 import { recoverKnownToolCallsFromText } from "./call-parsing";
+import { tryRecoverNestedCallsAtFinish } from "./stream-finish-nested-recovery";
 import {
   closeTextBlock,
   closeToolInput,
@@ -384,6 +385,20 @@ function processBufferTags(context: TagProcessingContext) {
   }
 }
 
+function findTrailingPartialTagStart(
+  buffer: string,
+  tag: string
+): number | null {
+  const maxSuffixLength = Math.min(buffer.length, tag.length - 1);
+  for (let len = maxSuffixLength; len >= 1; len -= 1) {
+    const start = buffer.length - len;
+    if (tag.startsWith(buffer.slice(start))) {
+      return start;
+    }
+  }
+  return null;
+}
+
 function handlePartialTag(
   state: StreamState,
   controller: StreamController,
@@ -393,21 +408,16 @@ function handlePartialTag(
   toolCallResolver: ProtocolToolCallResolver
 ) {
   if (state.isInsideToolCall) {
-    const potentialEndIndex = getPotentialStartIndex(state.buffer, toolCallEnd);
-    if (
-      potentialEndIndex != null &&
-      potentialEndIndex + toolCallEnd.length > state.buffer.length
-    ) {
-      publishText(state.buffer.slice(0, potentialEndIndex), state, controller);
-      scheduleStreamingToolInputProgress({
-        state,
-        controller,
-        toolCallJson: state.currentToolCallJson,
-        tools,
-        resolveToolCall: toolCallResolver,
-      });
-      state.buffer = state.buffer.slice(potentialEndIndex);
-    } else {
+    // Only hold a trailing partial end-tag suffix: any earlier complete
+    // `toolCallEnd` in `state.buffer` was already skipped by
+    // `processInsideToolCallBoundary` as string/comment text and must be
+    // flushed without flushing a trailing partial `</tool` into
+    // `currentToolCallJson`.
+    const potentialEndIndex = findTrailingPartialTagStart(
+      state.buffer,
+      toolCallEnd
+    );
+    if (potentialEndIndex === null) {
       publishText(state.buffer, state, controller);
       scheduleStreamingToolInputProgress({
         state,
@@ -417,6 +427,16 @@ function handlePartialTag(
         resolveToolCall: toolCallResolver,
       });
       state.buffer = "";
+    } else {
+      publishText(state.buffer.slice(0, potentialEndIndex), state, controller);
+      scheduleStreamingToolInputProgress({
+        state,
+        controller,
+        toolCallJson: state.currentToolCallJson,
+        tools,
+        resolveToolCall: toolCallResolver,
+      });
+      state.buffer = state.buffer.slice(potentialEndIndex);
     }
     return;
   }
@@ -476,6 +496,22 @@ export function createHermesStreamParser({
             tools,
             resolveToolCall: toolCallResolver,
           });
+        }
+        if (
+          state.isInsideToolCall &&
+          tryRecoverNestedCallsAtFinish({
+            state,
+            controller,
+            toolCallStart,
+            toolCallEnd,
+            options,
+            tools,
+            resolveToolCall: toolCallResolver,
+          })
+        ) {
+          closeTextBlock(state, controller);
+          controller.enqueue(chunk);
+          return;
         }
         handleFinishChunk(
           state,

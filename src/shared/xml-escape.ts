@@ -122,3 +122,69 @@ export function unescapeXml(text: string): string {
     }
   );
 }
+
+const XML_ENTITY_AT_REGEX = /&(?:#(?:x[0-9a-fA-F]+|\d+)|lt|gt|quot|apos|amp);/y;
+const XML_ENTITY_PREFIX_REGEX =
+  /^&(?:#(?:x[0-9a-fA-F]*|\d*)|l|lt|g|gt|q|qu|quo|quot|a|ap|apo|apos|am|amp)?$/;
+
+/**
+ * Whether `text` has an `&` that does not start an entity. In a value still
+ * streaming in, an `&` at the end that could still grow into one is not
+ * counted yet.
+ */
+function hasBareAmpersand(text: string, streaming: boolean): boolean {
+  let at = text.indexOf("&");
+  while (at !== -1) {
+    XML_ENTITY_AT_REGEX.lastIndex = at;
+    if (
+      !(
+        XML_ENTITY_AT_REGEX.test(text) ||
+        (streaming && XML_ENTITY_PREFIX_REGEX.test(text.slice(at)))
+      )
+    ) {
+      return true;
+    }
+    at = text.indexOf("&", at + 1);
+  }
+  return false;
+}
+
+/**
+ * Decodes a value only when the model evidently XML-escaped all of it.
+ *
+ * Tag-delimited protocols deliver values raw: models usually write code as
+ * is, and decoding would corrupt literal entities (`replace(/&/g, "&amp;")`).
+ * Some models escape their values instead (`i &lt;= 10`). A value counts as
+ * escaped when it holds at least one entity and no bare `<` or bare `&` (an
+ * `&` that does not start an entity): a raw writer leaves those, an escaper
+ * cannot. `>` is ignored, since escapers often leave it raw.
+ */
+export function decodeIfFullyXmlEscaped(value: string): string {
+  if (
+    !value.includes("&") ||
+    value.includes("<") ||
+    hasBareAmpersand(value, false)
+  ) {
+    return value;
+  }
+  return unescapeXml(value);
+}
+
+/**
+ * For a value still streaming in, the longest prefix that the final
+ * `decodeIfFullyXmlEscaped` result is sure to start with. Text before the
+ * first `&` never changes. From there on, the value is known to be raw once
+ * a bare `<` or bare `&` appears; until then the decision waits for the end
+ * of the value.
+ */
+export function stableFullyXmlEscapedPrefix(partial: string): string {
+  const firstAmp = partial.indexOf("&");
+  if (
+    firstAmp === -1 ||
+    partial.includes("<") ||
+    hasBareAmpersand(partial, true)
+  ) {
+    return partial;
+  }
+  return partial.slice(0, firstAmp);
+}

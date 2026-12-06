@@ -1,5 +1,8 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { parse } from "../../../rxml";
+import { getArrayItemSchema } from "../../../rxml/schema/container-schema";
+import { readRawStringValuePrefix } from "../../../rxml/utils/raw-text";
+import { getSchemaType, schemaAllowsNull } from "../../../schema-coerce";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import {
   analyzeXmlFragmentForProgress,
@@ -11,8 +14,34 @@ import {
   getObjectSchemaStringPropertyNames,
   getSchemaObjectProperty,
   isStrictStringSchemaProperty,
+  isStringOrNullableStringSchemaProperty,
   schemaAllowsArrayType,
 } from "./schema-introspection";
+
+/**
+ * False when `value` is an array whose items must be objects but one is not:
+ * a partial candidate read an item wrapper as something else (an `<item>`
+ * wrapper around an object whose property is also `item`), and the final
+ * input would not extend it.
+ */
+function itemsFitObjectSchema(
+  value: unknown,
+  schemaProperty: unknown
+): boolean {
+  if (!Array.isArray(value)) {
+    return true;
+  }
+  const itemSchema = getArrayItemSchema(schemaProperty);
+  if (getSchemaType(itemSchema) !== "object") {
+    return true;
+  }
+  const nullAllowed = schemaAllowsNull(itemSchema);
+  return value.every((item) =>
+    item === null
+      ? nullAllowed
+      : typeof item === "object" && !Array.isArray(item)
+  );
+}
 
 function isStableXmlProgressCandidate(options: {
   candidate: string;
@@ -48,6 +77,9 @@ function isStableXmlProgressCandidate(options: {
     ) {
       return false;
     }
+    if (!itemsFitObjectSchema(parsedObject[tagName], schemaProperty)) {
+      return false;
+    }
   }
 
   if (structure.topLevelTagNames.length === 1) {
@@ -76,9 +108,10 @@ export interface XmlStreamProgressResult {
   trailingStringTag: string | null;
   /**
    * Present when the trailing tag's value can be live-streamed: the property
-   * is exactly string-typed (raw-slice extraction is the identity transform,
-   * so a raw prefix is always a prefix of the final value) and the repaired
-   * parse produced an args object to build progress candidates from.
+   * is exactly string-typed (the value is its raw text, decoded only when
+   * fully escaped, so `readRawStringValuePrefix` of the raw text so far is
+   * always a prefix of the final value) and the repaired parse produced an
+   * args object to build progress candidates from.
    * `bodyStart` is the offset in toolContent where the raw value begins.
    */
   trailingValueStreaming: {
@@ -95,6 +128,37 @@ export function parseXmlContentForStreamProgress(params: {
   tools: LanguageModelV4FunctionTool[];
 }): string | null {
   return parseXmlContentForStreamProgressWithMeta(params).fullInput;
+}
+
+const NULL_TEXT = "null";
+
+/**
+ * Whether the open trailing value of a property that admits null (a nullable
+ * string) can still read as `null` once it closes: its text so far, without a
+ * trailing tag fragment and trimmed, is a prefix of `null`. Progress must not
+ * commit such a value to a string yet, or the final `null` would not extend
+ * the emitted input.
+ */
+function trailingValueCouldBeNull(
+  toolSchema: unknown,
+  tagName: string,
+  rawValue: string | undefined
+): boolean {
+  if (
+    isStrictStringSchemaProperty(toolSchema, tagName) ||
+    !schemaAllowsNull(getSchemaObjectProperty(toolSchema, tagName))
+  ) {
+    return false;
+  }
+  if (rawValue === undefined) {
+    return true;
+  }
+  const lt = rawValue.lastIndexOf("<");
+  const settled =
+    lt !== -1 && !rawValue.includes(">", lt) ? rawValue.slice(0, lt) : rawValue;
+  // Unwrap CDATA and hold back from any entity prefix so `<![CDATA[null]]>`
+  // and `&#110;ull` stay deferred until the value cannot resolve to `null`.
+  return NULL_TEXT.startsWith(readRawStringValuePrefix(settled).trim());
 }
 
 function resolveTrailingStringTagProgress(options: {
@@ -115,10 +179,22 @@ function resolveTrailingStringTagProgress(options: {
   if (!trailingStringTag) {
     return null;
   }
+  if (!isStringOrNullableStringSchemaProperty(toolSchema, trailingStringTag)) {
+    return null;
+  }
   const emptyRepair = buildEmptyTrailingStringTagProgressContent({
     toolContent,
     tagName: trailingStringTag,
   });
+  if (
+    trailingValueCouldBeNull(
+      toolSchema,
+      trailingStringTag,
+      emptyRepair ? toolContent.slice(emptyRepair.bodyStart) : undefined
+    )
+  ) {
+    return null;
+  }
   const repaired =
     emptyRepair?.content ?? `${toolContent}</${trailingStringTag}>`;
   const parsedRepaired = tryParse(repaired);
