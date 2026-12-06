@@ -58,6 +58,47 @@ export const QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE =
   /<\s*(?!\/)\s*(call|function|tool|invoke)\b/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE =
   /<\s*(?!\/)\s*(call|function|tool|invoke)\b[^>]*>/i;
+
+function findUnquotedLtIndex(tag: string): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = 1; i < tag.length; i += 1) {
+    const ch = tag[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "<") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Matches a streaming call opener (`<function=name>`, etc.). When a model
+ * omits the closing `>` on `<function=name` before the first `<parameter=...>`,
+ * the regex spans across the next `<`; truncate the open tag at that unquoted
+ * `<` so the following parameter tag stays in the call body (matching generate).
+ */
+export function matchStreamCallOpenTag(
+  text: string
+): { callTagName: string; index: number; openTag: string } | null {
+  const match = QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(text);
+  if (!match) {
+    return null;
+  }
+  const rawTag = match[0] ?? "";
+  const nestedLt = findUnquotedLtIndex(rawTag);
+  return {
+    index: match.index,
+    openTag: nestedLt === -1 ? rawTag : rawTag.slice(0, nestedLt),
+    callTagName: (match[1] ?? "").toLowerCase(),
+  };
+}
 export const QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE =
   /<\s*\/\s*tool_call\s*>/i;
 export const QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE =
@@ -442,4 +483,52 @@ export function stripLeadingCallCloseTags(text: string): string {
     }
     out = out.slice(match[0].length);
   }
+}
+
+export function mergeParamValue(
+  args: Record<string, unknown>,
+  key: string,
+  value: string,
+  allowArray = true
+): void {
+  const existing = args[key];
+  if (existing === undefined || !allowArray) {
+    args[key] = value;
+    return;
+  }
+  if (Array.isArray(existing)) {
+    existing.push(value);
+    return;
+  }
+  args[key] = [existing, value];
+}
+
+export function mergeArgsWithPartialParam(
+  args: Record<string, unknown>,
+  partialParam: { name: string; value: string } | null,
+  allowArray = true
+): Record<string, unknown> {
+  if (!partialParam) {
+    return args;
+  }
+
+  const existing = args[partialParam.name];
+  if (existing === undefined || !allowArray) {
+    return {
+      ...args,
+      [partialParam.name]: partialParam.value,
+    };
+  }
+
+  if (Array.isArray(existing)) {
+    return {
+      ...args,
+      [partialParam.name]: [...existing, partialParam.value],
+    };
+  }
+
+  return {
+    ...args,
+    [partialParam.name]: [existing, partialParam.value],
+  };
 }

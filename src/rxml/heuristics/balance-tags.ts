@@ -167,6 +167,29 @@ export function balanceTags(xml: string): string {
   return out.join("");
 }
 
+function restorePlaceholdersOnce(
+  text: string,
+  originalContentMap: Map<string, string>
+): string {
+  if (originalContentMap.size === 0) {
+    return text;
+  }
+  const out: string[] = [];
+  let cursor = 0;
+  for (const [placeholder, original] of originalContentMap) {
+    const idx = text.indexOf(placeholder, cursor);
+    if (idx === -1) {
+      continue;
+    }
+    out.push(text.slice(cursor, idx), original);
+    cursor = idx + placeholder.length;
+  }
+  if (cursor < text.length) {
+    out.push(text.slice(cursor));
+  }
+  return out.join("");
+}
+
 /**
  * Balances unclosed/malformed XML tags while shielding already-closed leaf
  * string properties so literal HTML/code snippets (such as `'</div>'`) inside
@@ -183,9 +206,6 @@ export function balanceTagsWithSchema(xml: string, schema: unknown): string {
       undefined,
       schema
     );
-  let balanced = balanceTags(xmlInnerForParsing);
-  for (const [placeholder, original] of originalContentMap) {
-    balanced = balanced.split(placeholder).join(original);
-  }
-  return balanced;
+  const balanced = balanceTags(xmlInnerForParsing);
+  return restorePlaceholdersOnce(balanced, originalContentMap);
 }

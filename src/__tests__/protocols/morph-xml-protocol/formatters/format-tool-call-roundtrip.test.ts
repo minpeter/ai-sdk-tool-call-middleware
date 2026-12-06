@@ -492,5 +492,37 @@ describe("morph-xml formatToolCall round trip", () => {
         },
       },
     ]);
+
+    // Malformed nested foreign markup must never unwrap into a non-object root string.
+    const malformedForeign =
+      "<doc><parameter=title>Fix <null> & crash</parameter></doc>";
+    const malformedCalls = runGenerate(malformedForeign, [
+      nestedTitleTool,
+    ]).calls;
+    expect(malformedCalls).toHaveLength(1);
+    expect(typeof malformedCalls[0]?.input).toBe("object");
+    expect(malformedCalls[0]?.input).not.toBeNull();
+    expect(Array.isArray(malformedCalls[0]?.input)).toBe(false);
+    await expectRoundTrip(
+      "doc",
+      malformedCalls[0]?.input as Record<string, unknown>,
+      [nestedTitleTool]
+    );
+
+    // Fallback balancing preserves literal `__RXML_PLACEHOLDER_*` tokens in other fields.
+    const literalPlaceholder =
+      "<doc><title><b>ok</b></title><html>__RXML_PLACEHOLDER_title_7_16__ <unclosed></html></doc>";
+    const placeholderCalls = runGenerate(literalPlaceholder, [
+      nestedTitleTool,
+    ]).calls;
+    expect(placeholderCalls).toEqual([
+      {
+        toolName: "doc",
+        input: {
+          title: "<b>ok</b>",
+          html: "__RXML_PLACEHOLDER_title_7_16__ <unclosed>",
+        },
+      },
+    ]);
   });
 });

@@ -324,13 +324,20 @@ export function parse(
   const keys = Object.keys(args);
   if (keys.length === 1) {
     const [rootKey] = keys;
+    const candidate = args[rootKey];
     const unwrapped = unwrapJsonSchema(schema);
-    if (unwrapped && typeof unwrapped === "object") {
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      unwrapped &&
+      typeof unwrapped === "object"
+    ) {
       const schemaProps = (unwrapped as Record<string, unknown>).properties as
         | Record<string, unknown>
         | undefined;
       if (schemaProps && !Object.hasOwn(schemaProps, rootKey)) {
-        dataToCoerce = args[rootKey] as Record<string, unknown>;
+        dataToCoerce = candidate as Record<string, unknown>;
       }
     }
   }

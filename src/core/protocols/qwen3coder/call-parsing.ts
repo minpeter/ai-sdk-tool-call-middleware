@@ -7,6 +7,7 @@ import {
   findLastToolCallCloseIndex,
   isAsciiWhitespace,
   isTagBoundaryChar,
+  mergeParamValue,
   NESTED_CALL_SHORTHAND_VALUE_RE,
   normalizeToolCallInnerOpenVariants,
   skipAsciiWhitespace,
@@ -25,7 +26,10 @@ import {
   normalizeXmlTextValue,
   toSupportedCallEndTagName,
 } from "./param-tag-primitives";
-import { createQwen3CoderParamValueKindOf } from "./value-decoding";
+import {
+  createQwen3CoderParamAllowsArrayOf,
+  createQwen3CoderParamValueKindOf,
+} from "./value-decoding";
 
 /**
  * Qwen3Coder call payload parsing and tool-name salvage.
@@ -128,55 +132,11 @@ function extractToolCallInnerXml(segment: string): {
   };
 }
 
-export function mergeParamValue(
-  args: Record<string, unknown>,
-  key: string,
-  value: string
-): void {
-  const existing = args[key];
-  if (existing === undefined) {
-    args[key] = value;
-    return;
-  }
-  if (Array.isArray(existing)) {
-    existing.push(value);
-    return;
-  }
-  args[key] = [existing, value];
-}
-
-export function mergeArgsWithPartialParam(
-  args: Record<string, unknown>,
-  partialParam: { name: string; value: string } | null
-): Record<string, unknown> {
-  if (!partialParam) {
-    return args;
-  }
-
-  const existing = args[partialParam.name];
-  if (existing === undefined) {
-    return {
-      ...args,
-      [partialParam.name]: partialParam.value,
-    };
-  }
-
-  if (Array.isArray(existing)) {
-    return {
-      ...args,
-      [partialParam.name]: [...existing, partialParam.value],
-    };
-  }
-
-  return {
-    ...args,
-    [partialParam.name]: [existing, partialParam.value],
-  };
-}
-
 function extractParameters(
   xml: string,
-  options: Qwen3CoderParamTagOptions
+  options: Qwen3CoderParamTagOptions & {
+    allowArrayOf?: (paramName: string) => boolean;
+  }
 ): { args: Record<string, unknown>; truncated: boolean } {
   const args = Object.create(null) as Record<string, unknown>;
   let truncated = false;
@@ -201,7 +161,12 @@ function extractParameters(
     }
 
     if (parsed.kind === "match") {
-      mergeParamValue(args, parsed.name, parsed.value);
+      mergeParamValue(
+        args,
+        parsed.name,
+        parsed.value,
+        options.allowArrayOf?.(parsed.name) ?? true
+      );
       index = parsed.end;
       continue;
     }
@@ -251,6 +216,7 @@ export function parseSingleFunctionCallXml(
     callEndTagNameLower,
     schemaParamNames: buildSchemaParamNameMap(toolName, tools),
     valueKindOf: createQwen3CoderParamValueKindOf(toolName, tools),
+    allowArrayOf: createQwen3CoderParamAllowsArrayOf(toolName, tools),
   });
   return options?.atEnd === true && truncated
     ? { toolName, args, truncated: true, raw: xml }

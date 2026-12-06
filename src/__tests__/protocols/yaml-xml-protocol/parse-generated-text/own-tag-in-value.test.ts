@@ -474,4 +474,64 @@ describe("YamlBodyScanner", () => {
     });
     expect(reads).toBeLessThan(body.length * 16);
   });
+
+  it("salvages non-ASCII, astral Unicode, and colon-containing XML names in malformed YAML", () => {
+    const unicodeTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "unicode_tool",
+        inputSchema: {
+          type: "object",
+          properties: {
+            도구: { type: "string" },
+            𐐀: { type: "string" },
+            "ns:key": { type: "string" },
+          },
+        },
+      },
+    ];
+    const xmlChildren =
+      "<unicode_tool>\n<도구>한글</도구>\n<𐐀>astral</𐐀>\n<ns:key>colon</ns:key>\n</unicode_tool>";
+    const xmlOut = yamlXmlProtocol().parseGeneratedText({
+      text: xmlChildren,
+      tools: unicodeTools,
+    });
+    expect(
+      xmlOut
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }))
+    ).toEqual([
+      {
+        toolName: "unicode_tool",
+        input: { 도구: "한글", 𐐀: "astral", "ns:key": "colon" },
+      },
+    ]);
+
+    const unindentedBlock =
+      "<unicode_tool>\n도구: |\nline one\n𐐀: |\nastral line\nns:key: |\ncolon line\n</unicode_tool>";
+    const blockOut = yamlXmlProtocol().parseGeneratedText({
+      text: unindentedBlock,
+      tools: unicodeTools,
+    });
+    expect(
+      blockOut
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }))
+    ).toEqual([
+      {
+        toolName: "unicode_tool",
+        input: {
+          도구: "line one\n",
+          𐐀: "astral line\n",
+          "ns:key": "colon line\n",
+        },
+      },
+    ]);
+  });
 });

@@ -329,6 +329,131 @@ export function createQwen3CoderPartialProgressModeOf(
   };
 }
 
+function combinatorsAllowArrayType(
+  unwrapped: Record<string, unknown>,
+  seen: Set<object>
+): boolean {
+  if (
+    Array.isArray(unwrapped.allOf) &&
+    unwrapped.allOf.length > 0 &&
+    !unwrapped.allOf.every((branch) =>
+      schemaAllowsArrayType(branch, new Set(seen))
+    )
+  ) {
+    return false;
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = unwrapped[key];
+    if (
+      Array.isArray(branches) &&
+      branches.length > 0 &&
+      !branches.some((branch) => schemaAllowsArrayType(branch, new Set(seen)))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function schemaAllowsArrayType(
+  schema: unknown,
+  seen = new Set<object>()
+): boolean {
+  const unwrapped = unwrapJsonSchema(schema);
+  if (unwrapped === false) {
+    return false;
+  }
+  if (!isRecord(unwrapped)) {
+    return true;
+  }
+  if (seen.has(unwrapped)) {
+    return false;
+  }
+  seen.add(unwrapped);
+  if ("const" in unwrapped && !Array.isArray(unwrapped.const)) {
+    return false;
+  }
+  if (
+    Array.isArray(unwrapped.enum) &&
+    !unwrapped.enum.some((entry) => Array.isArray(entry))
+  ) {
+    return false;
+  }
+  const { type } = unwrapped;
+  if (
+    type !== undefined &&
+    type !== "array" &&
+    !(Array.isArray(type) && type.includes("array"))
+  ) {
+    return false;
+  }
+  if (!combinatorsAllowArrayType(unwrapped, seen)) {
+    return false;
+  }
+  if (
+    "const" in unwrapped ||
+    Array.isArray(unwrapped.enum) ||
+    type !== undefined
+  ) {
+    return true;
+  }
+  const inferred = getSchemaType(unwrapped);
+  return inferred === undefined || inferred === "array";
+}
+
+function paramAllowsArray(
+  schema: Record<string, unknown>,
+  paramName: string
+): boolean {
+  const declared: unknown[] = [];
+  const additionalSchemas: Record<string, unknown>[] = [];
+  let hasBooleanAdditional = false;
+  for (const obj of collectAppliedObjectSchemas(schema)) {
+    const { properties } = obj;
+    if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
+      declared.push(properties[paramName]);
+    }
+    declared.push(...getPatternSchemasForKey(obj.patternProperties, paramName));
+    if (isRecord(obj.additionalProperties)) {
+      additionalSchemas.push(obj.additionalProperties);
+    } else if (typeof obj.additionalProperties === "boolean") {
+      hasBooleanAdditional = true;
+    }
+  }
+  if (declared.length === 0) {
+    if (additionalSchemas.length > 0) {
+      return additionalSchemas.every((s) => schemaAllowsArrayType(s));
+    }
+    return !hasBooleanAdditional;
+  }
+  return declared.every((propertySchema) =>
+    schemaAllowsArrayType(propertySchema)
+  );
+}
+
+const untypedParamAllowsArray: (paramName: string) => boolean = () => true;
+
+/** Whether duplicate `<parameter=name>` tags may promote `name` to an array. */
+export function createQwen3CoderParamAllowsArrayOf(
+  toolName: string | null | undefined,
+  tools: LanguageModelV4FunctionTool[]
+): (paramName: string) => boolean {
+  const tool = toolName ? tools.find((t) => t.name === toolName) : undefined;
+  const schema = unwrapJsonSchema(tool?.inputSchema);
+  if (!isRecord(schema)) {
+    return untypedParamAllowsArray;
+  }
+  const cache = new Map<string, boolean>();
+  return (paramName) => {
+    let allowed = cache.get(paramName);
+    if (allowed === undefined) {
+      allowed = paramAllowsArray(schema, paramName);
+      cache.set(paramName, allowed);
+    }
+    return allowed;
+  };
+}
+
 /** The value kind of each parameter of `toolName`, by its input schema. */
 export function createQwen3CoderParamValueKindOf(
   toolName: string | null | undefined,

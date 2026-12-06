@@ -509,6 +509,18 @@ function collectStringShieldRanges(
   return ranges;
 }
 
+function choosePlaceholderPrefix(xml: string): string {
+  const base = "__RXML_PLACEHOLDER_";
+  if (!xml.includes(base)) {
+    return base;
+  }
+  let nonce = 0;
+  while (xml.includes(`${base}${nonce}_`)) {
+    nonce += 1;
+  }
+  return `${base}${nonce}_`;
+}
+
 export function shieldStringTagsWithPlaceholders(
   actualXmlInner: string,
   deepStringTypedProps: Set<string>,
@@ -527,6 +539,7 @@ export function shieldStringTagsWithPlaceholders(
       return { originalContentMap, xmlInnerForParsing: actualXmlInner };
     }
 
+    const prefix = choosePlaceholderPrefix(actualXmlInner);
     const sorted = [...ranges].sort((a, b) => a.start - b.start);
     let rebuilt = "";
     let cursor = 0;
@@ -537,7 +550,7 @@ export function shieldStringTagsWithPlaceholders(
       if (cursor < r.start) {
         rebuilt += actualXmlInner.slice(cursor, r.start);
       }
-      const placeholder = `__RXML_PLACEHOLDER_${r.key}_${r.start}_${r.end}__`;
+      const placeholder = `${prefix}${r.key}_${r.start}_${r.end}__`;
       const originalContent = actualXmlInner.slice(r.start, r.end);
       originalContentMap.set(placeholder, originalContent);
       rebuilt += placeholder;

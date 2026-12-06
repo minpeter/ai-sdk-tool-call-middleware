@@ -1,9 +1,19 @@
 import { isPrototypeSensitiveKey } from "../../../shared/prototype-keys";
 import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
+import { XML_NAME_SOURCE } from "../../../shared/xml-name";
 
-const XML_CHILD_CLOSED_LINE_REGEX = /^<([A-Za-z_][\w.-]*)\s*>([^<]*)<\/\1\s*>$/;
-const XML_CHILD_OPEN_LINE_REGEX = /^<([A-Za-z_][\w.-]*)\s*>([^<]*\S[^<]*|\S)$/;
-const SCHEMA_KEYED_LINE_RE = /^([A-Za-z_][\w.-]*)\s*:\s?(.*)$/;
+const XML_CHILD_CLOSED_LINE_REGEX = new RegExp(
+  `^<(${XML_NAME_SOURCE})\\s*>([^<]*)<\\/\\1\\s*>$`,
+  "u"
+);
+const XML_CHILD_OPEN_LINE_REGEX = new RegExp(
+  `^<(${XML_NAME_SOURCE})\\s*>([^<]*\\S[^<]*|\\S)$`,
+  "u"
+);
+const SCHEMA_KEYED_LINE_RE = new RegExp(
+  `^(${XML_NAME_SOURCE})\\s*:\\s?(.*)$`,
+  "u"
+);
 const BLOCK_SCALAR_VALUE_HEADER_RE = /^([|>])([1-9+-]{0,2})(?:[ \t]+#.*)?$/;
 const BLOCK_INDENT_DIGIT_RE = /[1-9]/;
 const LINE_SPLIT_RE = /\r?\n/;

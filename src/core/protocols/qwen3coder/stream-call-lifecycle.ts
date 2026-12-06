@@ -13,9 +13,10 @@ import {
   stringifyToolInputWithSchema,
 } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
-import { mergeArgsWithPartialParam, mergeParamValue } from "./call-parsing";
 import {
   buildSchemaParamNameMap,
+  mergeArgsWithPartialParam,
+  mergeParamValue,
   QWEN3CODER_TOOL_PARSER_STREAM_NAME_TAG_RE,
   sanitizePartialParamValueForProgress,
 } from "./call-syntax";
@@ -28,6 +29,7 @@ import type {
   Qwen3CoderPartialProgressModeOf,
 } from "./value-decoding";
 import {
+  createQwen3CoderParamAllowsArrayOf,
   createQwen3CoderParamValueKindOf,
   createQwen3CoderPartialProgressModeOf,
   hasPendingStrictRenameCandidate,
@@ -73,6 +75,21 @@ export function createQwenStreamCallLifecycle({
     if (cached === undefined) {
       cached = createQwen3CoderParamValueKindOf(toolName, tools);
       valueKindOfCache.set(toolName, cached);
+    }
+    return cached;
+  };
+
+  const allowArrayOfCache = new Map<string, (paramName: string) => boolean>();
+  const getAllowArrayOf = (
+    toolName: string | null
+  ): ((paramName: string) => boolean) => {
+    if (!toolName) {
+      return () => true;
+    }
+    let cached = allowArrayOfCache.get(toolName);
+    if (cached === undefined) {
+      cached = createQwen3CoderParamAllowsArrayOf(toolName, tools);
+      allowArrayOfCache.set(toolName, cached);
     }
     return cached;
   };
@@ -162,15 +179,17 @@ export function createQwenStreamCallLifecycle({
     ) {
       return;
     }
+    const filteredPartial = filterPartialParamForProgress(
+      toolName,
+      sanitizePartialParamValueForProgress(
+        callState.partialParam,
+        getProgressHoldbackTags(callState)
+      )
+    );
     const argsForProgress = mergeArgsWithPartialParam(
       callState.args,
-      filterPartialParamForProgress(
-        toolName,
-        sanitizePartialParamValueForProgress(
-          callState.partialParam,
-          getProgressHoldbackTags(callState)
-        )
-      )
+      filteredPartial,
+      filteredPartial ? getAllowArrayOf(toolName)(filteredPartial.name) : true
     );
     let fullInput: string;
     try {
@@ -414,7 +433,14 @@ export function createQwenStreamCallLifecycle({
           schemaParamNames: getSchemaParamNames(callState.toolName),
           valueKindOf: getValueKindOf(callState.toolName),
         }),
-      mergeParamValue,
+      mergeParamValue: (args, key, value) => {
+        mergeParamValue(
+          args,
+          key,
+          value,
+          getAllowArrayOf(callState.toolName)(key)
+        );
+      },
       maybeEmitToolInputStart: () => {
         maybeEmitToolInputStart(controller, callState);
       },

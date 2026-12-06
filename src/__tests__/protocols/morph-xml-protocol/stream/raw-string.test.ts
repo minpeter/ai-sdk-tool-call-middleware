@@ -653,6 +653,8 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
           input: JSON.parse(p.input),
         }));
       expect(streamCalls).toEqual(genCalls);
+      expect(out.some((p) => p.type === "text-delta")).toBe(false);
     }
+    expect(protocol.handlesStreamFallbackRecovery).toBe(true);
   });
 });

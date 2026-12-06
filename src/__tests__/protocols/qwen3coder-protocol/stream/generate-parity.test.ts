@@ -1,4 +1,7 @@
-import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
+import type {
+  LanguageModelV4FunctionTool,
+  LanguageModelV4StreamPart,
+} from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 import { kExaone2Protocol } from "../../../../core/protocols/k-exaone/k-exaone-2-protocol";
 import { qwen3CoderProtocol } from "../../../../core/protocols/qwen3coder/protocol";
@@ -254,5 +257,155 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
       expect(streamed.calls).toEqual(generated.calls);
       expect(streamed.text).toBe(generated.text);
     }
+  });
+
+  it("matches generate and stream when <function=name omits '>' before <parameter=...>", async () => {
+    const text =
+      "<tool_call>\n<function=read\n<parameter=path>src/app.ts</parameter>\n</function>\n</tool_call>";
+    const expected = [{ toolName: "read", input: { path: "src/app.ts" } }];
+    expect(generateOutput(protocol, text, tools).calls).toEqual(expected);
+    for (const size of PARITY_CHUNK_SIZES) {
+      expect(
+        (await streamOutput(protocol, text, tools, size)).calls,
+        `chunk=${size}`
+      ).toEqual(expected);
+    }
+  });
+
+  it("matches generate and stream when an XML response also contains a JSON <tool_call> block", async () => {
+    const mixedCases = [
+      {
+        label: "XML before JSON",
+        text:
+          "<tool_call><function=read><parameter=path>a.ts</parameter></function></tool_call>" +
+          '<tool_call>{"function":"read","parameters":{"path":"b.ts"}}</tool_call>',
+      },
+      {
+        label: "JSON before XML",
+        text:
+          '<tool_call>{"function":"read","parameters":{"path":"a.ts"}}</tool_call>' +
+          "<tool_call><function=read><parameter=path>b.ts</parameter></function></tool_call>",
+      },
+      {
+        label: "JSON before wrapperless XML",
+        text:
+          '<tool_call>{"function":"read","parameters":{"path":"a.ts"}}</tool_call>' +
+          "<function=read><parameter=path>b.ts</parameter></function>",
+      },
+    ];
+    const expected = [
+      { toolName: "read", input: { path: "a.ts" } },
+      { toolName: "read", input: { path: "b.ts" } },
+    ];
+    for (const { label, text } of mixedCases) {
+      expect(generateOutput(protocol, text, tools).calls, label).toEqual(
+        expected
+      );
+      for (const size of PARITY_CHUNK_SIZES) {
+        expect(
+          (await streamOutput(protocol, text, tools, size)).calls,
+          `${label} chunk=${size}`
+        ).toEqual(expected);
+      }
+    }
+  });
+
+  it("reconciles buffered streaming deltas and roundtrips repeated parameters across array and non-array schemas", async () => {
+    const ticketTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "create_ticket",
+        inputSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            tags: { type: "array", items: { type: "string" } },
+            meta: {
+              type: "object",
+              properties: { draft: { type: "boolean" } },
+            },
+          },
+          required: ["title"],
+        },
+      },
+    ];
+    const text =
+      "<tool_call><function=create_ticket>" +
+      "<parameter=title>Fix bug</parameter>" +
+      "<parameter=tags>a</parameter><parameter=tags>b</parameter>" +
+      "<parameter=meta>first</parameter><parameter=meta>second</parameter>" +
+      "</function></tool_call>";
+    const expected = [
+      {
+        toolName: "create_ticket",
+        input: { title: "Fix bug", tags: ["a", "b"], meta: "second" },
+      },
+    ];
+    const gen = generateOutput(protocol, text, ticketTools);
+    expect(gen.calls).toEqual(expected);
+
+    for (const size of PARITY_CHUNK_SIZES) {
+      const parser = protocol.createStreamParser({ tools: ticketTools });
+      const rs = new ReadableStream<LanguageModelV4StreamPart>({
+        start(ctrl) {
+          for (let i = 0; i < text.length; i += size) {
+            ctrl.enqueue({
+              type: "text-delta",
+              id: "t1",
+              delta: text.slice(i, i + size),
+            });
+          }
+          ctrl.enqueue({
+            type: "finish",
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: {
+              inputTokens: {
+                total: 0,
+                noCache: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              outputTokens: { total: 0, text: 0, reasoning: 0 },
+            },
+          });
+          ctrl.close();
+        },
+      });
+      const out: LanguageModelV4StreamPart[] = [];
+      const reader = rs.pipeThrough(parser).getReader();
+      while (true) {
+        const next = await reader.read();
+        if (next.done) {
+          break;
+        }
+        out.push(next.value);
+      }
+      const deltas = new Map<string, string>();
+      const calls: Array<{ toolName: string; input: unknown }> = [];
+      for (const part of out) {
+        if (part.type === "tool-input-start") {
+          deltas.set(part.id, "");
+        } else if (part.type === "tool-input-delta") {
+          deltas.set(part.id, (deltas.get(part.id) ?? "") + part.delta);
+        } else if (part.type === "tool-call") {
+          expect(deltas.get(part.toolCallId), `chunk=${size}`).toBe(part.input);
+          calls.push({
+            toolName: part.toolName,
+            input: JSON.parse(part.input),
+          });
+        }
+      }
+      expect(calls, `chunk=${size}`).toEqual(expected);
+    }
+
+    const formatted = protocol.formatToolCall({
+      type: "tool-call",
+      toolCallId: "rt-1",
+      toolName: "create_ticket",
+      input: JSON.stringify(expected[0].input),
+    });
+    expect(generateOutput(protocol, formatted, ticketTools).calls).toEqual(
+      expected
+    );
   });
 });

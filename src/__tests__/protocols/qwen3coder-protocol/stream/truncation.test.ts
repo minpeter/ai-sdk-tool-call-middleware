@@ -71,7 +71,9 @@ const ONLY_CLOSE_TAGS_MISSING: [string, string, unknown[]][] = [
     [
       {
         toolName: "write_file",
-        input: { path: ["/tmp/a.txt", "/b"], content: "abc" },
+        // `path` is `{ type: "string" }`, so repeating it overrides rather than
+        // promoting to a schema-invalid array.
+        input: { path: "/b", content: "abc" },
       },
     ],
   ],

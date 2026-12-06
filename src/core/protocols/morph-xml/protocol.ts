@@ -28,6 +28,8 @@ export const morphXmlProtocol = (
   };
 
   return {
+    handlesStreamFallbackRecovery: true,
+
     formatTools({ tools, toolSystemPromptTemplate }) {
       return formatToolsWithPromptTemplate({ tools, toolSystemPromptTemplate });
     },

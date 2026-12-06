@@ -8,9 +8,9 @@ import { createFlushTextHandler } from "../../utils/primitives/protocol-utils";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import type { ParserOptions } from "../protocol-interface";
 import {
+  matchStreamCallOpenTag,
   normalizeStreamToolCallInnerOpenVariants,
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE,
-  QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_SELF_CLOSING_TAG_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE,
@@ -134,15 +134,11 @@ export function createQwen3CoderStreamParser({
       return;
     }
 
-    const match = QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(
-      state.buffer
-    );
-    const startIndex = match?.index ?? -1;
-    const openTag = match?.[0] ?? "";
-    const callTagName = (match?.[1] ?? "").toLowerCase();
-    if (!match || startIndex !== 0 || !openTag || !callTagName) {
+    const match = matchStreamCallOpenTag(state.buffer);
+    if (match?.index !== 0 || !match.openTag || !match.callTagName) {
       return;
     }
+    const { openTag, callTagName } = match;
 
     const inlineToolName =
       getAttributeValue(openTag, "name") ?? getShorthandValue(openTag);
@@ -254,13 +250,39 @@ export function createQwen3CoderStreamParser({
         if (normalization.status === "rewritten") {
           toolCall.innerBuffer = normalization.value;
         }
-        const callMatch = QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE.exec(
-          toolCall.innerBuffer
-        );
+        const maskedInner = maskCdataSections(toolCall.innerBuffer, finishing);
+        const closeMatch =
+          QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(
+            maskedInner
+          );
+        const callMatch =
+          QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE.exec(maskedInner);
         const signalMatch =
           QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE.exec(
-            toolCall.innerBuffer
+            maskedInner
           );
+        if (
+          closeMatch &&
+          (!callMatch || closeMatch.index < callMatch.index) &&
+          (!signalMatch || closeMatch.index < signalMatch.index)
+        ) {
+          const closeEnd = closeMatch.index + closeMatch[0].length;
+          const closedBlock =
+            toolCall.outerOpenTag + toolCall.innerBuffer.slice(0, closeEnd);
+          const remainder = toolCall.innerBuffer.slice(closeEnd);
+          state.toolCall = null;
+          if (remainder.length > 0) {
+            state.buffer = remainder + state.buffer;
+          }
+          reportUnfinishedToolCallAtFinish(controller, closedBlock, {
+            toolName: toolCall.outerNameAttr,
+          });
+          markCallEnd();
+          stripLeadingToolCallCloseTagsFromBuffer();
+          flushSafeTextPrefix(controller);
+          startToolCallIfPresent();
+          continue;
+        }
         if (
           callMatch &&
           (!signalMatch || (callMatch.index ?? 0) < (signalMatch.index ?? 0))
@@ -343,8 +365,7 @@ export function createQwen3CoderStreamParser({
           QWEN3CODER_TOOL_PARSER_STREAM_TOOL_CALL_CLOSE_TAG_RE.exec(
             maskedInner
           );
-        const callOpenMatch =
-          QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_TAG_RE.exec(maskedInner);
+        const callOpenMatch = matchStreamCallOpenTag(maskedInner);
 
         if (!(closeMatch || callOpenMatch)) {
           return;
@@ -379,8 +400,7 @@ export function createQwen3CoderStreamParser({
           return;
         }
 
-        const openTag = callOpenMatch[0] ?? "";
-        const callTagName = (callOpenMatch[1] ?? "").toLowerCase();
+        const { openTag, callTagName } = callOpenMatch;
         const rest = toolCall.innerBuffer.slice(openTag.length);
 
         const selfClosing =
@@ -487,6 +507,9 @@ export function createQwen3CoderStreamParser({
       state.toolCall.raw += delta;
       state.toolCall.innerBuffer += delta;
       processToolCall(controller);
+      if (!(state.toolCall || state.implicitCall) && state.buffer.length > 0) {
+        drainStarts(controller);
+      }
       return;
     }
 

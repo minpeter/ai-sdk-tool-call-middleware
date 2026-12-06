@@ -7,6 +7,7 @@ import {
   safeToolCallMetadataError,
   safeToolCallMetadataText,
 } from "../../utils/primitives/protocol-utils";
+import { recoverMarkupOnlyForeignToolCalls } from "../../utils/recovery/generated-text-json-recovery";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
@@ -20,6 +21,7 @@ import {
 } from "./call-parsing";
 import {
   CALL_BLOCK_RE,
+  SALVAGE_MARKUP_ONLY_TEXT_REGEX,
   stripLeadingToolCallCloseTags,
   stripTrailingToolCallCloseTags,
   TOOL_CALL_BLOCK_RE,
@@ -181,6 +183,15 @@ export function parseQwen3CoderGeneratedText({
       { atEnd }
     );
     if (!parsedCalls) {
+      const foreignCalls = recoverMarkupOnlyForeignToolCalls(
+        segment,
+        tools,
+        SALVAGE_MARKUP_ONLY_TEXT_REGEX
+      );
+      if (foreignCalls && foreignCalls.length > 0) {
+        processedElements.push(...foreignCalls);
+        return true;
+      }
       emitToolCallParseFailureAsText(
         fallbackText,
         "Could not process qwen3CoderProtocol XML tool call; keeping original text.",
