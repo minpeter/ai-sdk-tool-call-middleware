@@ -13,6 +13,15 @@ import { decodeIfFullyXmlEscaped } from "../../shared/xml-escape";
 import type { RXMLNode } from "./types";
 
 const decodedTextByNode = new WeakMap<RXMLNode, string>();
+const nodesWithCdata = new WeakSet<RXMLNode>();
+
+export function recordElementHasCdata(node: RXMLNode): void {
+  nodesWithCdata.add(node);
+}
+
+export function elementHasCdata(node: RXMLNode): boolean {
+  return nodesWithCdata.has(node);
+}
 
 /**
  * Records the decoded form of `text`, the only content of `node`.

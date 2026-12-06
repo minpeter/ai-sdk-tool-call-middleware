@@ -1,8 +1,6 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
-import { escapeRegExp } from "../../../shared/regex";
 import { extractToolNames } from "../../utils/primitives/protocol-utils";
 import { tryRepairXmlSelfClosingRootWithBody } from "../../utils/xml/xml-root-repair";
-import { findNextToolTag } from "../../utils/xml/xml-tool-tag-scanner";
 import { findLinePrefixedToolCalls } from "./line-prefixed-tool-call";
 import { consumeWhitespace, nextTagToken } from "./xml-tag-token-scanner";
 
@@ -16,157 +14,152 @@ export interface FoundXmlToolCall {
   unclosed?: boolean;
 }
 
-function updateDepthWithToken(
-  tok:
-    | { kind: "special"; nextPos: number }
-    | { kind: "close"; name: string; nextPos: number }
-    | { kind: "open"; name: string; selfClosing: boolean; nextPos: number },
-  toolName: string,
-  depth: number
-): { depth: number; closedAt?: number } {
-  if (tok.kind === "close" && tok.name === toolName) {
-    const newDepth = depth - 1;
-    return newDepth === 0
-      ? { depth: newDepth, closedAt: tok.nextPos }
-      : { depth: newDepth };
-  }
-  if (tok.kind === "open" && tok.name === toolName && !tok.selfClosing) {
-    return { depth: depth + 1 };
-  }
-  return { depth };
-}
-
-function findClosingTagEndFlexible(
+function isExactSelfClosingToolTag(
   text: string,
-  contentStart: number,
+  start: number,
+  end: number,
   toolName: string
-): number {
-  let pos = contentStart;
-  let depth = 1;
+): boolean {
+  let pos = consumeWhitespace(text, start + 1);
+  if (!text.startsWith(toolName, pos)) {
+    return false;
+  }
+  pos = consumeWhitespace(text, pos + toolName.length);
+  return pos + 2 === end && text[pos] === "/" && text[pos + 1] === ">";
+}
 
-  while (pos < text.length) {
-    const tok = nextTagToken(text, pos);
-    if (tok.kind === "eof") {
-      break;
+interface OpenToolFrame {
+  contentStart: number;
+  isTopCandidate: boolean;
+  start: number;
+}
+
+function appendOpenToolToken(params: {
+  nestedClosed: FoundXmlToolCall[];
+  openStack: OpenToolFrame[];
+  startTag: string;
+  text: string;
+  tok: { nextPos: number; selfClosing: boolean; start: number };
+  toolCalls: FoundXmlToolCall[];
+  toolName: string;
+}): void {
+  const { nestedClosed, openStack, startTag, text, tok, toolCalls, toolName } =
+    params;
+  if (tok.selfClosing) {
+    if (!isExactSelfClosingToolTag(text, tok.start, tok.nextPos, toolName)) {
+      return;
     }
-    const result = updateDepthWithToken(tok, toolName, depth);
-    ({ depth } = result);
-    if (result.closedAt !== undefined) {
-      return result.closedAt;
-    }
-    pos = tok.nextPos;
-  }
-  return -1;
-}
-
-function findLastCloseTagStart(segment: string, toolName: string): number {
-  const closeTagPattern = new RegExp(
-    `</\\s*${escapeRegExp(toolName)}\\s*>`,
-    "g"
-  );
-  let closeTagStart = -1;
-  let match = closeTagPattern.exec(segment);
-  while (match !== null) {
-    closeTagStart = match.index;
-    match = closeTagPattern.exec(segment);
-  }
-  if (closeTagStart === -1) {
-    return segment.lastIndexOf("<");
-  }
-  return closeTagStart;
-}
-
-function pushSelfClosingToolCall(
-  toolCalls: FoundXmlToolCall[],
-  toolName: string,
-  text: string,
-  tagStart: number,
-  tagLength: number
-): number {
-  const endIndex = tagStart + tagLength;
-  toolCalls.push({
-    toolName,
-    startIndex: tagStart,
-    endIndex,
-    content: "",
-    segment: text.slice(tagStart, endIndex),
-  });
-  return endIndex;
-}
-
-function appendOpenToolCallIfComplete(
-  toolCalls: FoundXmlToolCall[],
-  text: string,
-  toolName: string,
-  tagStart: number,
-  startTag: string
-): number {
-  const contentStart = tagStart + startTag.length;
-  const fullTagEnd = findClosingTagEndFlexible(text, contentStart, toolName);
-  if (fullTagEnd === -1) {
-    // The text ends inside the call; whether it still makes a call is
-    // decided from its body (see parseMorphXmlGeneratedText).
-    toolCalls.push({
+    const call: FoundXmlToolCall = {
       toolName,
-      startIndex: tagStart,
-      endIndex: text.length,
-      content: text.slice(contentStart),
-      segment: text.slice(tagStart),
-      unclosed: true,
+      startIndex: tok.start,
+      endIndex: tok.nextPos,
+      content: "",
+      segment: text.slice(tok.start, tok.nextPos),
+    };
+    (openStack.length === 0 ? toolCalls : nestedClosed).push(call);
+    return;
+  }
+  const isTopCandidate = text.slice(tok.start, tok.nextPos) === startTag;
+  if (openStack.length > 0 || isTopCandidate) {
+    openStack.push({
+      start: tok.start,
+      contentStart: tok.nextPos,
+      isTopCandidate,
     });
-    return contentStart;
   }
-  if (fullTagEnd <= contentStart) {
-    return contentStart;
-  }
-  const segment = text.slice(tagStart, fullTagEnd);
-  const closeTagStart = findLastCloseTagStart(segment, toolName);
-  const inner =
-    closeTagStart === -1
-      ? segment.slice(startTag.length)
-      : segment.slice(startTag.length, closeTagStart);
-  toolCalls.push({
-    toolName,
-    startIndex: tagStart,
-    endIndex: fullTagEnd,
-    content: inner,
-    segment,
-  });
-  return fullTagEnd;
 }
 
+function appendUnclosedTrailingCandidate(
+  toolCalls: FoundXmlToolCall[],
+  nestedClosed: FoundXmlToolCall[],
+  openStack: OpenToolFrame[],
+  text: string,
+  toolName: string
+): void {
+  if (openStack.length === 0) {
+    return;
+  }
+  toolCalls.push(...nestedClosed);
+  for (let i = openStack.length - 1; i >= 0; i -= 1) {
+    const frame = openStack[i];
+    if (frame?.isTopCandidate) {
+      toolCalls.push({
+        toolName,
+        startIndex: frame.start,
+        endIndex: text.length,
+        content: text.slice(frame.contentStart),
+        segment: text.slice(frame.start),
+        unclosed: true,
+      });
+      return;
+    }
+  }
+}
+
+/**
+ * Single-pass O(N) CDATA/comment-aware scanner for one tool name.
+ * Tracks open-tag depth via a stack so repeated unterminated `<toolName>`
+ * openers never trigger quadratic rescanning, and tool-shaped XML inside
+ * `<![CDATA[...]]>` or `<!--...-->` is ignored.
+ */
 function findToolCallsForName(
   text: string,
   toolName: string
 ): FoundXmlToolCall[] {
   const toolCalls: FoundXmlToolCall[] = [];
   const startTag = `<${toolName}>`;
-  let searchIndex = 0;
+  const openStack: OpenToolFrame[] = [];
+  let nestedClosed: FoundXmlToolCall[] = [];
+  let pos = 0;
 
-  while (searchIndex < text.length) {
-    const match = findNextToolTag(text, searchIndex, toolName);
-    if (match === null) {
+  while (pos < text.length) {
+    const tok = nextTagToken(text, pos);
+    if (tok.kind === "eof") {
       break;
     }
-    if (match.isSelfClosing) {
-      searchIndex = pushSelfClosingToolCall(
+    pos = tok.nextPos;
+
+    if (tok.kind === "open" && tok.name === toolName) {
+      appendOpenToolToken({
+        nestedClosed,
+        openStack,
+        startTag,
+        text,
+        tok,
         toolCalls,
         toolName,
-        text,
-        match.tagStart,
-        match.tagLength
-      );
+      });
       continue;
     }
-    searchIndex = appendOpenToolCallIfComplete(
-      toolCalls,
-      text,
-      toolName,
-      match.tagStart,
-      startTag
-    );
+
+    if (tok.kind === "close" && tok.name === toolName && openStack.length > 0) {
+      const opened = openStack.pop();
+      if (!opened) {
+        continue;
+      }
+      const closedCall: FoundXmlToolCall = {
+        toolName,
+        startIndex: opened.start,
+        endIndex: tok.nextPos,
+        content: text.slice(opened.contentStart, tok.start),
+        segment: text.slice(opened.start, tok.nextPos),
+      };
+      if (openStack.length === 0) {
+        toolCalls.push(closedCall);
+        nestedClosed = [];
+      } else if (opened.isTopCandidate) {
+        nestedClosed.push(closedCall);
+      }
+    }
   }
 
+  appendUnclosedTrailingCandidate(
+    toolCalls,
+    nestedClosed,
+    openStack,
+    text,
+    toolName
+  );
   return toolCalls;
 }
 

@@ -5,7 +5,7 @@
 
 import { RXMLParseError } from "../errors/types";
 import { getLineColumn, parseName, parseString } from "../utils/helpers";
-import { recordElementText } from "./element-text";
+import { recordElementHasCdata, recordElementText } from "./element-text";
 import type { ParseOptions, RXMLNode } from "./types";
 import { CharCodes, DEFAULT_NO_CHILD_NODES } from "./types";
 
@@ -84,25 +84,44 @@ export class XMLTokenizer {
   /**
    * Process special content (comments, CDATA, DOCTYPE) and track if we consumed to end
    */
-  private processSpecialContent(children: (RXMLNode | string)[]): boolean {
+  private processSpecialContent(children: (RXMLNode | string)[]): {
+    consumedToEnd: boolean;
+    wasCdata: boolean;
+  } {
     const prevPos = this.pos;
-    this.handleSpecialContent(children);
-    return this.pos >= this.xmlString.length && prevPos < this.xmlString.length;
+    const wasCdata = this.handleSpecialContent(children);
+    return {
+      consumedToEnd:
+        this.pos >= this.xmlString.length && prevPos < this.xmlString.length,
+      wasCdata,
+    };
   }
 
   /**
    * Handle text content parsing
    */
-  private handleTextContent(children: (RXMLNode | string)[]): void {
+  private handleTextContent(
+    children: (RXMLNode | string)[],
+    prevWasCdata: boolean
+  ): void {
     const text = this.parseText();
     if (this.options.keepWhitespace) {
       if (text.length > 0) {
         children.push(text);
       }
     } else {
-      const trimmed = text.trim();
-      if (trimmed.length > 0) {
-        children.push(trimmed);
+      const nextIsCdata =
+        this.xmlString.slice(this.pos + 1, this.pos + 10).toLowerCase() ===
+        "<![cdata[";
+      let normalized = text;
+      if (!prevWasCdata) {
+        normalized = normalized.trimStart();
+      }
+      if (!nextIsCdata) {
+        normalized = normalized.trimEnd();
+      }
+      if (normalized.length > 0) {
+        children.push(normalized);
       }
     }
     this.pos += 1;
@@ -127,12 +146,13 @@ export class XMLTokenizer {
    */
   private processSingleChild(
     children: (RXMLNode | string)[],
-    tagName: string | undefined
-  ): { shouldReturn: boolean; consumedToEnd: boolean } {
+    tagName: string | undefined,
+    prevWasCdata: boolean
+  ): { shouldReturn: boolean; consumedToEnd: boolean; wasCdata: boolean } {
     if (this.xmlString.charCodeAt(this.pos) !== CharCodes.OPEN_BRACKET) {
       // Text content
-      this.handleTextContent(children);
-      return { shouldReturn: false, consumedToEnd: false };
+      this.handleTextContent(children, prevWasCdata);
+      return { shouldReturn: false, consumedToEnd: false, wasCdata: false };
     }
 
     const nextChar = this.xmlString.charCodeAt(this.pos + 1);
@@ -141,31 +161,40 @@ export class XMLTokenizer {
       // Closing tag
       const result = this.handleClosingTag(tagName, children);
       if (result !== null) {
-        return { shouldReturn: true, consumedToEnd: false };
+        return { shouldReturn: true, consumedToEnd: false, wasCdata: false };
       }
-      return { shouldReturn: false, consumedToEnd: false };
+      return { shouldReturn: false, consumedToEnd: false, wasCdata: false };
     }
 
     if (nextChar === CharCodes.EXCLAMATION) {
       // Comment, CDATA, or DOCTYPE
-      const wasConsumedToEnd = this.processSpecialContent(children);
-      return { shouldReturn: false, consumedToEnd: wasConsumedToEnd };
+      const special = this.processSpecialContent(children);
+      return {
+        shouldReturn: false,
+        consumedToEnd: special.consumedToEnd,
+        wasCdata: special.wasCdata,
+      };
     }
 
     // Regular element
     this.handleRegularElement(children);
-    return { shouldReturn: false, consumedToEnd: false };
+    return { shouldReturn: false, consumedToEnd: false, wasCdata: false };
   }
 
   /**
    * Parse XML children recursively
    */
-  parseChildren(tagName?: string): (RXMLNode | string)[] {
+  parseChildren(tagName?: string, onCdata?: () => void): (RXMLNode | string)[] {
     const children: (RXMLNode | string)[] = [];
     let consumedToEnd = false;
+    let prevWasCdata = false;
 
     while (this.xmlString[this.pos]) {
-      const result = this.processSingleChild(children, tagName);
+      const result = this.processSingleChild(children, tagName, prevWasCdata);
+      if (result.wasCdata) {
+        onCdata?.();
+      }
+      prevWasCdata = result.wasCdata;
       if (result.shouldReturn) {
         return children;
       }
@@ -284,7 +313,8 @@ export class XMLTokenizer {
    */
   private parseNodeChildren(
     tagName: string,
-    isSelfClosing: boolean
+    isSelfClosing: boolean,
+    onCdata?: () => void
   ): (RXMLNode | string)[] {
     if (isSelfClosing) {
       this.pos += 1;
@@ -301,7 +331,7 @@ export class XMLTokenizer {
 
     if (this.options.noChildNodes?.indexOf(tagName) === -1) {
       this.pos += 1;
-      return this.parseChildren(tagName);
+      return this.parseChildren(tagName, onCdata);
     }
 
     // Tag is in noChildNodes
@@ -338,8 +368,14 @@ export class XMLTokenizer {
         this.xmlString.charCodeAt(this.pos - 1) === CharCodes.QUESTION);
 
     const contentStart = this.pos + 1;
-    const children = this.parseNodeChildren(tagName, isSelfClosing);
+    let sawCdata = false;
+    const children = this.parseNodeChildren(tagName, isSelfClosing, () => {
+      sawCdata = true;
+    });
     const node: RXMLNode = { tagName, attributes, children };
+    if (sawCdata) {
+      recordElementHasCdata(node);
+    }
     if (
       !isSelfClosing &&
       children.length === 1 &&
@@ -375,11 +411,13 @@ export class XMLTokenizer {
   /**
    * Handle comments, CDATA, and DOCTYPE declarations
    */
-  private handleSpecialContent(children: (RXMLNode | string)[]): void {
+  private handleSpecialContent(children: (RXMLNode | string)[]): boolean {
     if (this.xmlString.charCodeAt(this.pos + 2) === CharCodes.MINUS) {
       // Comment
       this.handleComment(children);
-    } else if (
+      return false;
+    }
+    if (
       this.xmlString.charCodeAt(this.pos + 2) ===
         CharCodes.OPEN_CORNER_BRACKET &&
       this.xmlString.charCodeAt(this.pos + 8) ===
@@ -388,10 +426,11 @@ export class XMLTokenizer {
     ) {
       // CDATA
       this.handleCData(children);
-    } else {
-      // DOCTYPE or other declaration
-      this.handleDoctype(children);
+      return true;
     }
+    // DOCTYPE or other declaration
+    this.handleDoctype(children);
+    return false;
   }
 
   /**

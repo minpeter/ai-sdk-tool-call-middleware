@@ -1,6 +1,12 @@
 import { unwrapJsonSchema } from "../../schema-coerce";
+import { xmlNameEndAt } from "../../shared/xml-name";
 import { RXMLDuplicateStringTagError } from "../errors/types";
 import { isStringValueSchema } from "../schema/coercion";
+import {
+  containerType,
+  itemSchemaAt,
+  objectPropertySchema,
+} from "../schema/container-schema";
 import {
   countTagOccurrences,
   findAllInnerRanges,
@@ -34,13 +40,13 @@ function tryConvertToNumber(val: unknown): unknown {
     return val;
   }
   const trimmed = val.trim();
-  if (NUMERIC_STRING_REGEX.test(trimmed)) {
+  if (trimmed === val && NUMERIC_STRING_REGEX.test(trimmed)) {
     const num = Number(trimmed);
     if (Number.isFinite(num)) {
       return num;
     }
   }
-  return trimmed;
+  return val;
 }
 
 export function processItemValue(item: unknown, textNodeName: string): unknown {
@@ -48,9 +54,7 @@ export function processItemValue(item: unknown, textNodeName: string): unknown {
   if (item && typeof item === "object" && Object.hasOwn(item, textNodeName)) {
     currentVal = (item as Record<string, unknown>)[textNodeName];
   }
-  const trimmed =
-    typeof currentVal === "string" ? currentVal.trim() : currentVal;
-  return tryConvertToNumber(trimmed);
+  return tryConvertToNumber(currentVal);
 }
 
 export function processItemWrapper(
@@ -204,22 +208,300 @@ export function detectDuplicateTopLevelStringTags(
   return duplicateKeys;
 }
 
+function skipWs(text: string, from: number): number {
+  let p = from;
+  while (p < text.length && WHITESPACE_REGEX.test(text[p])) {
+    p += 1;
+  }
+  return p;
+}
+
+function closingTagEndIfMatches(
+  xml: string,
+  lt: number,
+  tagName: string
+): number {
+  if (xml[lt + 1] !== "/") {
+    return -1;
+  }
+  const namePos = skipWs(xml, lt + 2);
+  if (!xml.startsWith(tagName, namePos)) {
+    return -1;
+  }
+  const gt = skipWs(xml, namePos + tagName.length);
+  return xml[gt] === ">" ? gt + 1 : -1;
+}
+
+function findMatchingRawCloseTag(
+  xml: string,
+  from: number,
+  tagName: string
+): { contentEnd: number; end: number } | null {
+  let pos = from;
+  while (pos < xml.length) {
+    const lt = xml.indexOf("<", pos);
+    if (lt === -1) {
+      return null;
+    }
+    if (xml.startsWith("<![CDATA[", lt)) {
+      const end = xml.indexOf("]]>", lt + 9);
+      if (end === -1) {
+        return null;
+      }
+      pos = end + 3;
+      continue;
+    }
+    if (xml.startsWith("<!--", lt)) {
+      const end = xml.indexOf("-->", lt + 4);
+      if (end === -1) {
+        return null;
+      }
+      pos = end + 3;
+      continue;
+    }
+    const end = closingTagEndIfMatches(xml, lt, tagName);
+    if (end !== -1) {
+      return { contentEnd: lt, end };
+    }
+    pos = lt + 1;
+  }
+  return null;
+}
+
+function findOpenTagGt(xml: string, start: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let p = start; p < xml.length; p += 1) {
+    const ch = xml[p];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "<") {
+      return -1;
+    } else if (ch === ">") {
+      return p;
+    }
+  }
+  return -1;
+}
+
+function readShieldOpenTag(
+  xml: string,
+  lt: number
+): { name: string; end: number; selfClosing: boolean } | null {
+  const nameEnd = xmlNameEndAt(xml, lt + 1);
+  if (nameEnd === lt + 1) {
+    return null;
+  }
+  const next = xml[nameEnd];
+  if (
+    next !== ">" &&
+    next !== "/" &&
+    (next === undefined || !WHITESPACE_REGEX.test(next))
+  ) {
+    return null;
+  }
+  const gt = findOpenTagGt(xml, nameEnd);
+  if (gt === -1) {
+    return null;
+  }
+  let r = gt - 1;
+  while (r >= nameEnd && WHITESPACE_REGEX.test(xml[r])) {
+    r -= 1;
+  }
+  return {
+    name: xml.slice(lt + 1, nameEnd),
+    end: gt + 1,
+    selfClosing: xml[r] === "/",
+  };
+}
+
+interface SchemaPathFrame {
+  arrayIndex: number;
+  name: string;
+  schema: unknown;
+}
+
+function consumeShieldCloseTag(
+  xml: string,
+  lt: number,
+  stack: SchemaPathFrame[]
+): number {
+  const nameStart = skipWs(xml, lt + 2);
+  const nameEnd = xmlNameEndAt(xml, nameStart);
+  const closeName = xml.slice(nameStart, nameEnd);
+  let p = nameEnd;
+  while (p < xml.length && xml[p] !== ">" && xml[p] !== "<") {
+    p += 1;
+  }
+  if (xml[p] !== ">") {
+    return lt + 1;
+  }
+  for (let i = stack.length - 1; i >= 1; i -= 1) {
+    if (stack[i]?.name === closeName) {
+      stack.length = i;
+      break;
+    }
+  }
+  return p + 1;
+}
+
+function tryShieldLeafStringProperty(
+  xml: string,
+  tag: { end: number; name: string },
+  propSchema: unknown,
+  ranges: Array<{ end: number; key: string; start: number }>
+): number | null {
+  if (!isStringValueSchema(propSchema)) {
+    return null;
+  }
+  const close = findMatchingRawCloseTag(xml, tag.end, tag.name);
+  if (!close) {
+    return null;
+  }
+  if (close.contentEnd > tag.end) {
+    ranges.push({ start: tag.end, end: close.contentEnd, key: tag.name });
+  }
+  return close.end;
+}
+
+function stepShieldArrayChildTag(
+  xml: string,
+  tag: { end: number; name: string },
+  parent: SchemaPathFrame,
+  stack: SchemaPathFrame[],
+  ranges: Array<{ end: number; key: string; start: number }>
+): number {
+  const itemSchema = itemSchemaAt(parent.schema, parent.arrayIndex);
+  if (tag.name === "array" && containerType(itemSchema) !== "array") {
+    stack.push({ name: tag.name, schema: parent.schema, arrayIndex: 0 });
+    return tag.end;
+  }
+  if (
+    tag.name !== "item" &&
+    tag.name !== parent.name &&
+    containerType(itemSchema) === "object"
+  ) {
+    const propSchema = objectPropertySchema(itemSchema, tag.name);
+    if (propSchema !== undefined) {
+      const shieldedEnd = tryShieldLeafStringProperty(
+        xml,
+        tag,
+        propSchema,
+        ranges
+      );
+      if (shieldedEnd !== null) {
+        return shieldedEnd;
+      }
+      stack.push({ name: tag.name, schema: propSchema, arrayIndex: 0 });
+      return tag.end;
+    }
+  }
+  parent.arrayIndex += 1;
+  stack.push({ name: tag.name, schema: itemSchema, arrayIndex: 0 });
+  return tag.end;
+}
+
+function stepShieldOpenTag(
+  xml: string,
+  tag: { end: number; name: string; selfClosing: boolean },
+  stack: SchemaPathFrame[],
+  ranges: Array<{ end: number; key: string; start: number }>
+): number {
+  const parent = stack.at(-1);
+  const parentType = parent ? containerType(parent.schema) : undefined;
+  if (tag.selfClosing) {
+    if (parent && parentType === "array") {
+      parent.arrayIndex += 1;
+    }
+    return tag.end;
+  }
+  if (parent && parentType === "object") {
+    const childSchema = objectPropertySchema(parent.schema, tag.name);
+    const shieldedEnd = tryShieldLeafStringProperty(
+      xml,
+      tag,
+      childSchema,
+      ranges
+    );
+    if (shieldedEnd !== null) {
+      return shieldedEnd;
+    }
+    stack.push({ name: tag.name, schema: childSchema, arrayIndex: 0 });
+    return tag.end;
+  }
+  if (parent && parentType === "array") {
+    return stepShieldArrayChildTag(xml, tag, parent, stack, ranges);
+  }
+  stack.push({ name: tag.name, schema: undefined, arrayIndex: 0 });
+  return tag.end;
+}
+
+function findSchemaPathStringRanges(
+  xml: string,
+  schema: unknown
+): Array<{ start: number; end: number; key: string }> {
+  const ranges: Array<{ start: number; end: number; key: string }> = [];
+  const stack: SchemaPathFrame[] = [{ name: "", schema, arrayIndex: 0 }];
+  let pos = 0;
+
+  while (pos < xml.length) {
+    const lt = xml.indexOf("<", pos);
+    if (lt === -1) {
+      break;
+    }
+    const skipped = skipXmlPrologConstruct(xml, lt);
+    if (skipped !== null) {
+      pos = skipped;
+      continue;
+    }
+    if (xml[lt + 1] === "/") {
+      pos = consumeShieldCloseTag(xml, lt, stack);
+      continue;
+    }
+    const tag = readShieldOpenTag(xml, lt);
+    pos = tag ? stepShieldOpenTag(xml, tag, stack, ranges) : lt + 1;
+  }
+
+  return ranges;
+}
+
+function collectStringShieldRanges(
+  actualXmlInner: string,
+  deepStringTypedProps: Set<string>,
+  schema: unknown
+): Array<{ start: number; end: number; key: string }> {
+  if (schema !== undefined && containerType(schema) === "object") {
+    return findSchemaPathStringRanges(actualXmlInner, schema);
+  }
+  const ranges: Array<{ start: number; end: number; key: string }> = [];
+  for (const key of deepStringTypedProps) {
+    for (const r of findAllInnerRanges(actualXmlInner, key)) {
+      if (r.end > r.start) {
+        ranges.push({ ...r, key });
+      }
+    }
+  }
+  return ranges;
+}
+
 export function shieldStringTagsWithPlaceholders(
   actualXmlInner: string,
   deepStringTypedProps: Set<string>,
-  onError?: ParseOptions["onError"]
+  onError?: ParseOptions["onError"],
+  schema?: unknown
 ): { originalContentMap: Map<string, string>; xmlInnerForParsing: string } {
   const originalContentMap = new Map<string, string>();
   try {
-    const ranges: Array<{ start: number; end: number; key: string }> = [];
-    for (const key of deepStringTypedProps) {
-      const innerRanges = findAllInnerRanges(actualXmlInner, key);
-      for (const r of innerRanges) {
-        if (r.end > r.start) {
-          ranges.push({ ...r, key });
-        }
-      }
-    }
+    const ranges = collectStringShieldRanges(
+      actualXmlInner,
+      deepStringTypedProps,
+      schema
+    );
 
     if (ranges.length === 0) {
       return { originalContentMap, xmlInnerForParsing: actualXmlInner };

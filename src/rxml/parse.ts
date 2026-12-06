@@ -10,6 +10,30 @@ import {
 const PRIVATE_USE_FIRST = 0xe0_00;
 const PRIVATE_USE_LAST = 0xf8_ff;
 const PRIVATE_USE_COUNT = PRIVATE_USE_LAST - PRIVATE_USE_FIRST + 1;
+const ENCODED_PUA_RE =
+  /\\u([eE][0-9a-fA-F]{3}|[fF][0-8][0-9a-fA-F]{2})|&#x([eE][0-9a-fA-F]{3}|[fF][0-8][0-9a-fA-F]{2});|&#(5734[4-9]|573[5-9]\d|57[4-9]\d{2}|5[89]\d{3}|6[0-2]\d{3}|63[0-6]\d{2}|637[0-3]\d|6374[0-3]);/g;
+
+function decodeEncodedPrivateUseChars(text: string): string {
+  if (!(text.includes("\\u") || text.includes("&#"))) {
+    return text;
+  }
+  return text.replace(
+    ENCODED_PUA_RE,
+    (_match, jsonHex?: string, xmlHex?: string, xmlDec?: string) => {
+      let code: number;
+      if (jsonHex !== undefined) {
+        code = Number.parseInt(jsonHex, 16);
+      } else if (xmlHex === undefined) {
+        code = Number.parseInt(xmlDec ?? "0", 10);
+      } else {
+        code = Number.parseInt(xmlHex, 16);
+      }
+      return code >= PRIVATE_USE_FIRST && code <= PRIVATE_USE_LAST
+        ? String.fromCharCode(code)
+        : _match;
+    }
+  );
+}
 
 /** Marks which private-use characters occur in `text` (by offset). */
 function privateUseCharsIn(text: string): Uint8Array {
@@ -59,13 +83,14 @@ function chooseLiteralLtMarkerPair(xml: string): string | undefined {
  * pair of them that never occurs in it.
  */
 export function chooseLiteralLtMarker(xml: string): string | undefined {
+  const decoded = decodeEncodedPrivateUseChars(xml);
   const first = String.fromCharCode(PRIVATE_USE_FIRST);
-  if (!xml.includes(first)) {
+  if (!decoded.includes(first)) {
     return first;
   }
-  const free = privateUseCharsIn(xml).indexOf(0);
+  const free = privateUseCharsIn(decoded).indexOf(0);
   return free === -1
-    ? chooseLiteralLtMarkerPair(xml)
+    ? chooseLiteralLtMarkerPair(decoded)
     : String.fromCharCode(PRIVATE_USE_FIRST + free);
 }
 
@@ -132,7 +157,8 @@ export function parse(
 
   if (result.parsed !== null) {
     const parsed = result.parsed as Record<string, unknown>;
-    return literalLtMarker === undefined
+    return literalLtMarker === undefined ||
+      !result.rawSegment.includes(literalLtMarker)
       ? parsed
       : (restoreLiteralLt(parsed, literalLtMarker) as Record<string, unknown>);
   }

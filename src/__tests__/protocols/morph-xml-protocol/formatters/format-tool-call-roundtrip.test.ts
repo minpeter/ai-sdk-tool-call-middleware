@@ -375,5 +375,75 @@ describe("morph-xml formatToolCall round trip", () => {
       },
       [cdataArrTool]
     );
+
+    const tupleAndAdditionalTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "tuple_box",
+      inputSchema: {
+        type: "object",
+        properties: {
+          t: {
+            type: "array",
+            prefixItems: [
+              {
+                anyOf: [
+                  { type: "object", properties: { a: { type: "string" } } },
+                  { type: "null" },
+                ],
+              },
+              {
+                anyOf: [
+                  { type: "array", items: { type: "string" } },
+                  { type: "null" },
+                ],
+              },
+            ],
+          },
+          itemTuple: {
+            type: "array",
+            prefixItems: [
+              { type: "object", properties: { item: { type: "string" } } },
+            ],
+          },
+          m: {
+            type: "object",
+            additionalProperties: {
+              anyOf: [
+                { type: "array", items: { type: "string" } },
+                { type: "null" },
+              ],
+            },
+          },
+          strMap: {
+            type: "object",
+            additionalProperties: { type: "string" },
+          },
+          untypedObj: { type: "object" },
+          untypedArr: { type: "array" },
+        },
+      },
+    };
+    await expectRoundTrip(
+      "tuple_box",
+      {
+        t: [{}, []],
+        itemTuple: [{ item: "hello" }],
+        m: { k: [] },
+        strMap: { k: "  a]]>b  " },
+        untypedObj: { text: "  a]]>b  " },
+        untypedArr: ["  x]]>y  "],
+      },
+      [tupleAndAdditionalTool]
+    );
+
+    // Mixed text + CDATA spaces in array string items stay preserved.
+    const mixedCdata =
+      "<cdata_arr><arr><item><![CDATA[hello]]> <![CDATA[world]]></item><item>hello <![CDATA[world]]></item></arr></cdata_arr>";
+    expect(runGenerate(mixedCdata, [cdataArrTool]).calls).toEqual([
+      {
+        toolName: "cdata_arr",
+        input: { arr: ["hello world", "hello world"] },
+      },
+    ]);
   });
 });

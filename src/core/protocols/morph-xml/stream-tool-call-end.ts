@@ -9,6 +9,12 @@ export interface ToolCallEndScanState {
    */
   scanCarry: string;
   /**
+   * Number of redundant whitespace characters collapsed out of `scanCarry` so
+   * prefixes like `<    ` or `</toolName    ` stay O(1) length while keeping
+   * original buffer offset accounting exact.
+   */
+  scanCarryDroppedLength: number;
+  /**
    * Elements named like the tool opened inside the call and not yet closed
    * (array items wrapped in `<edit>` inside tool `edit`): their closing tags
    * do not end the call, as in the generate path.
@@ -272,6 +278,21 @@ function consumeOpenTagTail(
   return region.length;
 }
 
+const COLLAPSE_WS_RE = /\s{2,}/g;
+
+/**
+ * Collapses repeated whitespace runs in a carried tag prefix to a single space
+ * so `scanCarry` stays O(toolName.length), returning the collapsed string and
+ * how many characters were dropped for offset restoration.
+ */
+function collapseCarryWhitespace(carry: string): {
+  carry: string;
+  dropped: number;
+} {
+  const collapsed = carry.replace(COLLAPSE_WS_RE, " ");
+  return { carry: collapsed, dropped: carry.length - collapsed.length };
+}
+
 /**
  * Finds the tool call's closing tag in `region` (the previous carry plus
  * newly appended text). As in the generate path, a closing tag inside a CDATA
@@ -299,6 +320,7 @@ export function scanForToolCallEnd(
         state.scanCarry = rest.slice(
           rest.length - partialTokenSuffixLength(rest, terminator)
         );
+        state.scanCarryDroppedLength = 0;
         return null;
       }
       state.scanSkipUntil = null;
@@ -314,11 +336,15 @@ export function scanForToolCallEnd(
       return { index: lt, length: step.length };
     }
     if (step.kind === "carry") {
-      state.scanCarry = region.slice(lt);
+      const { carry, dropped } = collapseCarryWhitespace(region.slice(lt));
+      state.scanCarry = carry;
+      state.scanCarryDroppedLength =
+        lt === 0 ? state.scanCarryDroppedLength + dropped : dropped;
       return null;
     }
     i = step.pos;
   }
   state.scanCarry = "";
+  state.scanCarryDroppedLength = 0;
   return null;
 }

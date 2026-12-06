@@ -46,6 +46,8 @@ export interface StreamingToolCallState {
    * be scanned per chunk; everything before it was proven closing-tag-free.
    */
   scanCarry: string;
+  /** Redundant whitespace dropped from `scanCarry` (see ToolCallEndScanState). */
+  scanCarryDroppedLength: number;
   /** Open elements named like the tool (see ToolCallEndScanState). */
   scanDepth: number;
   /** In-progress nested `<toolName ...` attribute tail state. */
@@ -158,6 +160,8 @@ function processToolCallInBuffer(params: ProcessToolCallInBufferParams): {
 
   // Consume the pending buffer into the content accumulator; only
   // `scanCarry + buffer` needs to be scanned for the closing tag.
+  const prevCarryLength = currentToolCall.scanCarry.length;
+  const prevCarryDroppedLength = currentToolCall.scanCarryDroppedLength;
   const region = currentToolCall.scanCarry + buffer;
   appendToolCallContent(currentToolCall, buffer);
   setBuffer("");
@@ -171,15 +175,19 @@ function processToolCallInBuffer(params: ProcessToolCallInBufferParams): {
     emitToolInputProgress(controller, currentToolCall, {
       length: currentToolCall.contentLength,
       get: () => getToolCallContent(currentToolCall),
-      appendedTail: region,
+      appendedTail: prevCarryDroppedLength === 0 ? region : buffer,
     });
     return { buffer: "", currentToolCall, shouldBreak: true };
   }
 
   // Translate the region-relative match back to absolute content offsets.
-  const regionStart = currentToolCall.contentLength - region.length;
-  const endIdx = regionStart + endMatch.index;
-  const endPos = endIdx + endMatch.length;
+  const bufferStart = currentToolCall.contentLength - buffer.length;
+  const endIdx =
+    endMatch.index === 0
+      ? bufferStart - prevCarryLength - prevCarryDroppedLength
+      : bufferStart + (endMatch.index - prevCarryLength);
+  const endPos =
+    bufferStart + (endMatch.index + endMatch.length - prevCarryLength);
   const flatContent = getToolCallContent(currentToolCall);
   const content = flatContent.slice(0, endIdx);
   emitToolInputProgress(controller, currentToolCall, {

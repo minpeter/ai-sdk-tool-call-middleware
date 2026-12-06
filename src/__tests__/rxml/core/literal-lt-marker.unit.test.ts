@@ -1,6 +1,8 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { scanTopLevelElements } from "../../../rxml/core/top-level-elements";
 import { chooseLiteralLtMarker, parse } from "../../../rxml/parse";
+import { getStringTypedProperties } from "../../../rxml/schema/coercion";
 import {
   runGenerate,
   runStream,
@@ -133,20 +135,69 @@ describe("morph-xml: a literal `<` with every private-use character present", ()
       parse('<map>{"__proto__":{"a":1}}</map>', mapSchema, { repair: true })
     ).toThrow();
 
-    const repeated = "<edits>[</edits>".repeat(2000);
-    const { charCodeAt } = String.prototype;
-    let charReads = 0;
-    const spy = vi
-      .spyOn(String.prototype, "charCodeAt")
-      .mockImplementation(function (this: string, idx) {
-        charReads += 1;
-        return charCodeAt.call(this, idx);
+    // Legitimate JSON-encoded private-use characters in keys/values stay intact
+    // under repair mode (even when another field requires bare-`<` repair).
+    expect(
+      parse('<map>{"\\uE000": "\\uE000", "a < b": "x < y"}</map>', mapSchema, {
+        repair: true,
+      })
+    ).toEqual({
+      map: { "\uE000": "\uE000", "a < b": "x < y" },
+    });
+
+    // Deterministic step counter on jsonValueEnd/jsonStringEnd proves linearity
+    // on both `<edits>[</edits>` and quote-parity-flipping `<edits>[\"</edits>`.
+    for (const pattern of ["<edits>[</edits>", '<edits>[\\"</edits>']) {
+      const repeated = pattern.repeat(2000);
+      let scanSteps = 0;
+      scanTopLevelElements(repeated, {
+        rawTextNames: new Set(),
+        jsonNames: new Set(["edits"]),
+        onJsonScanStep: () => {
+          scanSteps += 1;
+        },
       });
-    try {
-      parse(repeated, mapSchema, { repair: false });
-    } finally {
-      spy.mockRestore();
+      expect(scanSteps, pattern).toBeGreaterThan(0);
+      expect(scanSteps, pattern).toBeLessThan(repeated.length * 4);
     }
-    expect(charReads).toBeLessThan(repeated.length * 10);
+
+    // Cyclic schemas must not overflow getStringTypedProperties, and untyped
+    // arrays must not leave `<item>` shielded.
+    const cyclic: Record<string, unknown> = {
+      type: "object",
+      properties: { name: { type: "string" } },
+    };
+    (cyclic.properties as Record<string, unknown>).self = cyclic;
+    expect(getStringTypedProperties(cyclic)).toEqual(new Set(["name"]));
+
+    // Path-aware shielding preserves string `<item>` while keeping array-item
+    // `<item>` wrappers unshielded.
+    const mixedItemSchema = {
+      type: "object",
+      properties: {
+        item: { type: "string" },
+        arr: { type: "array" },
+        list: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              item: { type: "string" },
+            },
+          },
+        },
+      },
+    };
+    expect(
+      parse(
+        "<item>a < b</item><arr><item><x>1</x></item></arr><list><item><item>c < d</item></item></list>",
+        mixedItemSchema,
+        { repair: true, throwOnDuplicateStringTags: false }
+      )
+    ).toEqual({
+      item: "a < b",
+      arr: [{ x: "1" }],
+      list: [{ item: "c < d" }],
+    });
   });
 });

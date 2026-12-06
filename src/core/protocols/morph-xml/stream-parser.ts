@@ -11,6 +11,7 @@ import {
   safeToolCallMetadataError,
   safeToolCallMetadataText,
 } from "../../utils/primitives/protocol-utils";
+import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { isSideChannelStreamPart } from "../../utils/streaming/side-channel-stream-part";
 import {
   emitFailedBufferedToolInputLifecycle,
@@ -49,7 +50,10 @@ import {
   unclosedToolBodyEnding,
   withoutPartialClosingTag,
 } from "./tool-body-ending";
-import { findPotentialToolTagStart, findToolCalls } from "./tool-call-finder";
+import {
+  findPotentialToolTagStart,
+  findToolCallsWithFallbacks,
+} from "./tool-call-finder";
 
 export function createMorphXmlStreamParser({
   tools,
@@ -97,6 +101,7 @@ export function createMorphXmlStreamParser({
       lastProgressTrailingStringTag: null,
       pendingToolInputParts: [],
       scanCarry: "",
+      scanCarryDroppedLength: 0,
       scanDepth: 0,
       scanOpenTagTailLastNonWs: null,
       scanSkipUntil: null,
@@ -314,7 +319,9 @@ export function createMorphXmlStreamParser({
     });
     for (const part of replayed) {
       if (part.type === "text") {
-        flushText(controller, part.text);
+        if (!toolCallTextHasPrototypeSensitiveKey(part.text)) {
+          flushText(controller, part.text);
+        }
         continue;
       }
       if (part.type !== "tool-call") {
@@ -354,7 +361,17 @@ export function createMorphXmlStreamParser({
       buffer = "";
     }
     const unclosedContent = getToolCallContent(currentToolCall);
-    if (findToolCalls(unclosedContent, toolNames).some((tc) => !tc.unclosed)) {
+    const rawOuter = `<${currentToolCall.name}>${unclosedContent}`;
+    const { toolCalls: fallbackCalls } = findToolCallsWithFallbacks(
+      rawOuter,
+      tools
+    );
+    const outerIsSoleKeptCall =
+      fallbackCalls.length === 1 &&
+      fallbackCalls[0]?.unclosed === true &&
+      fallbackCalls[0].startIndex === 0 &&
+      fallbackCalls[0].toolName === currentToolCall.name;
+    if (!outerIsSoleKeptCall) {
       const outer = currentToolCall;
       buffer = "";
       currentToolCall = null;

@@ -1,6 +1,7 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 import { scanForToolCallEnd } from "../../../../core/protocols/morph-xml/stream-tool-call-end";
+import { findToolCalls } from "../../../../core/protocols/morph-xml/tool-call-finder";
 import {
   editTool,
   runGenerate,
@@ -193,6 +194,17 @@ describe("morph-xml: a call the output ends inside", () => {
         tools,
         [{ toolName: "write_file", input: { path: "b", content: "2" } }],
       ],
+      [
+        "<foo><x><![CDATA[<bar><y>2</y></bar>]]></x>",
+        twoTools,
+        [{ toolName: "foo", input: { x: "<bar><y>2</y></bar>" } }],
+      ],
+      [
+        "<foo>hello\nbar\n<y>2</y>\n",
+        twoTools,
+        [{ toolName: "bar", input: { y: "2" } }],
+      ],
+      ["<foo><x><bar></x>", twoTools, []],
     ] as const) {
       expect(runGenerate(raw, [...callTools]).calls, raw).toEqual(expected);
       for (const chunkSize of [1, 5, raw.length]) {
@@ -202,30 +214,69 @@ describe("morph-xml: a call the output ends inside", () => {
         ).toEqual(expected);
       }
     }
+
+    // Prototype-sensitive text from a discarded unclosed outer call must not
+    // leak through stream replay.
+    const unsafeOuter = "<foo><__proto__>1</__proto__><bar><y>ok</y></bar>";
+    const streamedUnsafe = await runStream(unsafeOuter, twoTools, 5);
+    expect(streamedUnsafe.calls).toEqual([
+      { toolName: "bar", input: { y: "ok" } },
+    ]);
+    expect(streamedUnsafe.text).not.toContain("__proto__");
+
+    // Repeated unterminated same-name tags and `<!` sequences stay O(N).
+    const nestedUnclosed = "<foo>".repeat(5000);
+    expect(findToolCalls(nestedUnclosed, ["foo"])).toHaveLength(1);
+    expect(findToolCalls(`<foo>${"<!".repeat(5000)}`, ["foo"])).toHaveLength(1);
   });
 
-  it("keeps scanForToolCallEnd carry bounded on long unterminated nested open tags", () => {
+  it("keeps scanForToolCallEnd carry bounded on long unterminated tags and whitespace prefixes", () => {
+    for (const payload of [
+      `<write ${"a".repeat(20_000)}`,
+      `<${" ".repeat(10_000)}`,
+      `</write${" ".repeat(10_000)}`,
+    ]) {
+      const state = {
+        scanCarry: "",
+        scanCarryDroppedLength: 0,
+        scanDepth: 0,
+        scanOpenTagTailLastNonWs: null as string | null,
+        scanSkipUntil: null as string | null,
+      };
+      let maxCarry = 0;
+      for (let i = 0; i < payload.length; i += 10) {
+        scanForToolCallEnd(
+          state.scanCarry + payload.slice(i, i + 10),
+          "write",
+          state
+        );
+        maxCarry = Math.max(maxCarry, state.scanCarry.length);
+      }
+      expect(maxCarry, payload.slice(0, 12)).toBeLessThanOrEqual(
+        "</write ".length + 2
+      );
+    }
+
+    // Exact offset recovery when whitespace was collapsed inside `</write ...>`.
     const state = {
       scanCarry: "",
+      scanCarryDroppedLength: 0,
       scanDepth: 0,
       scanOpenTagTailLastNonWs: null as string | null,
       scanSkipUntil: null as string | null,
     };
-    const payload = `<write ${"a".repeat(20_000)}`;
-    let maxCarry = 0;
-    for (let i = 0; i < payload.length; i += 10) {
+    const tail = `</write${" ".repeat(500)}`;
+    for (let i = 0; i < tail.length; i += 10) {
       scanForToolCallEnd(
-        state.scanCarry + payload.slice(i, i + 10),
+        state.scanCarry + tail.slice(i, i + 10),
         "write",
         state
       );
-      maxCarry = Math.max(maxCarry, state.scanCarry.length);
     }
-    expect(maxCarry).toBeLessThanOrEqual("<write".length);
-    expect(state.scanDepth).toBe(0);
-    // Closing `>` after the tail increments scanDepth once.
-    scanForToolCallEnd(">", "write", state);
-    expect(state.scanDepth).toBe(1);
-    expect(state.scanOpenTagTailLastNonWs).toBeNull();
+    const end = scanForToolCallEnd(`${state.scanCarry}>rest`, "write", state);
+    expect(end).not.toBeNull();
+    expect(state.scanCarryDroppedLength + state.scanCarry.length).toBe(
+      tail.length
+    );
   });
 });

@@ -11,7 +11,6 @@ import { getPropertySchema, isStringValueSchema } from "./coercion";
 import {
   asRecord,
   containerType,
-  getArrayItemSchema,
   itemSchemaAt,
   objectPropertySchema,
 } from "./container-schema";
@@ -90,7 +89,7 @@ export function readWrappedArrayItems(
   arraySchema: unknown,
   textNodeName: string
 ): unknown[] | undefined {
-  const itemSchema = getArrayItemSchema(arraySchema);
+  const itemSchema = itemSchemaAt(arraySchema, 0);
   let current = value;
   let key = itemWrapperKey(current, itemSchema, true);
   if (key === undefined) {
@@ -141,9 +140,13 @@ export function fillEmptyContainers(value: unknown, schema: unknown): unknown {
     if (isBlankString(value)) {
       return [];
     }
-    const itemSchema = getArrayItemSchema(schema);
-    if (Array.isArray(value) && itemSchema !== undefined) {
-      return value.map((item) => fillEmptyContainers(item, itemSchema));
+    if (Array.isArray(value)) {
+      return value.map((item, index) => {
+        const itemSchema = itemSchemaAt(schema, index);
+        return itemSchema === undefined
+          ? item
+          : fillEmptyContainers(item, itemSchema);
+      });
     }
   }
   return value;

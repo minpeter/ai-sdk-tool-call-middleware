@@ -1,4 +1,8 @@
 import { unwrapJsonSchema } from "../../../schema-coerce";
+import {
+  nullableBranch,
+  schemaAllowsNull,
+} from "../../../schema-coerce/nullable";
 
 const objectSchemaPropertyNamesCache = new WeakMap<
   object,
@@ -172,25 +176,68 @@ export function getObjectSchemaStringPropertyNames(
   return computeObjectSchemaStringPropertyNames(schema);
 }
 
-/**
- * Whether the named schema property is exactly string-typed (no unions or
- * alternative types). Streaming a raw value prefix is only prefix-stable
- * under schema coercion when the property can never be coerced away from a
- * string (e.g. "12" must not become the number 12 once complete).
- */
-export function isStrictStringSchemaProperty(
-  toolSchema: unknown,
-  name: string
-): boolean {
-  const property = unwrapJsonSchema(getSchemaObjectProperty(toolSchema, name));
-  if (!property || typeof property !== "object") {
+function isStrictNonNullStringSchema(schema: unknown): boolean {
+  const unwrapped = unwrapJsonSchema(schema);
+  if (!unwrapped || typeof unwrapped !== "object" || Array.isArray(unwrapped)) {
     return false;
   }
-  const typeValue = (property as Record<string, unknown>).type;
+  if (schemaAllowsNull(unwrapped)) {
+    return false;
+  }
+  const typeValue = (unwrapped as Record<string, unknown>).type;
   return (
     typeValue === "string" ||
     (Array.isArray(typeValue) &&
       typeValue.length === 1 &&
       typeValue[0] === "string")
   );
+}
+
+/**
+ * Whether the named schema property is exactly string-typed (no unions,
+ * nullable, or alternative types). Streaming a raw value prefix is only
+ * prefix-stable under schema coercion when the property can never be coerced
+ * away from a string (e.g. "12" or "null" must not change JSON type once
+ * complete).
+ */
+export function isStrictStringSchemaProperty(
+  toolSchema: unknown,
+  name: string
+): boolean {
+  return isStrictNonNullStringSchema(getSchemaObjectProperty(toolSchema, name));
+}
+
+/**
+ * Whether the named schema property accepts only string (or string | null),
+ * never numbers, booleans, objects, or arrays. Unions such as
+ * `["number", "string"]` or `anyOf: [string, object]` must not commit a
+ * `{"k":"` string prefix mid-stream before the final value is known.
+ */
+export function isStringOrNullableStringSchemaProperty(
+  toolSchema: unknown,
+  name: string
+): boolean {
+  const property = unwrapJsonSchema(getSchemaObjectProperty(toolSchema, name));
+  if (!property || typeof property !== "object" || Array.isArray(property)) {
+    return false;
+  }
+  if (isStrictNonNullStringSchema(property)) {
+    return true;
+  }
+  if (!schemaAllowsNull(property)) {
+    return false;
+  }
+  const record = property as Record<string, unknown>;
+  if (record.type === "string") {
+    return true;
+  }
+  if (
+    Array.isArray(record.type) &&
+    record.type.includes("string") &&
+    record.type.every((t) => t === "string" || t === "null")
+  ) {
+    return true;
+  }
+  const branch = nullableBranch(record);
+  return branch !== undefined && isStrictNonNullStringSchema(branch);
 }

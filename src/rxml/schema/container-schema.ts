@@ -67,14 +67,19 @@ export function objectPropertySchema(
   name: string
 ): unknown {
   let record = asRecord(unwrapJsonSchema(objectSchema));
-  if (record && record.properties === undefined) {
+  if (
+    record &&
+    record.properties === undefined &&
+    record.additionalProperties === undefined
+  ) {
     const branch = nullableBranch(record);
     if (branch !== undefined) {
       record = asRecord(unwrapJsonSchema(branch));
     }
   }
   const properties = asRecord(record?.properties);
-  return properties && Object.hasOwn(properties, name)
-    ? properties[name]
-    : undefined;
+  if (properties && Object.hasOwn(properties, name)) {
+    return properties[name];
+  }
+  return asRecord(record?.additionalProperties);
 }

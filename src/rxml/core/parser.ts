@@ -203,7 +203,8 @@ export function parse(
     shieldStringTagsWithPlaceholders(
       actualXmlInner,
       deepStringTypedProps,
-      options.onError
+      options.onError,
+      schema
     );
 
   let parsedNodes: (RXMLNode | string)[];

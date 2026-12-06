@@ -14,6 +14,7 @@ import {
   getObjectSchemaStringPropertyNames,
   getSchemaObjectProperty,
   isStrictStringSchemaProperty,
+  isStringOrNullableStringSchemaProperty,
   schemaAllowsArrayType,
 } from "./schema-introspection";
 
@@ -176,6 +177,9 @@ function resolveTrailingStringTagProgress(options: {
     stringPropertyNames,
   });
   if (!trailingStringTag) {
+    return null;
+  }
+  if (!isStringOrNullableStringSchemaProperty(toolSchema, trailingStringTag)) {
     return null;
   }
   const emptyRepair = buildEmptyTrailingStringTagProgressContent({

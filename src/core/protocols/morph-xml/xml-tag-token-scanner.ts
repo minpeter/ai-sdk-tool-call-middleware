@@ -4,8 +4,14 @@ import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
 export type XmlScannerToken =
   | { kind: "eof"; nextPos: number }
   | { kind: "special"; nextPos: number }
-  | { kind: "close"; name: string; nextPos: number }
-  | { kind: "open"; name: string; selfClosing: boolean; nextPos: number };
+  | { kind: "close"; name: string; start: number; nextPos: number }
+  | {
+      kind: "open";
+      name: string;
+      selfClosing: boolean;
+      start: number;
+      nextPos: number;
+    };
 
 export function consumeWhitespace(text: string, index: number): number {
   let i = index;
@@ -28,9 +34,7 @@ function skipSpecialSegment(text: string, lt: number): number | null {
   const next = text[lt + 1];
   if (next === "!" || next === "?") {
     const gt = text.indexOf(">", lt + 1);
-    if (gt !== -1) {
-      return gt + 1;
-    }
+    return gt === -1 ? text.length : gt + 1;
   }
   return null;
 }
@@ -110,7 +114,7 @@ export function nextTagToken(text: string, fromPos: number): XmlScannerToken {
     if (text[p] !== ">") {
       return { kind: "special", nextPos: lt + 1 };
     }
-    return { kind: "close", name, nextPos: p + 1 };
+    return { kind: "close", name, start: lt, nextPos: p + 1 };
   }
   const open = consumeOpenTag(text, lt);
   if (open === null) {
@@ -123,6 +127,7 @@ export function nextTagToken(text: string, fromPos: number): XmlScannerToken {
     kind: "open",
     name: open.name,
     selfClosing: open.selfClosing,
+    start: lt,
     nextPos: open.nextPos,
   };
 }

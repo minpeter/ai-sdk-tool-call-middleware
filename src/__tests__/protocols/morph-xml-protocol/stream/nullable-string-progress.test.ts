@@ -92,4 +92,49 @@ describe("morph-xml stream: progress for nullable strings", () => {
       }
     }
   );
+
+  it("keeps streaming deltas monotonic for OpenAPI nullable:true strings and non-string unions", async () => {
+    const openApiNullableTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "fn",
+      inputSchema: {
+        type: "object",
+        properties: {
+          v: { type: "string", nullable: true },
+        },
+      },
+    };
+    const unionTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "fn",
+      inputSchema: {
+        type: "object",
+        properties: {
+          numOrStr: { type: ["number", "string"] },
+          objOrStr: {
+            anyOf: [
+              { type: "string" },
+              { type: "object", properties: { a: { type: "number" } } },
+            ],
+          },
+        },
+      },
+    };
+    for (const [tool, raw, expected] of [
+      [openApiNullableTool, "<fn><v>null</v></fn>", { v: null }],
+      [
+        unionTool,
+        "<fn><numOrStr>123</numOrStr><objOrStr><a>1</a></objOrStr></fn>",
+        { numOrStr: 123, objOrStr: { a: "1" } },
+      ],
+    ] as const) {
+      for (const chunkSize of [1, 3, 7]) {
+        const streamed = await runStream(raw, [tool], chunkSize);
+        expect(streamed.calls).toEqual([{ toolName: "fn", input: expected }]);
+        expect(streamed.errors).toEqual([]);
+        const [id] = Object.keys(streamed.inputs);
+        expect(streamed.deltas[id]).toBe(streamed.inputs[id]);
+      }
+    }
+  });
 });

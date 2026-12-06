@@ -10,7 +10,7 @@ import {
 } from "../../schema-coerce";
 import { nullableBranch } from "../../schema-coerce/nullable";
 import { isPrototypeSensitiveKey } from "../../shared/prototype-keys";
-import { decodedElementText } from "../core/element-text";
+import { decodedElementText, elementHasCdata } from "../core/element-text";
 import type { RXMLNode } from "../core/types";
 import { RXMLCoercionError } from "../errors/types";
 import {
@@ -118,7 +118,7 @@ function getNodeValue(
   }
   if (
     children.every((child): child is string => typeof child === "string") &&
-    isStringValueSchema(nodeSchema)
+    (isStringValueSchema(nodeSchema) || elementHasCdata(node))
   ) {
     return children.join("");
   }
@@ -317,6 +317,11 @@ function visitArrayItems(
   visit: (s: unknown) => void
 ): void {
   const items = u.items as unknown;
+  const prefix = u.prefixItems as unknown[] | undefined;
+  if (items === undefined && (!Array.isArray(prefix) || prefix.length === 0)) {
+    // Untyped `{ type: "array" }` may serialize elements inside `<item>` wrappers.
+    nonStringNames.add("item");
+  }
   if (items) {
     if (!isStringValueSchema(items)) {
       // `<item>` wraps non-string elements in array serialization; shielding
@@ -325,7 +330,6 @@ function visitArrayItems(
     }
     visit(items);
   }
-  const prefix = u.prefixItems as unknown[] | undefined;
   if (Array.isArray(prefix)) {
     for (const item of prefix) {
       if (!isStringValueSchema(item)) {
@@ -342,12 +346,14 @@ function visitArrayItems(
 export function getStringTypedProperties(schema: unknown): Set<string> {
   const collected = new Set<string>();
   const nonStringNames = new Set<string>();
+  const seen = new Set<object>();
 
   const visit = (s: unknown): void => {
     const unwrapped = unwrapJsonSchema(s);
-    if (!unwrapped || typeof unwrapped !== "object") {
+    if (!unwrapped || typeof unwrapped !== "object" || seen.has(unwrapped)) {
       return;
     }
+    seen.add(unwrapped);
     const u = unwrapped as Record<string, unknown>;
     const type = getSchemaType(unwrapped);
 
@@ -361,6 +367,12 @@ export function getStringTypedProperties(schema: unknown): Set<string> {
       const props = u.properties as Record<string, unknown> | undefined;
       if (props && typeof props === "object") {
         visitObjectProperties(props, collected, nonStringNames, visit);
+      }
+      if (
+        u.additionalProperties &&
+        typeof u.additionalProperties === "object"
+      ) {
+        visit(u.additionalProperties);
       }
     } else if (type === "array") {
       visitArrayItems(u, nonStringNames, visit);

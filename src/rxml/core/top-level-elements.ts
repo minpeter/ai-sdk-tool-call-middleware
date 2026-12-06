@@ -37,6 +37,8 @@ export interface TopLevelScan {
 export interface TopLevelScanOptions {
   /** Top-level names whose content is tried as JSON (array or object). */
   jsonNames?: ReadonlySet<string>;
+  /** Optional instrumentation hook called per JSON-container scan character. */
+  onJsonScanStep?: () => void;
   /** Names of string-typed properties: their content is raw text. */
   rawTextNames: ReadonlySet<string>;
 }
@@ -165,12 +167,21 @@ function skipWhitespace(xml: string, from: number): number {
 }
 
 /** Index of the closing `"` of a JSON string starting at `quoteIndex`, or `-1`. */
-function jsonStringEnd(xml: string, quoteIndex: number): number {
+function jsonStringEnd(
+  xml: string,
+  quoteIndex: number,
+  onStep?: () => void
+): number {
   for (let i = quoteIndex + 1; i < xml.length; i += 1) {
-    const ch = xml[i];
-    if (ch === "\\") {
+    onStep?.();
+    const code = xml.charCodeAt(i);
+    if (code < 0x20) {
+      // Raw unescaped control chars are invalid inside JSON strings.
+      return -1;
+    }
+    if (code === 0x5c) {
       i += 1;
-    } else if (ch === '"') {
+    } else if (code === 0x22) {
       return i;
     }
   }
@@ -178,21 +189,23 @@ function jsonStringEnd(xml: string, quoteIndex: number): number {
 }
 
 /** End of the JSON array or object starting at `start` (string-aware). */
-function jsonValueEnd(xml: string, start: number): number {
+function jsonValueEnd(xml: string, start: number, onStep?: () => void): number {
   let depth = 0;
   for (let i = start; i < xml.length; i += 1) {
+    onStep?.();
     const ch = xml[i];
     if (ch === '"') {
-      const end = jsonStringEnd(xml, i);
+      const end = jsonStringEnd(xml, i, onStep);
       if (end === -1) {
         return -1;
       }
       i = end;
       continue;
     }
-    if (ch === "<") {
-      // `<` is never valid outside a JSON string; abort immediately so
-      // repeated unclosed tags like `<edits>[</edits>` stay linear.
+    if (ch === "<" || ch === "\\") {
+      // `<` and `\` are never valid outside a JSON string; aborting here
+      // guarantees O(N) scan work on repeated unclosed `<edits>[</edits>` and
+      // quote-parity-flipping `<edits>[\"</edits>` inputs.
       return -1;
     }
     if (ch === "[" || ch === "{") {
@@ -214,14 +227,15 @@ function jsonValueEnd(xml: string, start: number): number {
 function readJsonContent(
   xml: string,
   contentStart: number,
-  name: string
+  name: string,
+  onStep?: () => void
 ): { json: unknown; contentEnd: number; end: number } | null {
   const jsonStart = skipWhitespace(xml, contentStart);
   const first = xml[jsonStart];
   if (first !== "[" && first !== "{") {
     return null;
   }
-  const jsonEnd = jsonValueEnd(xml, jsonStart);
+  const jsonEnd = jsonValueEnd(xml, jsonStart, onStep);
   if (jsonEnd === -1) {
     return null;
   }
@@ -346,7 +360,12 @@ function readElement(
       : { ...base, closed: false, contentEnd: xml.length, end: xml.length };
   }
   if (options.jsonNames?.has(tag.name)) {
-    const json = readJsonContent(xml, tag.end, tag.name);
+    const json = readJsonContent(
+      xml,
+      tag.end,
+      tag.name,
+      options.onJsonScanStep
+    );
     if (json) {
       return { ...base, closed: true, ...json };
     }
