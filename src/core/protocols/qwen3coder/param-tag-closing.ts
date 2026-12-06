@@ -5,11 +5,10 @@ import {
   toLowerCaseSameLength,
 } from "./call-syntax";
 
-const TRAILING_WHITESPACE_RE = /\s+$/u;
 const TRAILING_ECHOED_PARAM_CLOSE_RE =
-  /<\s*\/\s*(?:parameter|param|argument|arg)\s*=\s*[^<>]*$/i;
+  /<\s*\/\s*(?:parameter|param|argument|arg)\s*=[^<>]*$/i;
 const CALL_BOUNDARY_RE =
-  /<\s*\/?\s*(?:tool_call|function|call|tool|invoke)(?=[\s/>=]|$)/i;
+  /<\s*(?:\/\s*)?(?:tool_call|function|call|tool|invoke)(?=[\s/>=]|$)/i;
 
 const QWEN3CODER_PROGRESS_HOLDBACK_TAG_PREFIXES = [
   "</parameter>",
@@ -185,6 +184,7 @@ export function sanitizePartialParamValueForProgress(
   if (boundaryTag) {
     value = value.slice(0, boundaryTag.index);
   }
+  value = value.trimEnd();
   const echoedParamClose = TRAILING_ECHOED_PARAM_CLOSE_RE.exec(value);
   if (echoedParamClose) {
     value = value.slice(0, echoedParamClose.index);
@@ -196,7 +196,7 @@ export function sanitizePartialParamValueForProgress(
   if (cut !== null) {
     value = value.slice(0, cut);
   }
-  value = value.replace(TRAILING_WHITESPACE_RE, "");
+  value = value.trimEnd();
   // A trailing lone high surrogate (a chunk boundary split an emoji) would be
   // JSON-escaped now but emitted raw once paired, breaking delta extension.
   const lastCode = value.charCodeAt(value.length - 1);

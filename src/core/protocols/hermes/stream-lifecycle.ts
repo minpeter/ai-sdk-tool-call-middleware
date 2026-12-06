@@ -103,6 +103,13 @@ function emitStreamingToolInputProgress(options: {
   }
 }
 
+export function clearPendingToolInputProgressTimer(state: StreamState): void {
+  if (state.pendingToolInputProgressTimer != null) {
+    clearTimeout(state.pendingToolInputProgressTimer);
+    state.pendingToolInputProgressTimer = null;
+  }
+}
+
 export function scheduleStreamingToolInputProgress(options: {
   state: StreamState;
   controller: StreamController;
@@ -110,21 +117,20 @@ export function scheduleStreamingToolInputProgress(options: {
   tools: LanguageModelV4FunctionTool[];
   resolveToolCall?: ProtocolToolCallResolver;
 }) {
-  const { state, controller, toolCallJson, tools } = options;
+  const { state, controller, tools } = options;
   state.pendingToolInputProgressVersion += 1;
-  const version = state.pendingToolInputProgressVersion;
-  setTimeout(() => {
-    if (
-      !state.isInsideToolCall ||
-      state.pendingToolInputProgressVersion !== version ||
-      state.currentToolCallJson !== toolCallJson
-    ) {
+  if (state.pendingToolInputProgressTimer != null) {
+    return;
+  }
+  state.pendingToolInputProgressTimer = setTimeout(() => {
+    state.pendingToolInputProgressTimer = null;
+    if (!state.isInsideToolCall) {
       return;
     }
     emitStreamingToolInputProgress({
       state,
       controller,
-      toolCallJson,
+      toolCallJson: state.currentToolCallJson,
       tools,
       resolveToolCall: options.resolveToolCall,
     });
@@ -135,6 +141,7 @@ export function closeToolInput(
   state: StreamState,
   controller: StreamController
 ) {
+  clearPendingToolInputProgressTimer(state);
   if (!state.activeToolInput) {
     return;
   }

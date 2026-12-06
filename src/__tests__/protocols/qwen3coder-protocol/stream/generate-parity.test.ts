@@ -4,6 +4,7 @@ import type {
 } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 import { kExaone2Protocol } from "../../../../core/protocols/k-exaone/k-exaone-2-protocol";
+import { sanitizePartialParamValueForProgress } from "../../../../core/protocols/qwen3coder/param-tag-closing";
 import { qwen3CoderProtocol } from "../../../../core/protocols/qwen3coder/protocol";
 import {
   generateOutput,
@@ -528,5 +529,94 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
         expect(streamed.text, `${label} chunk=${size}`).toBe(generated.text);
       }
     }
+  });
+
+  it("keeps parity on trailing-quote parameter names, stray </parameter> across calls, and spaced < name> tags", async () => {
+    const multiTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "weather",
+        inputSchema: {
+          type: "object",
+          properties: { city: { type: "string" } },
+          required: ["city"],
+        },
+      },
+      {
+        type: "function",
+        name: "delete_file",
+        inputSchema: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        },
+      },
+      {
+        type: "function",
+        name: "a",
+        inputSchema: {
+          type: "object",
+          properties: { x: { type: "string" } },
+        },
+      },
+      {
+        type: "function",
+        name: "b",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+    const regressionCases = [
+      {
+        label:
+          "trailing stray quote on shorthand parameter name before sibling call",
+        text: '<tool_call><function=weather><parameter=city">Seoul</parameter=city></function><function=delete_file><parameter=path>/tmp/a</parameter></function></tool_call>',
+        expected: [
+          { toolName: "weather", input: { city: "Seoul" } },
+          { toolName: "delete_file", input: { path: "/tmp/a" } },
+        ],
+      },
+      {
+        label:
+          "stray </parameter> in second call does not swallow call boundary",
+        text: "<tool_call>\n<function=a>\n<parameter=x>\nhello\n</function>\n</tool_call>\n<tool_call>\n<function=b>\n</parameter>\n</function>\n</tool_call>",
+        expected: [
+          { toolName: "a", input: { x: "hello" } },
+          { toolName: "b", input: {} },
+        ],
+      },
+      {
+        label: "whitespace after '<' in nameless <function>< name>...</name>",
+        text: "<function>< name>weather</name><parameter=city>Seoul</parameter></function>",
+        expected: [{ toolName: "weather", input: { city: "Seoul" } }],
+      },
+    ];
+    for (const { label, text, expected } of regressionCases) {
+      const generated = generateOutput(protocol, text, multiTools);
+      expect(generated.calls, label).toEqual(expected);
+      for (const size of PARITY_CHUNK_SIZES) {
+        const streamed = await streamOutput(protocol, text, multiTools, size);
+        expect(streamed.calls, `${label} chunk=${size}`).toEqual(expected);
+      }
+    }
+  });
+
+  it("holds back trailing close-tag prefixes before trailing spaces and stays linear on whitespace runs", () => {
+    expect(
+      sanitizePartialParamValueForProgress(
+        { name: "text", value: "hello</parameter " },
+        ["</function>"]
+      )
+    ).toEqual({ name: "text", value: "hello" });
+
+    const start = performance.now();
+    sanitizePartialParamValueForProgress(
+      { name: "a", value: `<${" ".repeat(20_000)}x` },
+      []
+    );
+    sanitizePartialParamValueForProgress(
+      { name: "a", value: `</parameter=${" ".repeat(20_000)}<` },
+      []
+    );
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });

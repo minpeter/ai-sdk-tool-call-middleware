@@ -196,4 +196,90 @@ describe("schema-coerce: anyOf/oneOf union coercion", () => {
       )
     ).toEqual({ kind: "sql", sql: "a &lt;&gt; b" });
   });
+
+  it("preserves nested HTML inside string properties and string arrays while keeping raw JSON entities intact", () => {
+    const htmlSchema = {
+      type: "object",
+      properties: {
+        html: { type: "string" },
+        title: { type: "string" },
+      },
+    };
+    expect(
+      coerceBySchema(
+        "<html><div>hi</div><p>there</p></html><title>T</title>",
+        htmlSchema
+      )
+    ).toEqual({ html: "<div>hi</div><p>there</p>", title: "T" });
+    expect(coerceBySchema("<html><b>bold</b></html>", htmlSchema)).toEqual({
+      html: "<b>bold</b>",
+    });
+
+    const stringArraySchema = { type: "array", items: { type: "string" } };
+    expect(coerceBySchema("<div><p>x</p></div>", stringArraySchema)).toEqual([
+      "<div><p>x</p></div>",
+    ]);
+    expect(
+      coerceBySchema("<div>a</div><div>b</div>", stringArraySchema)
+    ).toEqual(["<div>a</div><div>b</div>"]);
+    expect(
+      coerceBySchema(
+        "<item><b>bold</b></item><item>plain</item>",
+        stringArraySchema
+      )
+    ).toEqual(["<b>bold</b>", "plain"]);
+
+    const jsonChildSchema = {
+      type: "object",
+      properties: {
+        data: {
+          type: "object",
+          properties: {
+            html: { type: "string" },
+            expr: { type: "string" },
+          },
+        },
+      },
+    };
+    expect(
+      coerceBySchema(
+        '<data>{"html": "say &quot;hi&quot;"}</data>',
+        jsonChildSchema
+      )
+    ).toEqual({ data: { html: "say &quot;hi&quot;" } });
+    expect(
+      coerceBySchema('<data>{"expr": "a &lt; b"}</data>', jsonChildSchema)
+    ).toEqual({ data: { expr: "a &lt; b" } });
+  });
+
+  it("coerces past nested restricted string unions and handles cyclic nullable unions without stack overflow", () => {
+    expect(
+      coerceBySchema("42", {
+        anyOf: [
+          { anyOf: [{ const: "auto" }, { const: "none" }] },
+          { type: "number" },
+        ],
+      })
+    ).toBe(42);
+    expect(
+      coerceBySchema('{"x":1}', {
+        anyOf: [
+          {
+            anyOf: [
+              { type: "string", enum: ["auto", "none"] },
+              { type: "null" },
+            ],
+          },
+          { type: "object", properties: { x: { type: "number" } } },
+        ],
+      })
+    ).toEqual({ x: 1 });
+
+    const cyclicA: Record<string, unknown> = { anyOf: [{ type: "null" }] };
+    const cyclicB: Record<string, unknown> = {
+      anyOf: [cyclicA, { type: "string" }],
+    };
+    (cyclicA.anyOf as unknown[]).push(cyclicB);
+    expect(coerceBySchema(123, cyclicA)).toBe("123");
+  });
 });

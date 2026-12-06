@@ -30,37 +30,70 @@ function collectNonNullUnionBranches(
   return out;
 }
 
-/** The array schema itself, or a nullable array's array branch. */
-function arraySchemaRecord(
-  arraySchema: unknown
-): Record<string, unknown> | undefined {
+function collectArrayItemSchemas(
+  arraySchema: unknown,
+  index: number | undefined,
+  out: unknown[],
+  seen: Set<object>
+): void {
   const record = asRecord(unwrapJsonSchema(arraySchema));
-  if (
-    !record ||
-    record.items !== undefined ||
-    record.prefixItems !== undefined
-  ) {
-    return record;
+  if (!record || seen.has(record)) {
+    return;
   }
+  seen.add(record);
+
+  if (
+    index !== undefined &&
+    Array.isArray(record.prefixItems) &&
+    index < record.prefixItems.length
+  ) {
+    out.push(record.prefixItems[index]);
+    return;
+  }
+  if (record.items !== undefined) {
+    out.push(record.items);
+    return;
+  }
+
   const branch = nullableBranch(record);
-  return branch === undefined ? record : asRecord(unwrapJsonSchema(branch));
+  if (branch !== undefined) {
+    collectArrayItemSchemas(branch, index, out, seen);
+    return;
+  }
+
+  for (const candidate of collectNonNullUnionBranches(record)) {
+    collectArrayItemSchemas(candidate, index, out, new Set(seen));
+  }
+
+  if (Array.isArray(record.allOf)) {
+    for (const candidate of record.allOf) {
+      collectArrayItemSchemas(candidate, index, out, new Set(seen));
+    }
+  }
+}
+
+function mergeCollectedSchemas(matched: unknown[]): unknown {
+  if (matched.length === 0) {
+    return undefined;
+  }
+  return matched.length === 1 ? matched[0] : { anyOf: matched };
 }
 
 /**
- * The `items` schema of an array schema, or of a nullable array's array
- * branch (`prefixItems` are left to coercion).
+ * The `items` schema of an array schema, or of a nullable / union array
+ * schema (`prefixItems` are left to coercion).
  */
 export function getArrayItemSchema(arraySchema: unknown): unknown {
-  return arraySchemaRecord(arraySchema)?.items;
+  const matched: unknown[] = [];
+  collectArrayItemSchemas(arraySchema, undefined, matched, new Set());
+  return mergeCollectedSchemas(matched);
 }
 
 /** The schema of the item at `index`: its `prefixItems` entry, or `items`. */
 export function itemSchemaAt(arraySchema: unknown, index: number): unknown {
-  const record = arraySchemaRecord(arraySchema);
-  const prefix = record?.prefixItems;
-  return Array.isArray(prefix) && index < prefix.length
-    ? prefix[index]
-    : record?.items;
+  const matched: unknown[] = [];
+  collectArrayItemSchemas(arraySchema, index, matched, new Set());
+  return mergeCollectedSchemas(matched);
 }
 
 function commonUnionContainerType(

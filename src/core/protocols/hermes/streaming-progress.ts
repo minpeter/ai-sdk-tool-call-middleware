@@ -40,6 +40,7 @@ export interface StreamState {
   hasDeferredToolCallScan: boolean;
   hasEmittedTextStart: boolean;
   isInsideToolCall: boolean;
+  pendingToolInputProgressTimer?: ReturnType<typeof setTimeout> | null;
   pendingToolInputProgressVersion: number;
   /**
    * Tail of the already-buffered content used to detect boundary tags that

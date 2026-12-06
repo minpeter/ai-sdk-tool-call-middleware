@@ -8,7 +8,6 @@ const XML_CHILD_VALUE_CLOSED_RE = /^<([A-Za-z_][\w.-]*)\s*>([^<]*)<\/\1\s*>$/;
 const XML_CHILD_VALUE_OPEN_RE = /^<([A-Za-z_][\w.-]*)\s*>([^<]*\S[^<]*)$/;
 const XML_CHILD_OPEN_TAG_AT_RE = /<([A-Za-z_][\w.-]*)\s*(\/?)>/y;
 const XML_CHILD_WHITESPACE_AT_RE = /\s+/y;
-const MAX_XML_CHILDREN_DEPTH = 16;
 
 const PYTHON_LITERAL_REPLACEMENTS: Record<string, string> = {
   True: "true",
@@ -213,13 +212,21 @@ function findMatchingXmlChildClose(
   return null;
 }
 
-function parseBalancedXmlChildren(
-  s: string,
-  depth: number
-): Record<string, unknown> | null {
-  if (depth > MAX_XML_CHILDREN_DEPTH) {
-    return null;
+function decodeXmlChildLeaf(inner: string): string {
+  if (!inner.includes("&")) {
+    return inner;
   }
+  const first = inner.charAt(0);
+  if (
+    (first === "{" || first === "[") &&
+    tryParseStructuredCandidate(inner) !== undefined
+  ) {
+    return inner;
+  }
+  return decodeIfFullyXmlEscaped(inner);
+}
+
+function parseBalancedXmlChildren(s: string): Record<string, unknown> | null {
   const record = Object.create(null) as Record<string, unknown>;
   let pos = skipXmlChildWhitespace(s, 0);
   let hasEntries = false;
@@ -246,10 +253,7 @@ function parseBalancedXmlChildren(
       return null;
     }
     const inner = s.slice(openEnd, close.contentEnd).trim();
-    const nested = inner.startsWith("<")
-      ? parseBalancedXmlChildren(inner, depth + 1)
-      : null;
-    appendXmlChildValue(record, key, nested ?? decodeIfFullyXmlEscaped(inner));
+    appendXmlChildValue(record, key, decodeXmlChildLeaf(inner));
     hasEntries = true;
     pos = skipXmlChildWhitespace(s, close.end);
   }
@@ -280,18 +284,20 @@ function parseLineOrientedXmlChildrenValue(
       return null;
     }
     // Match the yaml-xml protocol's body fallback: decode a value only when
-    // the model escaped all of it, and merge repeated keys into arrays.
-    const value = decodeIfFullyXmlEscaped((match[2] ?? "").trim());
+    // the model escaped all of it (never corrupting raw JSON), and merge
+    // repeated keys into arrays.
+    const value = decodeXmlChildLeaf((match[2] ?? "").trim());
     appendXmlChildValue(record, key, value);
   }
   return record;
 }
 
 /**
- * Parse XML child elements (`<key>value</key>`, multiline, self-closing, or
- * nested `<item><field>...</field></item>`) into a record, falling back to
- * line-oriented parsing (observed live on Cohere Command R+) that tolerates a
- * missing close tag on a line.
+ * Parse top-level XML child elements (`<key>value</key>`, multiline or
+ * self-closing) into a record, falling back to line-oriented parsing
+ * (observed live on Cohere Command R+) that tolerates a missing close tag on a
+ * line. Leaves nested markup inside each child raw so string-typed properties
+ * preserve HTML while object/array/union properties recurse schema-driven.
  */
 export function parseXmlChildrenValue(
   s: string
@@ -301,7 +307,7 @@ export function parseXmlChildrenValue(
     return null;
   }
   return (
-    parseBalancedXmlChildren(trimmed, 0) ??
+    parseBalancedXmlChildren(trimmed) ??
     parseLineOrientedXmlChildrenValue(trimmed)
   );
 }

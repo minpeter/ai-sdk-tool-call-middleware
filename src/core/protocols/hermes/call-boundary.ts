@@ -128,6 +128,9 @@ export function findToolCallBoundaryOutsideRjsonSyntax(
   endTag: string,
   onScanStep?: () => void
 ): ToolCallBoundary | null {
+  if (text.indexOf(endTag, scanFrom) === -1) {
+    return null;
+  }
   let quote: '"' | "'" | null = null;
   let esc = false;
   let inLineComment = false;

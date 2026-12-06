@@ -56,11 +56,22 @@ function decodeXmlEntities(text: string): string {
   return decoded;
 }
 
+const MAX_STRUCTURED_ESCAPE_PASSES = 16;
+
 export function decodeStructuredTextEscapes(text: string): string {
   if (!(text.includes("\\") || text.includes("&"))) {
     return text;
   }
-  return decodeJsonUnicodeEscapes(
-    decodeXmlEntities(decodeJsonUnicodeEscapes(text))
-  );
+  let decoded = text;
+  for (let pass = 0; pass < MAX_STRUCTURED_ESCAPE_PASSES; pass += 1) {
+    const next = decodeXmlEntities(decodeJsonUnicodeEscapes(decoded));
+    if (next === decoded) {
+      return decoded;
+    }
+    decoded = next;
+    if (!(decoded.includes("\\") || decoded.includes("&"))) {
+      return decoded;
+    }
+  }
+  return decoded;
 }

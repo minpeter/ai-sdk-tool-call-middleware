@@ -657,4 +657,177 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
     }
     expect(protocol.handlesStreamFallbackRecovery).toBe(true);
   });
+
+  it("keeps generate/stream parity on spaced closing tags, cross-call shielding boundaries, and mid-stream deferred release", async () => {
+    const protocol = morphXmlProtocol();
+    const writeTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "write",
+        inputSchema: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            body: { type: "string" },
+            count: { type: "number" },
+          },
+        },
+      },
+    ];
+    const cases = [
+      {
+        label: "whitespace after / in </ write> closing tag",
+        text: "<write><body>hello </ write> world</body></ write>",
+        expectedCalls: [
+          { toolName: "write", input: { body: "hello </write> world" } },
+        ],
+        expectedText: "",
+      },
+      {
+        label:
+          "unclosed <body> before prose </body> and second call does not drop call 1",
+        text: "<write><body>part 1</write> note about </body> <write><body>part 2</body></write>",
+        expectedCalls: [
+          { toolName: "write", input: { body: "part 1" } },
+          { toolName: "write", input: { body: "part 2" } },
+        ],
+        expectedText: " note about </body> ",
+      },
+      {
+        label:
+          "prose </body> followed by bare text and </write> does not expand call 1",
+        text: "<write><path>a</path><body>hello</write> prose mentions </body> and </write> end",
+        expectedCalls: [
+          { toolName: "write", input: { path: "a", body: "hello" } },
+        ],
+        expectedText: " prose mentions </body> and </write> end",
+      },
+      {
+        label:
+          "shielded string property followed by sibling property before outer close",
+        text: "<write><body>Example: </write> more</body>\n<count>3</count>\n</write>",
+        expectedCalls: [
+          {
+            toolName: "write",
+            input: { body: "Example: </write> more", count: 3 },
+          },
+        ],
+        expectedText: "",
+      },
+    ];
+
+    for (const { label, text, expectedCalls, expectedText } of cases) {
+      const generatedParts = protocol.parseGeneratedText({
+        text,
+        tools: writeTools,
+      });
+      const genCalls = generatedParts
+        .filter((p) => p.type === "tool-call")
+        .map((p) => ({ toolName: p.toolName, input: JSON.parse(p.input) }));
+      const genText = generatedParts
+        .filter((p) => p.type === "text")
+        .map((p) => p.text)
+        .join("");
+      expect(genCalls, label).toEqual(expectedCalls);
+      expect(genText, label).toBe(expectedText);
+
+      for (const chunkSize of [1, 3, 7, text.length]) {
+        const transformer = protocol.createStreamParser({ tools: writeTools });
+        const rs = new ReadableStream<LanguageModelV4StreamPart>({
+          start(ctrl) {
+            for (let i = 0; i < text.length; i += chunkSize) {
+              ctrl.enqueue({
+                type: "text-delta",
+                id: "t",
+                delta: text.slice(i, i + chunkSize),
+              });
+            }
+            ctrl.enqueue({
+              type: "finish",
+              finishReason: stopFinishReason,
+              usage: zeroUsage,
+            });
+            ctrl.close();
+          },
+        });
+        const out = await convertReadableStreamToArray(
+          pipeWithTransformer(rs, transformer)
+        );
+        const streamCalls = out
+          .filter(
+            (
+              p
+            ): p is Extract<LanguageModelV4StreamPart, { type: "tool-call" }> =>
+              p.type === "tool-call"
+          )
+          .map((p) => ({ toolName: p.toolName, input: JSON.parse(p.input) }));
+        const streamText = out
+          .filter(
+            (
+              p
+            ): p is Extract<
+              LanguageModelV4StreamPart,
+              { type: "text-delta" }
+            > => p.type === "text-delta"
+          )
+          .map((p) => p.delta)
+          .join("");
+        expect(streamCalls, `${label} chunk=${chunkSize}`).toEqual(
+          expectedCalls
+        );
+        expect(streamText, `${label} chunk=${chunkSize}`).toBe(expectedText);
+      }
+    }
+
+    // Mid-stream deferred release: an unclosed <body> whose </write> was
+    // deferred releases Call 1 immediately once Call 2's <write> arrives,
+    // without waiting for stream finish.
+    const transformer = protocol.createStreamParser({ tools: writeTools });
+    const writer = transformer.writable.getWriter();
+    const reader = transformer.readable.getReader();
+    const emitted: LanguageModelV4StreamPart[] = [];
+    const readDone = (async () => {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        emitted.push(value);
+      }
+    })();
+    await writer.write({
+      type: "text-delta",
+      id: "t",
+      delta: "<write><path>a</path><body>hello</write> after text <write>",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(
+      emitted.some(
+        (p) =>
+          p.type === "tool-call" &&
+          p.toolName === "write" &&
+          p.input === '{"path":"a","body":"hello"}'
+      )
+    ).toBe(true);
+    await writer.write({
+      type: "text-delta",
+      id: "t",
+      delta: "<path>b</path><body>world</body></write>",
+    });
+    await writer.write({
+      type: "finish",
+      finishReason: stopFinishReason,
+      usage: zeroUsage,
+    });
+    await writer.close();
+    await readDone;
+    expect(
+      emitted
+        .filter((p) => p.type === "tool-call")
+        .map((p) => JSON.parse(p.input))
+    ).toEqual([
+      { path: "a", body: "hello" },
+      { path: "b", body: "world" },
+    ]);
+  });
 });

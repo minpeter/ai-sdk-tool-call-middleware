@@ -19,6 +19,35 @@ const COMMA_SPLIT_REGEX = /,\s*/;
 
 export type SchemaCoerceFn = (value: unknown, schema?: unknown) => unknown;
 
+function coerceXmlStringToArray(
+  s: string,
+  prefixItems: unknown[] | undefined,
+  itemsSchema: unknown,
+  coerceValue: SchemaCoerceFn
+): unknown {
+  if (!s.startsWith("<")) {
+    return null;
+  }
+  const xmlChildren = parseXmlChildrenValue(s);
+  const itemsType = getSchemaType(itemsSchema);
+  if (
+    !(
+      xmlChildren &&
+      (Object.hasOwn(xmlChildren, "item") ||
+        itemsType === "object" ||
+        itemsType === "array")
+    )
+  ) {
+    return null;
+  }
+  return coerceObjectToArray(
+    xmlChildren,
+    prefixItems,
+    itemsSchema,
+    coerceValue
+  );
+}
+
 export function coerceStringToArray(
   s: string,
   unwrapped: Record<string, unknown>,
@@ -47,19 +76,14 @@ export function coerceStringToArray(
       return coerceArrayItems(parsed);
     }
 
-    if (s.startsWith("<")) {
-      const xmlChildren = parseXmlChildrenValue(s);
-      if (xmlChildren) {
-        const coercedXml = coerceObjectToArray(
-          xmlChildren,
-          prefixItems,
-          itemsSchema,
-          coerceValue
-        );
-        if (coercedXml !== null) {
-          return coercedXml;
-        }
-      }
+    const coercedXml = coerceXmlStringToArray(
+      s,
+      prefixItems,
+      itemsSchema,
+      coerceValue
+    );
+    if (coercedXml !== null) {
+      return coercedXml;
     }
 
     const csv = s.includes("\n")

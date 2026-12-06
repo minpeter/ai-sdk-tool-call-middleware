@@ -20,6 +20,7 @@ import { findToolCallBoundaryOutsideRjsonSyntax } from "./call-boundary";
 import { recoverKnownToolCallsFromText } from "./call-parsing";
 import { tryRecoverNestedCallsAtFinish } from "./stream-finish-nested-recovery";
 import {
+  clearPendingToolInputProgressTimer,
   closeTextBlock,
   closeToolInput,
   emitResolvedToolCall,
@@ -485,6 +486,7 @@ export function createHermesStreamParser({
   >({
     transform(chunk, controller) {
       if (chunk.type === "finish") {
+        clearPendingToolInputProgressTimer(state);
         if (state.isInsideToolCall && state.hasDeferredToolCallScan) {
           runDeferredToolCallScanCatchUp({
             state,
@@ -561,6 +563,9 @@ export function createHermesStreamParser({
         toolCallResolver
       );
       scheduleNextToolCallScan(state, toolCallStart, toolCallEnd);
+    },
+    flush() {
+      clearPendingToolInputProgressTimer(state);
     },
   });
 }

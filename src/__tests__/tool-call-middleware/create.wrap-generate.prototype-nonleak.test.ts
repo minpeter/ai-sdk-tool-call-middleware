@@ -11,6 +11,7 @@ import { hermesProtocol } from "../../core/protocols/hermes/protocol";
 import { morphXmlProtocol } from "../../core/protocols/morph-xml/protocol";
 import type { TCMProtocol } from "../../core/protocols/protocol-interface";
 import { yamlXmlProtocol } from "../../core/protocols/yaml-xml/protocol";
+import { toolCallInputHasPrototypeSensitiveKey } from "../../core/utils/security/prototype-sensitive-keys";
 import { originalToolsSchema } from "../../core/utils/transport/provider-options";
 import { createToolMiddleware } from "../../tool-call-middleware";
 import { stopFinishReason, zeroUsage } from "../test-helpers";
@@ -354,5 +355,17 @@ describe("createToolMiddleware wrapGenerate prototype-sensitive non-leak", () =>
       toolName: "get_weather",
       input: '{"city":"Busan"}',
     });
+  });
+
+  it("detects multi-layer JSON Unicode into XML entity prototype-sensitive keys", () => {
+    const layeredPayloads = [
+      '{"a":"\\u005cu0026#x5f;_proto__: 1"}',
+      '{"a":"<\\u005cu0026#x5f;_proto__>1</\\u005cu0026#x5f;_proto__>"}',
+      '{"a":"\\u005cu005cu0026#x5f;_proto__: 1"}',
+      '{"a":"\\u005cu005cu005cu0026#x5f;_proto__: 1"}',
+    ];
+    for (const payload of layeredPayloads) {
+      expect(toolCallInputHasPrototypeSensitiveKey(payload)).toBe(true);
+    }
   });
 });

@@ -273,13 +273,18 @@ export function createQwenStreamCallConsumption({
     }
 
     if (!closeMatch) {
+      const preParseBuffer = callState.buffer;
       callState.buffer = parseStreamingCallContent(
         controller,
         callState,
         callState.buffer,
         false
       );
-      noBoundaryBuffers.set(callState, callState.buffer);
+      if (callState.buffer === preParseBuffer) {
+        noBoundaryBuffers.set(callState, callState.buffer);
+      } else {
+        noBoundaryBuffers.delete(callState);
+      }
       scheduleNextScan(callState);
       return { done: false, remainder: "" };
     }

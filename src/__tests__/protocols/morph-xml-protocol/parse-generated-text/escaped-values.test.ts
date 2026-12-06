@@ -297,4 +297,28 @@ describe("morph-xml escaped values: raw values and CDATA stay as written", () =>
       }
     );
   });
+
+  it("decodes XML-escaped string items inside anyOf array unions", async () => {
+    const unionArrayTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "filter_rules",
+      inputSchema: {
+        type: "object",
+        properties: {
+          items: {
+            anyOf: [
+              { type: "array", items: { type: "string" }, maxItems: 2 },
+              { type: "array", items: { type: "string" }, minItems: 3 },
+            ],
+          },
+        },
+        required: ["items"],
+      },
+    };
+    await expectSameInBothModes(
+      "<filter_rules><items><item>a &gt;= b</item><item>c &lt;= d</item></items></filter_rules>",
+      [unionArrayTool],
+      { items: ["a >= b", "c <= d"] }
+    );
+  });
 });

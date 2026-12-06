@@ -433,10 +433,15 @@ function stringLeafHasPrototypeSensitiveYamlKeyText(text: string): boolean {
   return mappingKeys.length > 1;
 }
 
+const XML_AMP_ENTITY_REGEX = /&amp;/i;
+
 function mayContainPrototypeSensitiveKeyText(text: string): boolean {
   const decoded = decodeStructuredTextEscapes(text);
   return (
-    PROTOTYPE_SENSITIVE_WORD_REGEX.test(decoded) || decoded.includes("\\u")
+    PROTOTYPE_SENSITIVE_WORD_REGEX.test(decoded) ||
+    decoded.includes("\\u") ||
+    decoded.includes("&#") ||
+    XML_AMP_ENTITY_REGEX.test(decoded)
   );
 }
 

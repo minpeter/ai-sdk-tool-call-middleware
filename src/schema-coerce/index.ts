@@ -300,7 +300,8 @@ function resolveAcyclicNullableBranch(u: Record<string, unknown>): unknown {
 /** Null handling for a schema that allows null, or NOT_NULLABLE to go on. */
 function coerceNullable(
   value: unknown,
-  u: Record<string, unknown>
+  u: Record<string, unknown>,
+  seen: Set<object>
 ): unknown | typeof NOT_NULLABLE {
   if (!schemaAllowsNull(u)) {
     return NOT_NULLABLE;
@@ -312,7 +313,12 @@ function coerceNullable(
   if (typeof value === "string" && isNullText(value, branch ?? u)) {
     return null;
   }
-  return branch === undefined ? NOT_NULLABLE : coerceBySchema(value, branch);
+  if (branch === undefined || branch === u) {
+    return NOT_NULLABLE;
+  }
+  const nextSeen = new Set(seen);
+  nextSeen.add(u);
+  return coerceBySchemaInternal(value, branch, nextSeen);
 }
 
 export function coerceBySchema(value: unknown, schema?: unknown): unknown {
@@ -370,7 +376,11 @@ function coerceBySchemaInternal(
     return value;
   }
 
-  const nullable = coerceNullable(value, unwrapped as Record<string, unknown>);
+  const nullable = coerceNullable(
+    value,
+    unwrapped as Record<string, unknown>,
+    seen
+  );
   if (nullable !== NOT_NULLABLE) {
     return nullable;
   }

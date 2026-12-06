@@ -7,6 +7,7 @@ import {
 import { isStringOrNullableStringSchema } from "../../../schema-coerce/nullable";
 import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
 import { toolCallInputHasSchemaAwarePrototypeSensitiveValue } from "../../utils/coercion/tool-call-coercion";
+import { exceedsToolCallJsonNestingDepth } from "../../utils/security/json-nesting-depth";
 import {
   hasPrototypeSensitiveStructuralKey,
   isPrototypeSensitiveArgumentKey,
@@ -15,7 +16,6 @@ import type { Glm5StringBoundaryNormalization } from "./call-types";
 
 const LEADING_LAYOUT_RE = /^\r?\n[ \t]*/;
 const TRAILING_LAYOUT_RE = /\r?\n[ \t]*$/;
-const TRAILING_WHITESPACE_RE = /[ \t\r\n]+$/;
 const BARE_CODE_REFERENCE_RE =
   /^[A-Za-z_$][\w$]*(?:(?:\.[A-Za-z_$][\w$]*)|(?:\[(?:\d+|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\])|(?:\(\)))*$/;
 const PROTOTYPE_REFERENCE_SEGMENT_RE =
@@ -63,6 +63,19 @@ function removeTrailingHighSurrogate(value: string): string {
   return last >= 0xd8_00 && last <= 0xdb_ff ? value.slice(0, -1) : value;
 }
 
+function trimTrailingAsciiWhitespace(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 export function normalizeGlm5StringValue(options: {
   complete: boolean;
   mode: Glm5StringBoundaryNormalization;
@@ -74,7 +87,7 @@ export function normalizeGlm5StringValue(options: {
     value = value.replace(LEADING_LAYOUT_RE, "");
     value = complete
       ? value.replace(TRAILING_LAYOUT_RE, "")
-      : value.replace(TRAILING_WHITESPACE_RE, "");
+      : trimTrailingAsciiWhitespace(value);
   }
   return complete ? value : removeTrailingHighSurrogate(value);
 }
@@ -231,6 +244,9 @@ function parseStructuredGlm5Value(
   propertySchema: unknown,
   allowRelaxedContainer = false
 ): ParsedGlm5Value {
+  if (exceedsToolCallJsonNestingDepth(value)) {
+    return { ok: false };
+  }
   try {
     const parsed = parseRJSON(value, STRICT_JSON_OPTIONS);
     return finalizeStructuredGlm5Value(parsed, propertySchema);

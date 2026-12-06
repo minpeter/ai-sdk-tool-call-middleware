@@ -3,6 +3,10 @@ import { extractToolNames } from "../../utils/primitives/protocol-utils";
 import { tryRepairXmlSelfClosingRootWithBody } from "../../utils/xml/xml-root-repair";
 import { findLinePrefixedToolCalls } from "./line-prefixed-tool-call";
 import { getTopLevelStrictStringPropertyNames } from "./schema-introspection";
+import {
+  buildMatchedStringPropEnds,
+  getShieldedStringPropEnd,
+} from "./string-prop-shielding";
 import { consumeWhitespace, nextTagToken } from "./xml-tag-token-scanner";
 
 export interface FoundXmlToolCall {
@@ -97,87 +101,6 @@ function appendUnclosedTrailingCandidate(
   }
 }
 
-type TagToken = ReturnType<typeof nextTagToken>;
-
-function recordStringPropTag(
-  tok: Exclude<TagToken, { kind: "eof" } | { kind: "special" }>,
-  stacks: Map<string, number[]>,
-  matchedCloseEnd: Map<number, number>
-): void {
-  if (tok.kind === "open" && !tok.selfClosing) {
-    let stack = stacks.get(tok.name);
-    if (!stack) {
-      stack = [];
-      stacks.set(tok.name, stack);
-    }
-    stack.push(tok.start);
-    return;
-  }
-  if (tok.kind === "close") {
-    const openStart = stacks.get(tok.name)?.pop();
-    if (openStart !== undefined) {
-      matchedCloseEnd.set(openStart, tok.nextPos);
-    }
-  }
-}
-
-function buildMatchedStringPropEnds(
-  text: string,
-  toolName: string,
-  stringProps: ReadonlySet<string>
-): { lastToolCloseStart: number; matchedCloseEnd: Map<number, number> } {
-  const stacks = new Map<string, number[]>();
-  const matchedCloseEnd = new Map<number, number>();
-  let lastToolCloseStart = -1;
-  let pos = 0;
-
-  while (pos < text.length) {
-    const tok = nextTagToken(text, pos);
-    if (tok.kind === "eof") {
-      break;
-    }
-    pos = tok.nextPos;
-    if (tok.kind === "special") {
-      continue;
-    }
-    if (tok.kind === "close" && tok.name === toolName) {
-      lastToolCloseStart = tok.start;
-    }
-    if (stringProps.has(tok.name)) {
-      recordStringPropTag(tok, stacks, matchedCloseEnd);
-    }
-  }
-
-  return { lastToolCloseStart, matchedCloseEnd };
-}
-
-function getShieldedStringPropEnd(
-  propIndex: {
-    lastToolCloseStart: number;
-    matchedCloseEnd: Map<number, number>;
-  } | null,
-  stringProps: ReadonlySet<string> | null | undefined,
-  openDepth: number,
-  tok: TagToken
-): number | undefined {
-  if (
-    !(
-      propIndex &&
-      openDepth === 1 &&
-      tok.kind === "open" &&
-      !tok.selfClosing &&
-      stringProps?.has(tok.name)
-    )
-  ) {
-    return undefined;
-  }
-  const propCloseEnd = propIndex.matchedCloseEnd.get(tok.start);
-  return propCloseEnd !== undefined &&
-    propCloseEnd <= propIndex.lastToolCloseStart
-    ? propCloseEnd
-    : undefined;
-}
-
 function handleCloseToolToken(options: {
   nestedClosed: FoundXmlToolCall[];
   openStack: OpenToolFrame[];
@@ -225,7 +148,10 @@ function findToolCallsForName(
   const openStack: OpenToolFrame[] = [];
   let nestedClosed: FoundXmlToolCall[] = [];
   const propIndex =
-    stringProps && stringProps.size > 0 && text.includes(`/${toolName}`)
+    stringProps &&
+    stringProps.size > 0 &&
+    text.includes(toolName) &&
+    text.includes("</")
       ? buildMatchedStringPropEnds(text, toolName, stringProps)
       : null;
   let pos = 0;

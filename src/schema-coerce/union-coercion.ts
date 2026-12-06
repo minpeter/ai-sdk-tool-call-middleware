@@ -232,7 +232,11 @@ function scoreBranchMatch(value: unknown, branch: unknown, depth = 0): number {
   return ("type" in s ? 3 : 0) + structScore + combScore;
 }
 
-function branchAcceptsRawString(value: string, branch: unknown): boolean {
+function branchAcceptsRawString(
+  value: string,
+  branch: unknown,
+  seen = new Set<object>()
+): boolean {
   const unwrapped = unwrapJsonSchema(branch);
   if (unwrapped === false || isNullOnlySchema(unwrapped)) {
     return false;
@@ -244,14 +248,37 @@ function branchAcceptsRawString(value: string, branch: unknown): boolean {
     return false;
   }
   const s = asRecord(unwrapped);
-  if (!s) {
+  if (!s || seen.has(s)) {
     return true;
   }
+  const nextSeen = new Set(seen);
+  nextSeen.add(s);
   if ("const" in s) {
     return s.const === value;
   }
   if (Array.isArray(s.enum)) {
     return s.enum.includes(value);
+  }
+  if (
+    Array.isArray(s.allOf) &&
+    s.allOf.length > 0 &&
+    !s.allOf.every((candidate) =>
+      branchAcceptsRawString(value, candidate, nextSeen)
+    )
+  ) {
+    return false;
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const list = s[key];
+    if (
+      Array.isArray(list) &&
+      list.length > 0 &&
+      !list.some((candidate) =>
+        branchAcceptsRawString(value, candidate, nextSeen)
+      )
+    ) {
+      return false;
+    }
   }
   return true;
 }

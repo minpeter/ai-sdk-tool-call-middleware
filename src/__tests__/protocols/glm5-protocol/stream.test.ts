@@ -684,6 +684,32 @@ describe("glm5Protocol streaming lifecycle", () => {
     expect(onError).toHaveBeenCalled();
   });
 
+  it("enforces an explicit nesting depth limit (> 256) deterministically in generate and stream", async () => {
+    const deepArray = `${"[".repeat(300)}0${"]".repeat(300)}`;
+    const text =
+      "<tool_call>aggregate<arg_key>items</arg_key><arg_value>[1]</arg_value>" +
+      `<arg_key>config</arg_key><arg_value>${deepArray}</arg_value></tool_call>`;
+    const protocol = glm5Protocol();
+    const generated = protocol.parseGeneratedText({ text, tools: glm5Tools });
+    expect(generated.some((part) => part.type === "tool-call")).toBe(false);
+
+    const onError = vi.fn();
+    const output = await runProtocolTextDeltaStream({
+      protocol,
+      tools: glm5Tools,
+      chunks: [
+        "<tool_call>aggregate<arg_key>items</arg_key><arg_value>[1]</arg_value>",
+        `<arg_key>config</arg_key><arg_value>${deepArray}</arg_value></tool_call>`,
+      ],
+      options: { onError },
+    });
+    const timeline = extractToolInputTimeline(output);
+    expect(output.some((part) => part.type === "tool-call")).toBe(false);
+    expect(timeline.starts.length).toBe(timeline.ends.length);
+    expect(output.at(-1)?.type).toBe("finish");
+    expect(onError).toHaveBeenCalled();
+  });
+
   it("keeps stream/non-stream parity across structural delimiter pairs", async () => {
     const tokens = [
       "plain",

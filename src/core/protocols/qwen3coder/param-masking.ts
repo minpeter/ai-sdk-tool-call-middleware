@@ -1,6 +1,7 @@
 import { unescapeXml } from "../../../shared/xml-escape";
 import {
   isAsciiWhitespace,
+  QWEN3CODER_TOOL_PARSER_CALL_TAG_NAMES,
   QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES,
   skipAsciiWhitespace,
   toLowerCaseSameLength,
@@ -15,12 +16,15 @@ import {
 interface OpenParamFrame {
   contentStart: number;
   isNamed: boolean;
+  nestedCallDepth: number;
   paramNameLower: string | null;
+  sawUnmatchedCallClose: boolean;
 }
 
-function readParamTagName(
+function readKnownTagName(
   lower: string,
-  nameStart: number
+  nameStart: number,
+  allowedNames: ReadonlySet<string>
 ): { nameEnd: number; tagName: string } | null {
   let i = nameStart;
   while (i < lower.length) {
@@ -31,9 +35,32 @@ function readParamTagName(
     i += 1;
   }
   const tagName = lower.slice(nameStart, i);
-  return QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES.has(tagName)
-    ? { nameEnd: i, tagName }
-    : null;
+  return allowedNames.has(tagName) ? { nameEnd: i, tagName } : null;
+}
+
+function readParamTagName(
+  lower: string,
+  nameStart: number
+): { nameEnd: number; tagName: string } | null {
+  return readKnownTagName(
+    lower,
+    nameStart,
+    QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES
+  );
+}
+
+function tryReadCallCloseEnd(lower: string, afterSlash: number): number | null {
+  const nameStart = skipAsciiWhitespace(lower, afterSlash);
+  const parsed = readKnownTagName(
+    lower,
+    nameStart,
+    QWEN3CODER_TOOL_PARSER_CALL_TAG_NAMES
+  );
+  if (!parsed) {
+    return null;
+  }
+  const gt = skipAsciiWhitespace(lower, parsed.nameEnd);
+  return lower[gt] === ">" ? gt + 1 : null;
 }
 
 function extractNamedParamLower(
@@ -123,8 +150,40 @@ function pushOpenParamFrame(
   stack.push({
     contentStart,
     isNamed: paramNameLower !== null,
+    nestedCallDepth: 0,
     paramNameLower,
+    sawUnmatchedCallClose: false,
   });
+}
+
+function noteCallCloseInOpenParams(
+  stacks: Map<string, OpenParamFrame[]>
+): void {
+  for (const stack of stacks.values()) {
+    for (const frame of stack) {
+      if (frame.nestedCallDepth > 0) {
+        frame.nestedCallDepth -= 1;
+      } else {
+        frame.sawUnmatchedCallClose = true;
+      }
+    }
+  }
+}
+
+function noteCallOpenInOpenParams(stacks: Map<string, OpenParamFrame[]>): void {
+  for (const [tagName, stack] of stacks.entries()) {
+    const kept: OpenParamFrame[] = [];
+    for (const frame of stack) {
+      if (frame.sawUnmatchedCallClose) {
+        continue;
+      }
+      frame.nestedCallDepth += 1;
+      kept.push(frame);
+    }
+    if (kept.length !== stack.length) {
+      stacks.set(tagName, kept);
+    }
+  }
 }
 
 function appendUnclosedParamSpans(
@@ -141,6 +200,18 @@ function appendUnclosedParamSpans(
   }
 }
 
+function stripUnmatchedTrailingQuote(nameLower: string): string | null {
+  if (
+    nameLower.length > 1 &&
+    (nameLower.endsWith('"') || nameLower.endsWith("'")) &&
+    !nameLower.startsWith('"') &&
+    !nameLower.startsWith("'")
+  ) {
+    return nameLower.slice(0, -1);
+  }
+  return null;
+}
+
 function matchesOpenParamClose(
   top: OpenParamFrame | undefined,
   closeParamNameLower: string | null,
@@ -149,12 +220,17 @@ function matchesOpenParamClose(
   if (closeParamNameLower === null) {
     return true;
   }
-  return (
-    top !== undefined &&
-    top.paramNameLower !== null &&
-    (closeParamNameLower === top.paramNameLower ||
-      closeParamNameLower === tagName)
-  );
+  if (top === undefined || top.paramNameLower === null) {
+    return false;
+  }
+  if (
+    closeParamNameLower === top.paramNameLower ||
+    closeParamNameLower === tagName
+  ) {
+    return true;
+  }
+  const stripped = stripUnmatchedTrailingQuote(top.paramNameLower);
+  return stripped !== null && closeParamNameLower === stripped;
 }
 
 function advanceParamScanAt(
@@ -171,6 +247,11 @@ function advanceParamScanAt(
   if (lower[i] === "/") {
     const closed = tryReadParamCloseEnd(lower, i + 1);
     if (!closed) {
+      const callCloseEnd = tryReadCallCloseEnd(lower, i + 1);
+      if (callCloseEnd !== null) {
+        noteCallCloseInOpenParams(stacks);
+        return callCloseEnd;
+      }
       return lt + 1;
     }
     const stack = stacks.get(closed.tagName);
@@ -192,7 +273,27 @@ function advanceParamScanAt(
 
   const parsedOpen = readParamTagName(lower, i);
   if (!parsedOpen) {
-    return lt + 1;
+    const callOpen = readKnownTagName(
+      lower,
+      i,
+      QWEN3CODER_TOOL_PARSER_CALL_TAG_NAMES
+    );
+    if (!callOpen) {
+      return lt + 1;
+    }
+    const callOpenEnd = findTagEndIndex(maskedText, lt);
+    if (callOpenEnd === null) {
+      return lt + 1;
+    }
+    if (
+      !maskedText
+        .slice(lt, callOpenEnd + 1)
+        .trimEnd()
+        .endsWith("/>")
+    ) {
+      noteCallOpenInOpenParams(stacks);
+    }
+    return callOpenEnd + 1;
   }
   const openEnd = findTagEndIndex(maskedText, lt);
   if (openEnd === null) {
@@ -260,7 +361,9 @@ export function classifyNamelessCallChildNameStart(
   if (trimmed.length === 0) {
     return "partial";
   }
-  const lower = trimmed.toLowerCase();
+  const lower = trimmed.startsWith("<")
+    ? `<${trimmed.slice(1).trimStart().toLowerCase()}`
+    : trimmed.toLowerCase();
   return NAMELESS_CALL_CHILD_NAME_PARTIAL_PREFIXES.some((prefix) =>
     prefix.startsWith(lower)
   )
