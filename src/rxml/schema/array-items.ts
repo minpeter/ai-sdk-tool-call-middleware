@@ -179,12 +179,15 @@ function jsonMatchesContainer(
 /**
  * Top-level array/object properties written as JSON text, such as
  * `<edits>[{"oldText": "…"}]</edits>`: when the element holds a JSON value of
- * the schema's type and nothing else, that value is used as is, with no XML
- * processing of its contents (markup, entities and CDATA inside its strings
- * stay as written). Returns those values and the XML with each extracted
- * element replaced by a self-closing `<name/>` placeholder in place so
- * top-level property order stays stable across streaming progress snapshots
- * without colliding with default HTML void tags (`meta`, `link`, `input`, …).
+ * the schema's type and nothing else, that value is parsed as JSON directly.
+ * Markup, CDATA, and raw JSON entities stay as written, except when the JSON
+ * text itself uses XML angle-bracket escaping (`&lt;` or `&gt;`) with no bare
+ * `<` or `&`, in which case XML text entities (`&lt;`, `&gt;`, `&amp;`) inside
+ * string values are decoded in a single pass. Returns those values and the XML
+ * with each extracted element replaced by a self-closing `<name/>` placeholder
+ * in place so top-level property order stays stable across streaming progress
+ * snapshots without colliding with default HTML void tags (`meta`, `link`,
+ * `input`, …).
  */
 export function extractJsonContainerProperties(
   xml: string,

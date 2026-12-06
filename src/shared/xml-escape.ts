@@ -126,6 +126,8 @@ export function unescapeXml(text: string): string {
 const XML_ENTITY_AT_REGEX = /&(?:#(?:x[0-9a-fA-F]+|\d+)|lt|gt|quot|apos|amp);/y;
 const XML_ENTITY_PREFIX_REGEX =
   /^&(?:#(?:x[0-9a-fA-F]*|\d*)|l|lt|g|gt|q|qu|quo|quot|a|ap|apo|apos|am|amp)?$/;
+const XML_ANGLE_ENTITY_REGEX = /&(?:lt|gt);/;
+const XML_TEXT_ENTITY_REGEX = /&(lt|gt|amp);/g;
 
 /**
  * Whether `text` has an `&` that does not start an entity. In a value still
@@ -187,4 +189,42 @@ export function stableFullyXmlEscapedPrefix(partial: string): string {
     return partial;
   }
   return partial.slice(0, firstAmp);
+}
+
+/**
+ * True when `text` has at least one XML angle-bracket entity (`&lt;` or `&gt;`)
+ * and no bare `<` or bare `&`. Used to detect inline JSON inside XML elements
+ * where an XML-aware model escaped `<`/`>`/`&` to keep the enclosing XML valid,
+ * while leaving raw JSON (and literal `&amp;`/`&quot;`/`&#...;` without angle
+ * escaping) untouched.
+ */
+export function isXmlAngleEscapedText(text: string): boolean {
+  return (
+    XML_ANGLE_ENTITY_REGEX.test(text) &&
+    !text.includes("<") &&
+    !hasBareAmpersand(text, false)
+  );
+}
+
+/**
+ * Single-pass decode of XML character-data text entities (`&lt;`, `&gt;`,
+ * `&amp;`). Leaves `&quot;`, `&apos;`, and numeric references untouched and
+ * never double-decodes `&amp;lt;`.
+ */
+export function decodeXmlTextEntities(text: string): string {
+  if (!text.includes("&")) {
+    return text;
+  }
+  return text.replace(
+    XML_TEXT_ENTITY_REGEX,
+    (_match: string, named: string) => {
+      if (named === "lt") {
+        return "<";
+      }
+      if (named === "gt") {
+        return ">";
+      }
+      return "&";
+    }
+  );
 }
