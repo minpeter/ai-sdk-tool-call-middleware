@@ -4,10 +4,12 @@ import { describe, expect, it } from "vitest";
 import { editTool, runGenerate, runStream } from "../parity-helpers";
 
 /**
- * Models (Kimi, live) put an array parameter as JSON text inside its element:
- * `<edits>[{"oldText":"…","newText":"…"}]</edits>`. When the element holds a
- * JSON value of the schema's type and nothing else, that value is used as is:
- * markup, CDATA and entities inside its strings are not touched.
+ * Models (Kimi, Gemini, DeepSeek, live) put an array or object parameter as
+ * JSON text inside its element: `<edits>[{"oldText":"…","newText":"…"}]</edits>`.
+ * Raw JSON is used as is (markup, CDATA, and literal entities are not touched).
+ * When an XML-aware model escapes `<`/`>` inside inline JSON (`&lt;`, `&gt;`)
+ * with no bare `<` or bare `&` anywhere in the JSON element, XML text entities
+ * (`&lt;`, `&gt;`, `&amp;`) inside string values are decoded in a single pass.
  */
 
 const live = JSON.parse(
@@ -110,5 +112,165 @@ describe("morph-xml: JSON inside an array/object element", () => {
       [editTool],
       [{ path: "src/sort.js", edits: [{ oldText: "[1]", newText: "{}" }] }]
     );
+  });
+
+  it("decodes XML text entities inside angle-escaped inline JSON (Gemini/Kimi/DeepSeek live)", async () => {
+    const queryTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "run_query",
+      inputSchema: {
+        type: "object",
+        properties: {
+          target: {
+            anyOf: [
+              {
+                type: "object",
+                properties: {
+                  kind: { const: "sql" },
+                  sql: { type: "string" },
+                },
+                required: ["kind", "sql"],
+              },
+              {
+                type: "object",
+                properties: {
+                  kind: { const: "id" },
+                  id: { type: "integer" },
+                },
+                required: ["kind", "id"],
+              },
+            ],
+          },
+          filters: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                field: { type: "string" },
+                op: { type: "string" },
+                value: { type: "string" },
+              },
+            },
+          },
+        },
+        required: ["target", "filters"],
+      },
+    };
+
+    const expected = [
+      {
+        target: {
+          kind: "sql",
+          sql: "SELECT id FROM users WHERE age >= 20 AND role <> 'guest'",
+        },
+        filters: [{ field: "active", op: "=", value: "true" }],
+      },
+    ];
+
+    const cases = [
+      // Fully angle-escaped (&gt; and &lt;&gt;) — Gemini 4 Carbon / K-EXAONE / AgnesAI
+      `<run_query>
+  <target>{"kind": "sql", "sql": "SELECT id FROM users WHERE age &gt;= 20 AND role &lt;&gt; 'guest'"}</target>
+  <filters>[{"field": "active", "op": "=", "value": "true"}]</filters>
+</run_query>`,
+      // Minimal < escaping (raw >=, escaped &lt;>) — Kimi / DeepSeek
+      `<run_query>
+  <target>{"kind":"sql","sql":"SELECT id FROM users WHERE age >= 20 AND role &lt;> 'guest'"}</target>
+  <filters>[{"field":"active","op":"=","value":"true"}]</filters>
+</run_query>`,
+    ];
+
+    for (const raw of cases) {
+      await expectBothModes(
+        raw,
+        [queryTool],
+        expected,
+        [1, 2, 3, 5, 7, 16, 100_000]
+      );
+      for (const chunkSize of [1, 3, 7, 100_000]) {
+        const streamed = await runStream(raw, [queryTool], chunkSize);
+        for (const [id, input] of Object.entries(streamed.inputs)) {
+          expect(streamed.deltas[id] ?? "").toBe(input);
+        }
+        expect(streamed.errors).toEqual([]);
+      }
+    }
+  });
+
+  it("decodes &lt;, &gt;, &amp; in a single pass across nested JSON strings without double-decoding", async () => {
+    const raw = `<edit>
+  <path>src/check.js</path>
+  <edits>[{"oldText":"a &lt; b &amp;&amp; c &gt; d","newText":"&amp;lt;b&amp;gt; &amp; &quot;q&quot; &#39;x&#39;"}]</edits>
+</edit>`;
+    await expectBothModes(
+      raw,
+      [editTool],
+      [
+        {
+          path: "src/check.js",
+          edits: [
+            {
+              oldText: "a < b && c > d",
+              newText: "&lt;b&gt; & &quot;q&quot; &#39;x&#39;",
+            },
+          ],
+        },
+      ]
+    );
+  });
+
+  it("preserves literal &amp;, &quot;, &apos;, and numeric refs when no angle entity is present", async () => {
+    const options = {
+      template: "&amp; &quot;ok&quot; &apos;x&apos; &#39;y&#39;",
+      depth: 1,
+    };
+    await expectBothModes(
+      `<configure>\n<name>x</name>\n<options>${JSON.stringify(options)}</options>\n</configure>`,
+      [configTool],
+      [{ name: "x", options }]
+    );
+  });
+
+  it("keeps the whole JSON element raw when any bare < or bare & appears in it", async () => {
+    const mixedLt = [{ oldText: "x &lt; y", newText: "<b>raw</b>" }];
+    await expectBothModes(
+      editCall(JSON.stringify(mixedLt)),
+      [editTool],
+      [{ path: "src/sort.js", edits: mixedLt }]
+    );
+
+    const mixedAmp = [{ oldText: "x &lt; y", newText: "AT&T" }];
+    await expectBothModes(
+      editCall(JSON.stringify(mixedAmp)),
+      [editTool],
+      [{ path: "src/sort.js", edits: mixedAmp }]
+    );
+  });
+
+  it("never mutates object keys or invokes prototype setters when decoding JSON string leaves", async () => {
+    const recordTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "set_map",
+      inputSchema: {
+        type: "object",
+        properties: {
+          entries: {
+            type: "object",
+            additionalProperties: { type: "string" },
+          },
+        },
+        required: ["entries"],
+      },
+    };
+    const raw = `<set_map><entries>{"a&lt;b":"x &lt; y"}</entries></set_map>`;
+    await expectBothModes(
+      raw,
+      [recordTool],
+      [{ entries: { "a&lt;b": "x < y" } }]
+    );
+
+    const protoRaw = `<set_map><entries>{"__proto__":"&lt;safe&gt;"}</entries></set_map>`;
+    runGenerate(protoRaw, [recordTool]);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });

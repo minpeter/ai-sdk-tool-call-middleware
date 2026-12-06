@@ -7,6 +7,10 @@
  * cannot start a tag (`a < b`, `<3`, `<|x|>`) is text.
  */
 
+import {
+  decodeXmlTextEntities,
+  isXmlAngleEscapedText,
+} from "../../shared/xml-escape";
 import { xmlNameEndAt } from "../../shared/xml-name";
 
 interface TopLevelElement {
@@ -220,6 +224,58 @@ function jsonValueEnd(xml: string, start: number, onStep?: () => void): number {
   return -1;
 }
 
+function decodeJsonArrayItems(items: unknown[], stack: unknown[]): void {
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (typeof item === "string") {
+      items[i] = decodeXmlTextEntities(item);
+    } else if (typeof item === "object" && item !== null) {
+      stack.push(item);
+    }
+  }
+}
+
+function decodeJsonRecordValues(
+  record: Record<string, unknown>,
+  stack: unknown[]
+): void {
+  for (const key of Object.keys(record)) {
+    const item = record[key];
+    if (typeof item === "string") {
+      const decoded = decodeXmlTextEntities(item);
+      if (decoded !== item) {
+        Object.defineProperty(record, key, {
+          configurable: true,
+          enumerable: true,
+          value: decoded,
+          writable: true,
+        });
+      }
+    } else if (typeof item === "object" && item !== null) {
+      stack.push(item);
+    }
+  }
+}
+
+function decodeXmlTextEntitiesInJsonValue(value: unknown): unknown {
+  if (typeof value === "string") {
+    return decodeXmlTextEntities(value);
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (Array.isArray(current)) {
+      decodeJsonArrayItems(current, stack);
+    } else if (typeof current === "object" && current !== null) {
+      decodeJsonRecordValues(current as Record<string, unknown>, stack);
+    }
+  }
+  return value;
+}
+
 /**
  * The element's JSON content when it is a JSON array or object and nothing
  * else (besides whitespace) before the closing tag.
@@ -244,9 +300,13 @@ function readJsonContent(
   if (end === -1) {
     return null;
   }
+  const rawJson = xml.slice(jsonStart, jsonEnd);
   try {
+    const parsed: unknown = JSON.parse(rawJson);
     return {
-      json: JSON.parse(xml.slice(jsonStart, jsonEnd)),
+      json: isXmlAngleEscapedText(rawJson)
+        ? decodeXmlTextEntitiesInJsonValue(parsed)
+        : parsed,
       contentEnd: closeStart,
       end,
     };

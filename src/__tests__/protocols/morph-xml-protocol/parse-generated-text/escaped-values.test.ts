@@ -234,16 +234,25 @@ describe("morph-xml escaped values: raw values and CDATA stay as written", () =>
     );
   });
 
-  it("keeps JSON written in an array element as written", async () => {
-    // JSON text is not a string value: entities inside its strings stay.
+  it("keeps raw JSON entities verbatim while decoding angle-escaped inline JSON", async () => {
+    // JSON without angle-entity escaping (or with bare `<` / `&`) stays verbatim.
+    await expectSameInBothModes(
+      '<edit><path>a.js</path><edits>[{"oldText": "a &amp; b", "newText": "<span>i &lt;= n</span>"}]</edits></edit>',
+      [editTool],
+      {
+        path: "a.js",
+        edits: [{ oldText: "a &amp; b", newText: "<span>i &lt;= n</span>" }],
+      }
+    );
+    // Inline JSON that XML-escaped `<`/`>` with no bare `<` or `&` decodes text entities.
     await expectSameInBothModes(
       '<edit><path>a.js</path><edits>[{"oldText": "i &lt; n", "newText": "i &lt;= n"}]</edits></edit>',
       [editTool],
-      { path: "a.js", edits: [{ oldText: "i &lt; n", newText: "i &lt;= n" }] }
+      { path: "a.js", edits: [{ oldText: "i < n", newText: "i <= n" }] }
     );
   });
 
-  it("decodes nested XML string leaves inside anyOf union objects while keeping JSON text raw", async () => {
+  it("decodes nested XML string leaves and angle-escaped inline JSON inside anyOf union objects", async () => {
     const queryTool: LanguageModelV4FunctionTool = {
       type: "function",
       name: "run_query",
@@ -292,7 +301,17 @@ describe("morph-xml escaped values: raw values and CDATA stay as written", () =>
       {
         target: {
           kind: "sql",
-          sql: "SELECT id FROM users WHERE role &lt;> 'guest'",
+          sql: "SELECT id FROM users WHERE role <> 'guest'",
+        },
+      }
+    );
+    await expectSameInBothModes(
+      '<run_query><target>{"kind":"sql","sql":"SELECT \'<tag>\' AND &amp;"}</target></run_query>',
+      [queryTool],
+      {
+        target: {
+          kind: "sql",
+          sql: "SELECT '<tag>' AND &amp;",
         },
       }
     );
