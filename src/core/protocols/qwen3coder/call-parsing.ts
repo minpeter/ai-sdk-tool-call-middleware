@@ -3,6 +3,7 @@ import { unescapeXml } from "../../../shared/xml-escape";
 import {
   buildSchemaParamNameMap,
   CALL_BLOCK_RE,
+  findLastToolCallCloseIndex,
   isAsciiWhitespace,
   isTagBoundaryChar,
   LEADING_CALL_CLOSE_TAG_RE,
@@ -112,7 +113,7 @@ function extractToolCallInnerXml(segment: string): {
 
   // Prefer the last closing tag to avoid early matches if nested content
   // includes a literal "</tool_call>" string.
-  const closeIndex = masked.lastIndexOf("</tool_call");
+  const closeIndex = findLastToolCallCloseIndex(masked);
   if (closeIndex === -1) {
     return null;
   }

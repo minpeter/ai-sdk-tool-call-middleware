@@ -89,10 +89,11 @@ export function createQwenStreamFinishReporting({
     const calls = parseQwen3CoderToolParserToolCallSegment(synthetic, tools, {
       atEnd: !closed,
     });
-    if (!calls || calls.length === 0 || calls.some((call) => call.truncated)) {
+    const completeCalls = calls?.filter((call) => !call.truncated);
+    if (!completeCalls || completeCalls.length === 0) {
       return false;
     }
-    const serializedCalls = serializeQwenToolParserCalls(calls, tools);
+    const serializedCalls = serializeQwenToolParserCalls(completeCalls, tools);
     if (!serializedCalls) {
       return false;
     }

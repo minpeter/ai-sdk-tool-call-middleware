@@ -451,4 +451,145 @@ describe.each(protocols)("%s fully escaped values", (_name, protocol) => {
       { toolName: "a>b", input: { x: "1" } },
     ]);
   });
+
+  it("handles allOf additionalProperties precedence, nested allOf, allOf JSON decoding, and strict rename monotonicity", async () => {
+    const complexTools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "calc",
+        inputSchema: {
+          type: "object",
+          additionalProperties: { type: "number" },
+          allOf: [
+            {
+              type: "object",
+              properties: { label: { type: "string" } },
+              additionalProperties: true,
+            },
+          ],
+        },
+      },
+      {
+        type: "function",
+        name: "nested",
+        inputSchema: {
+          type: "object",
+          additionalProperties: true,
+          allOf: [
+            {
+              type: "object",
+              properties: { a: { type: "string" } },
+              additionalProperties: false,
+              allOf: [
+                {
+                  type: "object",
+                  properties: { flag: { type: "boolean" } },
+                  required: ["flag"],
+                  additionalProperties: false,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        type: "function",
+        name: "arr_allof",
+        inputSchema: {
+          type: "object",
+          additionalProperties: true,
+          allOf: [
+            {
+              type: "object",
+              properties: {
+                items: { type: "array", items: { type: "string" } },
+              },
+              required: ["items"],
+              additionalProperties: false,
+            },
+          ],
+        },
+      },
+      {
+        type: "function",
+        name: "create_user",
+        inputSchema: {
+          type: "object",
+          properties: {
+            user_id: { type: "string" },
+            name: { type: "string" },
+          },
+          required: ["user_id", "name"],
+          additionalProperties: false,
+        },
+      },
+    ];
+
+    expect(
+      generateOutput(
+        protocol,
+        '<tool_call><function=arr_allof><parameter=items>["a &quot; b"]</parameter></function></tool_call>',
+        complexTools
+      ).calls
+    ).toEqual([{ toolName: "arr_allof", input: { items: ["a &quot; b"] } }]);
+
+    for (const [text, expected] of [
+      [
+        "<tool_call><function=calc><parameter=count>-42</parameter></function></tool_call>",
+        { count: -42 },
+      ],
+      [
+        "<tool_call><function=nested><parameter=flag>true</parameter></function></tool_call>",
+        { flag: true },
+      ],
+      [
+        "<tool_call><function=create_user><parameter=userId>alice</parameter><parameter=name>Alice</parameter></function></tool_call>",
+        { name: "Alice", user_id: "alice" },
+      ],
+    ] as const) {
+      const errors: string[] = [];
+      const stream = new ReadableStream<LanguageModelV4StreamPart>({
+        start(controller) {
+          controller.enqueue({ type: "text-start", id: "t1" });
+          for (const ch of text) {
+            controller.enqueue({ type: "text-delta", id: "t1", delta: ch });
+          }
+          controller.enqueue({ type: "text-end", id: "t1" });
+          controller.enqueue({
+            type: "finish",
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: {
+              inputTokens: {
+                total: 0,
+                noCache: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              outputTokens: { total: 0, text: 0, reasoning: 0 },
+            },
+          });
+          controller.close();
+        },
+      });
+      const parts: LanguageModelV4StreamPart[] = [];
+      const reader = stream
+        .pipeThrough(
+          protocol.createStreamParser({
+            tools: complexTools,
+            options: { onError: (m) => errors.push(m) },
+          })
+        )
+        .getReader();
+      while (true) {
+        const next = await reader.read();
+        if (next.done) {
+          break;
+        }
+        parts.push(next.value);
+      }
+      expect(errors, text).toEqual([]);
+      expect(joinedDeltas(parts), text).toBe(finalInput(parts));
+      expect(JSON.parse(finalInput(parts) ?? "{}"), text).toEqual(expected);
+    }
+  });
 });

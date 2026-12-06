@@ -528,4 +528,24 @@ describe("createStreamJsonRecoveryTransform name envelope inside prose", () => {
       expect(summarize(out)).toEqual({ calls: [], text });
     }
   });
+
+  it("recovers mid-block arguments-first JSON, single-quoted JSON, single-tool bare JSON, and Qwen function tags", async () => {
+    for (const call of [
+      '{"arguments":{"city":"Seoul"},"name":"get_weather"}',
+      "{'name':'get_weather','arguments':{'city':'Seoul'}}",
+      '{"city":"Seoul"}',
+      "<function=get_weather><parameter=city>Seoul</parameter></function>",
+    ]) {
+      for (const size of [1, 5, 1000]) {
+        const out = await run([
+          ...deltas(`Sure: ${call} done`, size),
+          finishPart,
+        ]);
+        expect(summarize(out), `${call} size=${size}`).toEqual({
+          calls: [{ city: "Seoul" }],
+          text: "Sure:  done",
+        });
+      }
+    }
+  });
 });

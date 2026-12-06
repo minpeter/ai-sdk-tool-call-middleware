@@ -65,28 +65,54 @@ function schemaReadsJsonText(schema: unknown, depth = 0): boolean {
   });
 }
 
+function collectTopLevelObjectSchemas(
+  schema: Record<string, unknown>,
+  seen = new Set<object>()
+): Record<string, unknown>[] {
+  if (seen.has(schema)) {
+    return [];
+  }
+  seen.add(schema);
+  const objects: Record<string, unknown>[] = [schema];
+  if (Array.isArray(schema.allOf)) {
+    for (const subSchema of schema.allOf) {
+      const unwrapped = unwrapJsonSchema(subSchema);
+      if (isRecord(unwrapped)) {
+        objects.push(...collectTopLevelObjectSchemas(unwrapped, seen));
+      }
+    }
+  }
+  return objects;
+}
+
 /** Mirrors the coercion's per-key schema lookup (coerceValueForKey). */
 function paramValueKind(
   schema: Record<string, unknown>,
   paramName: string
 ): Qwen3CoderParamValueKind {
   const declared: unknown[] = [];
-  const { properties } = schema;
-  if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
-    declared.push(properties[paramName]);
-  }
-  declared.push(
-    ...getPatternSchemasForKey(schema.patternProperties, paramName)
-  );
-  if (declared.length === 0) {
-    const additional = schema.additionalProperties;
-    if (typeof additional === "boolean") {
-      return "string";
+  const additionalSchemas: Record<string, unknown>[] = [];
+  let hasBooleanAdditional = false;
+  for (const obj of collectTopLevelObjectSchemas(schema)) {
+    const { properties } = obj;
+    if (isRecord(properties) && Object.hasOwn(properties, paramName)) {
+      declared.push(properties[paramName]);
     }
-    if (!isRecord(additional)) {
+    declared.push(...getPatternSchemasForKey(obj.patternProperties, paramName));
+    if (isRecord(obj.additionalProperties)) {
+      additionalSchemas.push(obj.additionalProperties);
+    } else if (typeof obj.additionalProperties === "boolean") {
+      hasBooleanAdditional = true;
+    }
+  }
+  if (declared.length === 0) {
+    if (additionalSchemas.length > 0) {
+      declared.push(...additionalSchemas);
+    } else if (hasBooleanAdditional) {
+      return "string";
+    } else {
       return "untyped";
     }
-    declared.push(additional);
   }
   return declared.some((propertySchema) => schemaReadsJsonText(propertySchema))
     ? "json"
@@ -170,26 +196,12 @@ function propertyPartialProgressMode(
   return isPlainStringSchemaRecord(u) ? "string" : "defer";
 }
 
-function collectTopLevelObjectSchemas(
-  schema: Record<string, unknown>
-): Record<string, unknown>[] {
-  const objects: Record<string, unknown>[] = [schema];
-  if (Array.isArray(schema.allOf)) {
-    for (const subSchema of schema.allOf) {
-      const unwrapped = unwrapJsonSchema(subSchema);
-      if (isRecord(unwrapped)) {
-        objects.push(unwrapped);
-      }
-    }
-  }
-  return objects;
-}
-
 function paramPartialProgressMode(
   schema: Record<string, unknown>,
   paramName: string
 ): Qwen3CoderPartialProgressMode {
   const declared: unknown[] = [];
+  const additionalSchemas: Record<string, unknown>[] = [];
   let hasBooleanAdditional = false;
   let hasStrictRequiredKeys = false;
   for (const obj of collectTopLevelObjectSchemas(schema)) {
@@ -205,7 +217,9 @@ function paramPartialProgressMode(
     ) {
       hasStrictRequiredKeys = true;
     }
-    if (typeof obj.additionalProperties === "boolean") {
+    if (isRecord(obj.additionalProperties)) {
+      additionalSchemas.push(obj.additionalProperties);
+    } else if (typeof obj.additionalProperties === "boolean") {
       hasBooleanAdditional = true;
     }
   }
@@ -215,19 +229,56 @@ function paramPartialProgressMode(
       // required property with a non-string schema (e.g. `userId` -> `user_id`).
       return "defer";
     }
-    const additional = schema.additionalProperties;
-    if (hasBooleanAdditional) {
+    if (additionalSchemas.length > 0) {
+      declared.push(...additionalSchemas);
+    } else if (hasBooleanAdditional) {
       return "string";
-    }
-    if (!isRecord(additional)) {
+    } else {
       return "untyped";
     }
-    declared.push(additional);
   }
   if (declared.length > 1) {
     return "defer";
   }
   return propertyPartialProgressMode(declared[0]);
+}
+
+/**
+ * True when `toolName` has a strict object schema (`additionalProperties: false`
+ * with `required` keys) and `argKeys` contains an undeclared key that
+ * `applyStrictRequiredKeyRename` could later rename/reorder once more keys
+ * arrive mid-stream.
+ */
+export function hasPendingStrictRenameCandidate(
+  toolName: string,
+  tools: LanguageModelV4FunctionTool[],
+  argKeys: string[]
+): boolean {
+  if (argKeys.length === 0) {
+    return false;
+  }
+  const tool = tools.find((t) => t.name === toolName);
+  const schema = unwrapJsonSchema(tool?.inputSchema);
+  if (!isRecord(schema)) {
+    return false;
+  }
+  const objects = collectTopLevelObjectSchemas(schema);
+  const strictObjects = objects.filter(
+    (obj) =>
+      obj.additionalProperties === false &&
+      Array.isArray(obj.required) &&
+      obj.required.length > 0
+  );
+  if (strictObjects.length === 0) {
+    return false;
+  }
+  return argKeys.some((key) =>
+    strictObjects.some(
+      (obj) =>
+        !(isRecord(obj.properties) && Object.hasOwn(obj.properties, key)) &&
+        getPatternSchemasForKey(obj.patternProperties, key).length === 0
+    )
+  );
 }
 
 const untypedPartialProgressMode: Qwen3CoderPartialProgressModeOf = () =>

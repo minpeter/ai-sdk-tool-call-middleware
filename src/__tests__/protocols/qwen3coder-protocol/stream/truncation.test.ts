@@ -190,5 +190,88 @@ describe.each(protocols)(
         expect(out.text, text).toBe(text);
       }
     });
+
+    it("keeps preceding complete calls when finish salvage sees a trailing truncated call", async () => {
+      const mixed =
+        "<tool_call><function=write_file><path>a.txt</path><content>ok</content></function><function=write_file><path>b.txt</path><content>cut";
+      const expected = [
+        { toolName: "write_file", input: { path: "a.txt", content: "ok" } },
+      ];
+      expect(generateOutput(protocol, mixed, tools).calls).toEqual(expected);
+      for (const size of [1, 7, mixed.length]) {
+        expect(
+          (await streamOutput(protocol, mixed, tools, size)).calls,
+          `chunk=${size}`
+        ).toEqual(expected);
+      }
+    });
+
+    it("keeps generate/stream parity for spaced </ tool_call > closing tags and nested schema/parameter tags", async () => {
+      const spacedClose =
+        "<tool_call><function=write_file><parameter=path>a.txt</parameter></function>< / tool_call >after";
+      expect(generateOutput(protocol, spacedClose, tools)).toEqual({
+        calls: [{ toolName: "write_file", input: { path: "a.txt" } }],
+        text: "after",
+      });
+      for (const size of [1, 5, spacedClose.length]) {
+        expect(
+          await streamOutput(protocol, spacedClose, tools, size),
+          `spacedClose chunk=${size}`
+        ).toMatchObject({
+          calls: [{ toolName: "write_file", input: { path: "a.txt" } }],
+          text: "after",
+        });
+      }
+
+      const htmlTools: LanguageModelV4FunctionTool[] = [
+        {
+          type: "function",
+          name: "save_doc",
+          inputSchema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              html: { type: "string" },
+            },
+            required: ["title", "html"],
+          },
+        },
+      ];
+      const nestedHtml =
+        "<tool_call>\n<function=save_doc>\n<parameter=title>\nMy Page\n</parameter>\n<parameter=html>\n<title>My Page</title>\n</parameter>\n</function>\n</tool_call>";
+      const expectedHtml = [
+        {
+          toolName: "save_doc",
+          input: { title: "My Page", html: "<title>My Page</title>" },
+        },
+      ];
+      expect(generateOutput(protocol, nestedHtml, htmlTools).calls).toEqual(
+        expectedHtml
+      );
+      for (const size of [1, 5, nestedHtml.length]) {
+        expect(
+          (await streamOutput(protocol, nestedHtml, htmlTools, size)).calls,
+          `nestedHtml chunk=${size}`
+        ).toEqual(expectedHtml);
+      }
+
+      const nestedParam =
+        "<tool_call><function=save_doc><parameter=html><parameter=title>x</parameter></parameter><parameter=title>y</parameter></function></tool_call>";
+      const expectedNestedParam = [
+        {
+          toolName: "save_doc",
+          input: { html: "<parameter=title>x</parameter>", title: "y" },
+        },
+      ];
+      expect(generateOutput(protocol, nestedParam, htmlTools).calls).toEqual(
+        expectedNestedParam
+      );
+      for (const size of [1, 5, nestedParam.length]) {
+        expect(
+          (await streamOutput(protocol, nestedParam, htmlTools, size)).calls,
+          `nestedParam chunk=${size}`
+        ).toEqual(expectedNestedParam);
+      }
+    });
   }
 );

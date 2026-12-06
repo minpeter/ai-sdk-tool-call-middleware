@@ -108,13 +108,19 @@ function parseQwen3CoderToolParserUnclosedParamValue(options: {
   valueKindOf: Qwen3CoderParamValueKindOf;
 }): Qwen3CoderToolParserParamTagParseResult {
   const valueStart = options.openEnd + 1;
-  const boundaryIndex = findUnclosedParamBoundaryIndex(
-    options.lowerText,
-    valueStart,
-    options.callEndTagNameLower ?? null,
-    options.allowEndOfString,
-    options.schemaParamNames
-  );
+  // While streaming (`allowEndOfString: false`), do not prematurely close an
+  // open `<parameter=...>` at a nested `<parameter=...>` or schema-named tag
+  // like `<title>` — wait for `</parameter>` or the call's end tag so HTML or
+  // nested parameter markup stays intact.
+  const boundaryIndex = options.allowEndOfString
+    ? findUnclosedParamBoundaryIndex(
+        options.lowerText,
+        valueStart,
+        options.callEndTagNameLower ?? null,
+        true,
+        options.schemaParamNames
+      )
+    : null;
   if (boundaryIndex == null) {
     if (!options.allowEndOfString) {
       const rawProgressValue = options.text.slice(valueStart);

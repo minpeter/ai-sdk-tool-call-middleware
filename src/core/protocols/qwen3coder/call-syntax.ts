@@ -5,10 +5,22 @@ import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
  * prefix handling shared by generated-text and streaming parsers.
  */
 export const TOOL_CALL_OPEN_RE = /<tool_call\b[^>]*>/i;
-export const TOOL_CALL_CLOSE_RE = /<\/tool_call\s*>/i;
-const TOOL_CALL_CLOSE_TRAILING_RE = /<\/tool_call\s*>\s*$/i;
+export const TOOL_CALL_CLOSE_RE = /<\s*\/\s*tool_call\s*>/i;
+const TOOL_CALL_CLOSE_GLOBAL_RE = /<\s*\/\s*tool_call\s*>/gi;
+const TOOL_CALL_CLOSE_TRAILING_RE = /<\s*\/\s*tool_call\s*>\s*$/i;
 export const TOOL_CALL_BLOCK_RE =
-  /<tool_call\b[^>]*>[\s\S]*?<\/tool_call\s*>/gi;
+  /<tool_call\b[^>]*>[\s\S]*?<\s*\/\s*tool_call\s*>/gi;
+
+export function findLastToolCallCloseIndex(masked: string): number {
+  TOOL_CALL_CLOSE_GLOBAL_RE.lastIndex = 0;
+  let lastIndex = -1;
+  let match = TOOL_CALL_CLOSE_GLOBAL_RE.exec(masked);
+  while (match !== null) {
+    lastIndex = match.index;
+    match = TOOL_CALL_CLOSE_GLOBAL_RE.exec(masked);
+  }
+  return lastIndex;
+}
 export const LEADING_CALL_CLOSE_TAG_RE =
   /^\s*<\s*\/\s*(?:tool_call|function|call|tool|invoke)\s*>/i;
 

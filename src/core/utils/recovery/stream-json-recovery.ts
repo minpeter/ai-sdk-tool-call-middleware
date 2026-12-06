@@ -45,20 +45,45 @@ interface WatchedTextBlock {
   prefix: string;
 }
 
-const NAME_ENVELOPE_KEYS = ["name", "tool", "function"];
+const NAME_ENVELOPE_KEYS = [
+  "name",
+  "tool",
+  "function",
+  "arguments",
+  "parameters",
+  "args",
+];
 /**
- * `{`, then optionally a quoted key and a colon, with any JSON whitespace
- * between them. Sticky: matched in place at each `{`.
+ * `{`, then optionally a single- or double-quoted key and a colon, with any
+ * JSON whitespace between them. Sticky: matched in place at each `{`.
  */
-const NAME_ENVELOPE_HEAD_REGEX = /\{\s*(?:"([A-Za-z]*)("?)\s*(:?))?/y;
+const NAME_ENVELOPE_HEAD_REGEX =
+  /\{\s*(?:(["'])([A-Za-z0-9_$-]*)(\1?)\s*(:?))?/y;
+
+function getSingleToolPropertyKeys(
+  tools: LanguageModelV4FunctionTool[]
+): string[] {
+  if (tools.length !== 1) {
+    return [];
+  }
+  const schema = tools[0]?.inputSchema as
+    | { properties?: Record<string, unknown> }
+    | undefined;
+  if (!schema?.properties || typeof schema.properties !== "object") {
+    return [];
+  }
+  return Object.keys(schema.properties);
+}
 
 /**
- * The `{` at `index` as a name envelope head: `confirmed` (`{"name":`),
- * `possible` (the text ends while it could still become one), or null.
+ * The `{` at `index` as a recoverable JSON head: `confirmed` (`{"name":`,
+ * `{'name':`, `{"arguments":`, or single-tool property key), `possible` (the
+ * text ends while it could still become one), or null.
  */
 function classifyNameEnvelopeHead(
   text: string,
-  index: number
+  index: number,
+  candidateKeys: readonly string[]
 ): "confirmed" | "possible" | null {
   NAME_ENVELOPE_HEAD_REGEX.lastIndex = index;
   const head = NAME_ENVELOPE_HEAD_REGEX.exec(text);
@@ -66,44 +91,88 @@ function classifyNameEnvelopeHead(
   if (whole.length > MAX_HELD_BLOCK_LENGTH) {
     return null;
   }
-  const [, key, quote, colon] = head ?? [];
+  const [, openQuote, key, closeQuote, colon] = head ?? [];
   const atEnd = index + whole.length >= text.length;
-  if (key === undefined) {
+  if (openQuote === undefined) {
     // Only whitespace after the `{` so far.
     return atEnd ? "possible" : null;
   }
-  if (colon && NAME_ENVELOPE_KEYS.includes(key)) {
+  const keyText = key ?? "";
+  if (colon && candidateKeys.includes(keyText)) {
     return "confirmed";
   }
   const couldGrow =
     atEnd &&
-    (quote
-      ? NAME_ENVELOPE_KEYS.includes(key)
-      : NAME_ENVELOPE_KEYS.some((name) => name.startsWith(key)));
+    (closeQuote
+      ? candidateKeys.includes(keyText)
+      : candidateKeys.some((name) => name.startsWith(keyText)));
   return couldGrow ? "possible" : null;
 }
 
+function classifyMidBlockTagStart(
+  text: string,
+  index: number
+): "confirmed" | "possible" | null {
+  const lower = text.slice(index).toLowerCase();
+  if (lower.startsWith(RECOVERABLE_TOOL_CALL_TAG)) {
+    return "confirmed";
+  }
+  if (RECOVERABLE_TOOL_CALL_TAG.startsWith(lower)) {
+    return "possible";
+  }
+  for (const tagName of RECOVERABLE_QWEN_CALL_TAGS) {
+    const tagPrefix = `<${tagName}`;
+    if (tagPrefix.startsWith(lower)) {
+      return "possible";
+    }
+    if (!lower.startsWith(tagPrefix)) {
+      continue;
+    }
+    const next = lower[tagPrefix.length];
+    if (next === undefined) {
+      return "possible";
+    }
+    if (next === "=" || next === ">" || ASCII_WHITESPACE_REGEX.test(next)) {
+      return "confirmed";
+    }
+  }
+  return null;
+}
+
 /**
- * Where a bare `{"name": …` call candidate starts in `text`, and whether its
- * head is complete (`{"name":`) or could still become one at the end of the
- * text. Mirrors the name envelope the generate-side recovery accepts,
- * including any amount of whitespace up to its candidate size cap.
+ * Where a bare JSON call candidate (`{"name":…}`, `{'name':…}`,
+ * `{"arguments":…}`, single-tool bare `{…}`) or Qwen call tag (`<function=…`)
+ * starts in `text`, and whether its head is complete or could still grow.
  */
 function findNameEnvelopeStart(
-  text: string
+  text: string,
+  candidateKeys: readonly string[]
 ): { confirmed: boolean; index: number } | null {
   let from = 0;
-  while (true) {
-    const index = text.indexOf("{", from);
-    if (index === -1) {
+  while (from < text.length) {
+    const brace = text.indexOf("{", from);
+    const lt = text.indexOf("<", from);
+    if (brace === -1 && lt === -1) {
       return null;
     }
-    const kind = classifyNameEnvelopeHead(text, index);
+    let index: number;
+    if (brace === -1) {
+      index = lt;
+    } else if (lt === -1) {
+      index = brace;
+    } else {
+      index = Math.min(brace, lt);
+    }
+    const kind =
+      text[index] === "{"
+        ? classifyNameEnvelopeHead(text, index, candidateKeys)
+        : classifyMidBlockTagStart(text, index);
     if (kind !== null) {
       return { confirmed: kind === "confirmed", index };
     }
     from = index + 1;
   }
+  return null;
 }
 
 function fenceStillViable(leading: string): boolean {
@@ -180,6 +249,10 @@ export function createStreamJsonRecoveryTransform({
     >();
   }
 
+  const candidateKeys = [
+    ...NAME_ENVELOPE_KEYS,
+    ...getSingleToolPropertyKeys(tools),
+  ];
   let held: HeldTextBlock | null = null;
   /** The forwarded text of a block held from its middle. */
   let heldPrefix = "";
@@ -326,7 +399,9 @@ export function createStreamJsonRecoveryTransform({
       return;
     }
     watched.pending += delta;
-    const found = seenToolCall ? null : findNameEnvelopeStart(watched.pending);
+    const found = seenToolCall
+      ? null
+      : findNameEnvelopeStart(watched.pending, candidateKeys);
     const forwardUntil = found ? found.index : watched.pending.length;
     if (forwardUntil > 0) {
       const forwarded = watched.pending.slice(0, forwardUntil);

@@ -30,6 +30,7 @@ import type {
 import {
   createQwen3CoderParamValueKindOf,
   createQwen3CoderPartialProgressModeOf,
+  hasPendingStrictRenameCandidate,
   mayCoerceUntypedParamValue,
   untypedParamValueKind,
 } from "./value-decoding";
@@ -150,6 +151,15 @@ export function createQwenStreamCallLifecycle({
     }
     const { toolName } = callState;
     if (!toolName) {
+      return;
+    }
+    if (
+      hasPendingStrictRenameCandidate(
+        toolName,
+        tools,
+        Object.keys(callState.args)
+      )
+    ) {
       return;
     }
     const argsForProgress = mergeArgsWithPartialParam(
