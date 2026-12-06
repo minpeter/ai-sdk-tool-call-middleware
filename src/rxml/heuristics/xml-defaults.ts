@@ -6,7 +6,6 @@
 import { unwrapJsonSchema } from "../../schema-coerce";
 import { escapeRegExp } from "../../shared/regex";
 import { XML_NAME_CHAR_SOURCE, XML_NAME_SOURCE } from "../../shared/xml-name";
-import { parse } from "../core/parser";
 import { balanceTagsWithSchema } from "./balance-tags";
 import type {
   HeuristicResult,
@@ -21,8 +20,6 @@ const MALFORMED_CLOSE_RE = new RegExp(MALFORMED_CLOSE_SOURCE, "u");
 const WHITESPACE_REGEX = /\s/;
 // Tag names follow the shared rxml name rule (`user.id`, `café`, `도시`, ...).
 const TAG_NAME_AT_RE = new RegExp(XML_NAME_SOURCE, "uy");
-const STEP_TAG_RE = /<step>([\s\S]*?)<\/step>/i;
-const STATUS_TAG_RE = /<status>([\s\S]*?)<\/status>/i;
 
 export const normalizeCloseTagsHeuristic: ToolCallHeuristic = {
   id: "normalize-close-tags",
@@ -104,24 +101,9 @@ export const dedupeShellStringTagsHeuristic: ToolCallHeuristic = {
   },
 };
 
-export const repairAgainstSchemaHeuristic: ToolCallHeuristic = {
-  id: "repair-against-schema",
-  phase: "post-parse",
-  applies: (ctx: IntermediateCall): boolean =>
-    ctx.parsed !== null && typeof ctx.parsed === "object",
-  run: (ctx: IntermediateCall): HeuristicResult => {
-    const repaired = repairParsedAgainstSchema(ctx.parsed, ctx.schema);
-    if (repaired !== ctx.parsed) {
-      return { parsed: repaired };
-    }
-    return {};
-  },
-};
-
 export const defaultPipelineConfig: PipelineConfig = {
   preParse: [normalizeCloseTagsHeuristic, escapeInvalidLtHeuristic],
   fallbackReparse: [balanceTagsHeuristic, dedupeShellStringTagsHeuristic],
-  postParse: [repairAgainstSchemaHeuristic],
 };
 
 const INDEX_TAG_RE = /^<(\d+)(?:>|\/?>)/;
@@ -316,107 +298,10 @@ function dedupeSingleTag(xml: string, key: string): string {
   return result;
 }
 
-function repairParsedAgainstSchema(input: unknown, schema: unknown): unknown {
-  if (!input || typeof input !== "object") {
-    return input;
-  }
-  const properties = extractSchemaProperties(schema);
-  if (!properties) {
-    return input;
-  }
-  applySchemaProps(input as Record<string, unknown>, properties);
-  return input;
-}
-
-interface PropSchema {
-  items?: unknown;
-  type?: string;
-}
-
-function applySchemaProps(
-  obj: Record<string, unknown>,
-  properties: Record<string, unknown>
-): void {
-  for (const key of Object.keys(obj)) {
-    const propSchema = properties[key];
-    if (!propSchema) {
-      continue;
-    }
-    const prop = unwrapJsonSchema(propSchema) as PropSchema | undefined;
-    if (prop?.type === "array" && prop.items) {
-      const itemSchema = unwrapJsonSchema(prop.items);
-      obj[key] = coerceArrayItems(obj[key], itemSchema);
-      continue;
-    }
-    if (prop?.type === "object") {
-      const val = obj[key];
-      if (val && typeof val === "object") {
-        obj[key] = repairParsedAgainstSchema(val, prop);
-      }
-    }
-  }
-}
-
-function coerceArrayItems(
-  val: unknown,
-  itemSchema: unknown
-): unknown[] | unknown {
-  if (!Array.isArray(val)) {
-    return val;
-  }
-  return val.map((v) => coerceArrayItem(v, itemSchema));
-}
-
-function coerceArrayItem(v: unknown, itemSchema: unknown): unknown {
-  const itemType = (itemSchema as { type?: string })?.type;
-  if (typeof v === "string" && itemType === "object") {
-    const parsed = tryParseStringToSchemaObject(v, itemSchema);
-    if (parsed !== null) {
-      return parsed;
-    }
-    const fallback = extractStepStatusFromString(
-      v.replace(MALFORMED_CLOSE_RE_G, "</$1>")
-    );
-    if (fallback) {
-      return fallback;
-    }
-    return v;
-  }
-  if (v && typeof v === "object" && itemType === "object") {
-    return repairParsedAgainstSchema(v, itemSchema);
-  }
-  return v;
-}
-
-function tryParseStringToSchemaObject(
-  xml: string,
-  itemSchema: unknown
-): unknown | null {
-  try {
-    const normalized = xml.replace(MALFORMED_CLOSE_RE_G, "</$1>");
-    const fixed = parse(normalized, itemSchema, { noChildNodes: [] });
-    return typeof fixed === "string" ? null : (fixed as unknown);
-  } catch {
-    return null;
-  }
-}
-
-function extractStepStatusFromString(
-  normXml: string
-): Record<string, string> | null {
-  const stepMatch = normXml.match(STEP_TAG_RE);
-  const statusMatch = normXml.match(STATUS_TAG_RE);
-  if (stepMatch && statusMatch) {
-    return { step: stepMatch[1], status: statusMatch[1] };
-  }
-  return null;
-}
-
 export { balanceTags } from "./balance-tags";
 export {
   dedupeSingleTag,
   escapeInvalidLt,
   getStringPropertyNames,
-  repairParsedAgainstSchema,
   shouldDeduplicateStringTags,
 };

@@ -426,32 +426,3 @@ export function processArrayContent(
     return item;
   });
 }
-
-/**
- * Handle indexed tuple structures (elements with numeric keys)
- */
-export function processIndexedTuple(
-  obj: Record<string, unknown>,
-  textNodeName: string
-): unknown[] {
-  const keys = Object.keys(obj);
-  const indices = keys.map((k) => Number.parseInt(k, 10)).sort((a, b) => a - b);
-  const isValidTuple =
-    indices[0] === 0 && indices.every((val, idx) => val === idx);
-
-  if (!isValidTuple) {
-    return [obj];
-  }
-
-  const sortedKeys = keys.sort(
-    (a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10)
-  );
-  return sortedKeys.map((key) => {
-    const item = obj[key];
-    if (item && typeof item === "object" && textNodeName in item) {
-      const textVal = (item as Record<string, unknown>)[textNodeName];
-      return typeof textVal === "string" ? textVal.trim() : textVal;
-    }
-    return typeof item === "string" ? item.trim() : item;
-  });
-}

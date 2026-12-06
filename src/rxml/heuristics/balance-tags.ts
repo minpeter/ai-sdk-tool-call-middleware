@@ -1,6 +1,5 @@
 import { XML_NAME_CHAR_SOURCE, xmlNameEndAt } from "../../shared/xml-name";
 import { shieldStringTagsWithPlaceholders } from "../core/parse-preprocessing";
-import { getStringTypedProperties } from "../schema/coercion";
 
 const MALFORMED_CLOSE_SOURCE = `</\\s+(${XML_NAME_CHAR_SOURCE}+)\\s*>`;
 const MALFORMED_CLOSE_RE_G = new RegExp(MALFORMED_CLOSE_SOURCE, "gu");
@@ -37,20 +36,6 @@ function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
     }
   }
   return { name: "", pos: p };
-}
-
-function handleSpecialTagSegment(
-  src: string,
-  lt: number,
-  out: string[]
-): number {
-  const gt = src.indexOf(">", lt + 1);
-  if (gt === -1) {
-    out.push(src.slice(lt));
-    return src.length;
-  }
-  out.push(src.slice(lt, gt + 1));
-  return gt + 1;
 }
 
 function handleClosingTagSegment(
@@ -150,10 +135,6 @@ export function balanceTags(xml: string): string {
       break;
     }
     const next = src[lt + 1];
-    if (next === "!" || next === "?") {
-      i = handleSpecialTagSegment(src, lt, out);
-      continue;
-    }
     if (next === "/") {
       i = handleClosingTagSegment(src, lt, out, stack);
       continue;
@@ -200,12 +181,7 @@ export function balanceTagsWithSchema(xml: string, schema: unknown): string {
     return balanceTags(xml);
   }
   const { originalContentMap, xmlInnerForParsing } =
-    shieldStringTagsWithPlaceholders(
-      xml,
-      getStringTypedProperties(schema),
-      undefined,
-      schema
-    );
+    shieldStringTagsWithPlaceholders(xml, undefined, schema);
   const balanced = balanceTags(xmlInnerForParsing);
   return restorePlaceholdersOnce(balanced, originalContentMap);
 }

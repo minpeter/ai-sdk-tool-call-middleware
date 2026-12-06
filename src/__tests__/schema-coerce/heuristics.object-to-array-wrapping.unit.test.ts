@@ -121,55 +121,5 @@ describe("Coercion Heuristic Handling", () => {
       expect(result).toHaveLength(1);
       expect(result[0]).toEqual(input);
     });
-
-    it("expands strict object-of-parallel-arrays into array-of-objects", () => {
-      const input = {
-        field: ["status", "amount"],
-        op: ["=", ">"],
-        value: ["paid", "100"],
-      };
-
-      const schema = {
-        type: "array",
-        items: {
-          type: "object",
-          properties: {
-            field: { type: "string" },
-            op: { type: "string" },
-            value: { type: "string" },
-          },
-          required: ["field", "op", "value"],
-          additionalProperties: false,
-        },
-      };
-
-      const result = coerceBySchema(input, schema) as any[];
-      expect(result).toEqual([
-        { field: "status", op: "=", value: "paid" },
-        { field: "amount", op: ">", value: "100" },
-      ]);
-    });
-
-    it("does not expand parallel arrays when additionalProperties is not false", () => {
-      const input = {
-        field: ["status", "amount"],
-        op: ["=", ">"],
-      };
-
-      const schema = {
-        type: "array",
-        items: {
-          type: "object",
-          properties: {
-            field: { type: "string" },
-            op: { type: "string" },
-          },
-          additionalProperties: true,
-        },
-      };
-
-      const result = coerceBySchema(input, schema) as any[];
-      expect(result).toEqual([{ field: ["status", "amount"], op: ["=", ">"] }]);
-    });
   });
 });

@@ -15,25 +15,6 @@ export function hasDeclaredPatternProperties(
   );
 }
 
-export function hasUnsafeFalsePatternProperties(
-  schema: Record<string, unknown>
-): boolean {
-  if (!isRecord(schema.patternProperties)) {
-    return false;
-  }
-  for (const [pattern, propertySchema] of Object.entries(
-    schema.patternProperties
-  )) {
-    if (
-      propertySchema === false &&
-      compileSafePatternPropertyRegex(pattern) === null
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function unsafeFalsePatternMayMatchKey(
   schema: Record<string, unknown>,
   key: string

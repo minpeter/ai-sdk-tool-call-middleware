@@ -202,30 +202,3 @@ export function createIntermediateCall(
     meta: { originalContent: rawSegment },
   };
 }
-
-export function mergePipelineConfigs(
-  ...configs: PipelineConfig[]
-): PipelineConfig {
-  const result: PipelineConfig = {
-    preParse: [],
-    fallbackReparse: [],
-    postParse: [],
-  };
-
-  for (const config of configs) {
-    if (config.preParse) {
-      result.preParse = [...(result.preParse ?? []), ...config.preParse];
-    }
-    if (config.fallbackReparse) {
-      result.fallbackReparse = [
-        ...(result.fallbackReparse ?? []),
-        ...config.fallbackReparse,
-      ];
-    }
-    if (config.postParse) {
-      result.postParse = [...(result.postParse ?? []), ...config.postParse];
-    }
-  }
-
-  return result;
-}

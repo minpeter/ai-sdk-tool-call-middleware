@@ -4,11 +4,7 @@
 
 import { getSchemaType, unwrapJsonSchema } from "../../schema-coerce";
 import { XML_NAME_SOURCE } from "../../shared/xml-name";
-import {
-  RXMLCoercionError,
-  RXMLDuplicateStringTagError,
-  RXMLParseError,
-} from "../errors/types";
+import { RXMLCoercionError, RXMLParseError } from "../errors/types";
 import {
   extractJsonContainerProperties,
   fillEmptyContainers,
@@ -22,7 +18,6 @@ import {
   getStringTypedProperties,
   isStringValueSchema,
   processArrayContent,
-  processIndexedTuple,
 } from "../schema/coercion";
 import { containerType } from "../schema/container-schema";
 import { extractRawInner } from "../schema/extraction";
@@ -37,8 +32,6 @@ import {
 import { createPlaceholderRestorer } from "./placeholder-restorer";
 import { XMLTokenizer } from "./tokenizer";
 import type { ParseOptions, RXMLNode } from "./types";
-
-const DIGIT_KEY_REGEX = /^\d+$/;
 
 function shouldRethrowParseError(
   error: unknown,
@@ -108,40 +101,6 @@ function resolvePlaceholderStringValue(
   return undefined;
 }
 
-function resolveArrayStringProperty(options: {
-  key: string;
-  onError?: ParseOptions["onError"];
-  textNodeName: string;
-  throwDup: boolean;
-  values: unknown[];
-}): string {
-  const mapped = options.values.map((item) => {
-    if (
-      item &&
-      typeof item === "object" &&
-      Object.hasOwn(item, options.textNodeName)
-    ) {
-      const textVal = (item as Record<string, unknown>)[options.textNodeName];
-      return typeof textVal === "string" ? textVal : String(textVal);
-    }
-    return typeof item === "string" ? item : String(item);
-  });
-
-  if (mapped.length > 1 && options.throwDup) {
-    throw new RXMLDuplicateStringTagError(
-      `Duplicate string tags for <${options.key}> detected`
-    );
-  }
-  if (mapped.length > 1 && !options.throwDup && options.onError) {
-    options.onError(
-      `RXML: Duplicate string tags for <${options.key}> detected; using first occurrence.`,
-      { tag: options.key, occurrences: mapped.length }
-    );
-  }
-
-  return mapped[0] ?? "";
-}
-
 function unwrapObjectNodeValue(
   obj: Record<string, unknown>,
   propSchema: unknown,
@@ -157,23 +116,13 @@ function unwrapObjectNodeValue(
   if (keys.length === 1 && keys[0] === "item") {
     return processItemWrapper(obj.item, textNodeName);
   }
-  if (keys.length > 0 && keys.every((key) => DIGIT_KEY_REGEX.test(key))) {
-    const indices = keys
-      .map((keyStr) => Number.parseInt(keyStr, 10))
-      .sort((a, b) => a - b);
-    const isIndexedTuple =
-      indices[0] === 0 && indices.every((indexVal, idx) => indexVal === idx);
-    if (isIndexedTuple) {
-      return processIndexedTuple(obj, textNodeName);
-    }
-  }
   return obj;
 }
 
 /**
  * Parse XML with schema-aware type coercion.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: Schema-aware XML assembly integrates placeholder restoration, duplicate checks, and tuple/item normalization.
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: Schema-aware XML assembly integrates placeholder restoration, duplicate checks, and item normalization.
 export function parse(
   xmlInner: string,
   schema: unknown,
@@ -200,12 +149,7 @@ export function parse(
   );
 
   const { originalContentMap, xmlInnerForParsing } =
-    shieldStringTagsWithPlaceholders(
-      actualXmlInner,
-      deepStringTypedProps,
-      options.onError,
-      schema
-    );
+    shieldStringTagsWithPlaceholders(actualXmlInner, options.onError, schema);
 
   let parsedNodes: (RXMLNode | string)[];
   try {
@@ -282,16 +226,6 @@ export function parse(
     }
 
     if (Array.isArray(v)) {
-      if (propType === "string") {
-        args[k] = resolveArrayStringProperty({
-          key: k,
-          onError: options.onError,
-          textNodeName,
-          throwDup,
-          values: v,
-        });
-        continue;
-      }
       val = processArrayContent(v, propSchema, textNodeName);
     } else if (v && typeof v === "object" && !Object.hasOwn(v, textNodeName)) {
       val = unwrapObjectNodeValue(

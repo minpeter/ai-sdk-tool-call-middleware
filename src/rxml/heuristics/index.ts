@@ -6,7 +6,6 @@ export type {
 export {
   applyHeuristicPipeline,
   createIntermediateCall,
-  mergePipelineConfigs,
 } from "./engine";
 
 export {
@@ -19,7 +18,5 @@ export {
   escapeInvalidLtHeuristic,
   getStringPropertyNames,
   normalizeCloseTagsHeuristic,
-  repairAgainstSchemaHeuristic,
-  repairParsedAgainstSchema,
   shouldDeduplicateStringTags,
 } from "./xml-defaults";

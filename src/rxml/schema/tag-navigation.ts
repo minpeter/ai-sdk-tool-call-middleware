@@ -3,11 +3,6 @@ import { skipQuoted } from "../utils/helpers";
 
 const WHITESPACE_REGEX = /\s/;
 
-function skipDoctype(xmlContent: string, i: number, len: number): number {
-  const gt = xmlContent.indexOf(">", i + 1);
-  return gt === -1 ? len : gt + 1;
-}
-
 function skipComment(xmlContent: string, i: number, len: number): number {
   const close = xmlContent.indexOf("-->", i + 3);
   if (close !== -1) {
@@ -43,9 +38,6 @@ export function skipSpecialConstruct(
   const ch = xmlContent[i];
 
   if (ch === "!") {
-    if (xmlContent.startsWith("DOCTYPE", i + 1)) {
-      return skipDoctype(xmlContent, i, len);
-    }
     if (xmlContent.startsWith("--", i + 1)) {
       return skipComment(xmlContent, i, len);
     }
@@ -81,37 +73,6 @@ export function parseTagName(
 ): { name: string; pos: number } {
   const j = Math.min(xmlNameEndAt(xmlContent, i), len);
   return { name: xmlContent.slice(i, j), pos: j };
-}
-
-/**
- * Skip to the end of a tag (finding the closing > or />).
- */
-export function skipToTagEnd(
-  xmlContent: string,
-  start: number,
-  len: number
-): { pos: number; isSelfClosing: boolean } {
-  let k = start;
-  let isSelfClosing = false;
-
-  while (k < len) {
-    const c = xmlContent[k];
-    if (c === '"' || c === "'") {
-      k = skipQuoted(xmlContent, k);
-      continue;
-    }
-    if (c === ">") {
-      break;
-    }
-    if (c === "/" && xmlContent[k + 1] === ">") {
-      isSelfClosing = true;
-      k += 1;
-      break;
-    }
-    k += 1;
-  }
-
-  return { pos: k, isSelfClosing };
 }
 
 function findValidatedOpenTagEnd(
