@@ -109,8 +109,24 @@ describe("glm5Protocol parseGeneratedText canonical grammar", () => {
   });
 });
 
-describe("glm5Protocol bare function-call text preservation", () => {
+describe("glm5Protocol anchored bare-call fallback", () => {
   const tools = [...glm5Tools, aceBareCallTool];
+
+  it("recovers the anchored ACE bare call after canonical parsing finds no call", () => {
+    const text =
+      'corporate_innovation_culture(industry="金融科技", total_employees=500)';
+    const protocol = glm5Protocol();
+    const output = protocol.parseGeneratedText({ text, tools });
+
+    expect(output.map((part) => part.type)).toEqual(["tool-call"]);
+    expect(normalizeContentToolCalls(output)).toEqual([
+      {
+        toolName: "corporate_innovation_culture",
+        input: { industry: "金融科技", total_employees: 500 },
+      },
+    ]);
+    expect(protocol.extractToolCallSegments?.({ text, tools })).toEqual([text]);
+  });
 
   it("keeps canonical calls authoritative when bare-call-like text is also present", () => {
     const bareCall =
@@ -130,7 +146,6 @@ describe("glm5Protocol bare function-call text preservation", () => {
   });
 
   it.each([
-    'corporate_innovation_culture(industry="金融科技", total_employees=500)',
     'I will call corporate_innovation_culture(industry="金融科技", total_employees=500)',
     '```corporate_innovation_culture(industry="金融科技", total_employees=500)```',
     'unknown(industry="金融科技", total_employees=500)',
@@ -138,7 +153,7 @@ describe("glm5Protocol bare function-call text preservation", () => {
     'corporate_innovation_culture(industry="金融科技", industry="银行", total_employees=500)',
     'corporate_innovation_culture(__proto__={"polluted":true}, total_employees=500)',
     'corporate_innovation_culture(industry="金融科技", total_employees=500',
-  ])("does not turn bare function-call text into a tool call: %s", (text) => {
+  ])("does not turn unsafe or unanchored text into a tool call: %s", (text) => {
     const protocol = glm5Protocol();
 
     expect(protocol.parseGeneratedText({ text, tools })).toEqual([

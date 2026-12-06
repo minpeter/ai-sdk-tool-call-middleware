@@ -1,8 +1,4 @@
-import type {
-  Step,
-  YamlBodyScan,
-  YamlFinalBodyScan,
-} from "./body-scanner-base";
+import type { Step, YamlBodyScan } from "./body-scanner-base";
 import {
   CONTINUE,
   MODE_DOUBLE,
@@ -43,14 +39,23 @@ export type { YamlBodyScan } from "./body-scanner-base";
  * generate and stream parsers share this scanner, so the same raw text gives
  * the same calls in both modes.
  *
- * - Inside a quoted scalar (`"…"`, `'…'`), a flow collection's quoted items
- *   and comments, and the more-indented lines of a `|`/`>` block scalar,
- *   `</toolName>` is value text.
- * - A closing tag at the start of a line or in plain/unquoted flow text ends
- *   the call, unless that line belongs to a block scalar or to an unterminated
- *   quoted or flow scalar opened at a lower indentation.
+ * - Inside a quoted scalar (`"…"`, `'…'`), a flow collection's quoted items,
+ *   and the more-indented lines of a `|`/`>` block scalar, `</toolName>` is
+ *   value text.
+ * - A closing tag at the start of a line ends the call, unless that line
+ *   belongs to a block scalar or to an unterminated quoted or flow scalar
+ *   opened at a lower indentation.
+ * - In a plain value, a closing tag followed by a line break, by the end of
+ *   the text, or by another tool tag ends the call. Followed by more text on
+ *   its line (`v: a </probe> b`) it is ambiguous: it stays value text if a
+ *   later closing tag ends the call. It ends the call when the text runs out
+ *   first, or when a later line at the body's base indentation is not YAML
+ *   (prose), or when a tool tag starts. A closing tag inside a comment
+ *   (`# old </probe>`, `v: x  # </probe>`) is always ambiguous.
  * - A known tool's open tag at the start of a line, at the body's base
- *   indentation, starts a new call: this one ends there, unclosed.
+ *   indentation, starts a new call: this one ends there, unclosed. So does
+ *   one inside the open tag's own line (`Use <probe> as <probe>\n…`),
+ *   where the first tag was prose.
  * - The body is `complete` without its closing tag only when it ended with
  *   a line break after a one-line scalar value, outside any block, quoted
  *   or flow scalar.
@@ -59,8 +64,14 @@ export type { YamlBodyScan } from "./body-scanner-base";
  * its buffer grows; positions are indices into the scanned text.
  */
 export class YamlBodyScanner extends YamlBodyScannerBase {
-  scan(text: string, final: true): YamlFinalBodyScan;
-  scan(text: string, final: boolean): YamlBodyScan;
+  /**
+   * How far the body is known to extend: up to an ambiguous closing tag
+   * while one is pending, otherwise all of the text scanned so far.
+   */
+  safeContentEnd(text: string): number {
+    return this.ambiguousClose?.contentEnd ?? text.length;
+  }
+
   scan(text: string, final: boolean): YamlBodyScan {
     while (true) {
       const step = this.step(text, final);
@@ -141,11 +152,11 @@ export class YamlBodyScanner extends YamlBodyScannerBase {
         return PENDING;
       }
       // The output ended inside the closing tag.
-      return {
-        kind: "unclosed",
-        contentEnd: p,
-        complete: this.construct === null && this.lastKind === "scalar",
-      };
+      return this.endBody(
+        "unclosed",
+        p,
+        this.construct === null && this.lastKind === "scalar"
+      );
     }
     if (closeEnd >= 0) {
       return { kind: "closed", contentEnd: p, closeEnd };
@@ -160,11 +171,11 @@ export class YamlBodyScanner extends YamlBodyScannerBase {
     if (!open) {
       return null;
     }
-    return {
-      kind: "interrupted",
-      contentEnd: p,
-      complete: this.construct === null && this.lastKind === "scalar",
-    };
+    return this.endBody(
+      "interrupted",
+      p,
+      this.construct === null && this.lastKind === "scalar"
+    );
   }
 
   /** Classifies a line outside any block, quoted or flow scalar. */
@@ -205,6 +216,7 @@ export class YamlBodyScanner extends YamlBodyScannerBase {
     }
     this.lineScan = { q, column, seqItem };
 
+    const atBase = !seqItem && indent <= this.baseIndent;
     const code = text.charCodeAt(q);
     if (code === LF) {
       this.lineKind = "other";
@@ -217,6 +229,9 @@ export class YamlBodyScanner extends YamlBodyScannerBase {
       return CONTINUE;
     }
     if (code === LBRACKET || code === LBRACE) {
+      if (atBase && this.ambiguousClose) {
+        return { kind: "closed", ...this.ambiguousClose };
+      }
       this.openFlow(indent, q + 1);
       return CONTINUE;
     }
@@ -268,6 +283,10 @@ export class YamlBodyScanner extends YamlBodyScannerBase {
       }
     }
 
+    if (atBase && this.ambiguousClose) {
+      // Prose after an ambiguous closing tag: that tag ended the call.
+      return { kind: "closed", ...this.ambiguousClose };
+    }
     return this.enter(MODE_PLAIN, q, seqItem ? "scalar" : "other");
   }
 

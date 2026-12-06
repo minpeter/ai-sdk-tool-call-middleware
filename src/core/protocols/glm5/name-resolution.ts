@@ -8,6 +8,7 @@ import type { NameResolution, ResolvedGlm5ProtocolOptions } from "./call-types";
 const WRAPPING_NAME_QUOTES_RE = /^(?:"([^"]+)"|'([^']+)'|`([^`]+)`)$/;
 const GENERATED_TOOL_DIGEST_SUFFIX_RE = /_([0-9a-f]{12})(?:_\d+)?$/i;
 const GENERATED_TOOL_MUTATED_DIGEST_RE = /^[0-9a-f]{1,32}(?:_\d+)?$/i;
+const TRAILING_IDS_SUFFIX = "_ids";
 const STRUCTURAL_NAME_SUFFIX_RE =
   /^<\s*\/?\s*(?:arg_key|arg_value|tool_call)\s*>/i;
 const MAX_GLM5_RECOVERABLE_NAME_LENGTH = 4096;
@@ -90,6 +91,19 @@ function uniqueIdentifierVariantMatch(
   return normalizedMatches.length === 1 ? (normalizedMatches[0] ?? null) : null;
 }
 
+function uniquePluralizedTrailingIdsMatch(
+  value: string,
+  names: string[]
+): string | null {
+  const matches = names.filter((candidate) => {
+    if (!candidate.endsWith(`s${TRAILING_IDS_SUFFIX}`)) {
+      return false;
+    }
+    return `${candidate.slice(0, -TRAILING_IDS_SUFFIX.length)}es` === value;
+  });
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
 export function isPrototypeSensitiveRawArgumentKey(value: string): boolean {
   return isPrototypeSensitiveArgumentKey(
     decodeStructuredTextEscapes(stripWrappingNameQuotes(value))
@@ -129,6 +143,14 @@ function resolveUniqueName(
     return { recovered: true, value: identifierVariantMatch };
   }
 
+  const pluralizedTrailingIdsMatch = uniquePluralizedTrailingIdsMatch(
+    recoveryValue,
+    names
+  );
+  if (pluralizedTrailingIdsMatch) {
+    return { recovered: true, value: pluralizedTrailingIdsMatch };
+  }
+
   // A byte-identical generated stem is stronger evidence than a digest by
   // itself. GLM can mutate the bounded digest into another declared digest;
   // resolving the digest first would then select an unrelated tool. Multiple
@@ -148,6 +170,25 @@ function resolveUniqueName(
   // append a 12-hex digest. GLM can faithfully retain the digest while
   // shortening the stem, or omit only the digest. Both forms remain
   // collision-safe when exactly one declared tool proves the mapping.
+  const duplicatedDigestTailMatches = names.filter((candidate) => {
+    if (!GENERATED_TOOL_DIGEST_SUFFIX_RE.test(candidate)) {
+      return false;
+    }
+    const suffix = recoveryValue.slice(candidate.length);
+    return (
+      recoveryValue.startsWith(candidate) &&
+      suffix.length > 0 &&
+      suffix.length <= 4 &&
+      candidate.toLowerCase().endsWith(suffix.toLowerCase())
+    );
+  });
+  if (
+    duplicatedDigestTailMatches.length === 1 &&
+    duplicatedDigestTailMatches[0]
+  ) {
+    return { recovered: true, value: duplicatedDigestTailMatches[0] };
+  }
+
   const digest =
     GENERATED_TOOL_DIGEST_SUFFIX_RE.exec(recoveryValue)?.[1]?.toLowerCase();
   if (digest) {

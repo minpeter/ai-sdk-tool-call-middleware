@@ -875,7 +875,7 @@ describe("glm5Protocol streaming/non-streaming equivalence", () => {
     assertBalancedToolInputLifecycle(streamed);
   });
 
-  it("keeps a terminal bare function-call shape as plain text in generate and stream", async () => {
+  it("recovers a terminal anchored bare call like the generate path", async () => {
     const text = 'get-weather(city="Seoul")';
     const protocol = glm5Protocol();
     const generated = protocol.parseGeneratedText({ text, tools: glm5Tools });
@@ -885,9 +885,10 @@ describe("glm5Protocol streaming/non-streaming equivalence", () => {
       chunks: text.split(""),
     });
 
-    expect(normalizeStreamToolCalls(streamed)).toEqual([]);
-    expect(normalizeContentToolCalls(generated)).toEqual([]);
-    expect(extractTextDeltas(streamed)).toBe(text);
+    expect(normalizeStreamToolCalls(streamed)).toEqual(
+      normalizeContentToolCalls(generated)
+    );
+    expect(extractTextDeltas(streamed)).toBe("");
     assertBalancedToolInputLifecycle(streamed);
   });
 

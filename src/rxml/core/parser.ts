@@ -18,6 +18,7 @@ import {
   getStringTypedProperties,
   isStringValueSchema,
   processArrayContent,
+  processIndexedTuple,
 } from "../schema/coercion";
 import { containerType } from "../schema/container-schema";
 import { extractRawInner } from "../schema/extraction";
@@ -32,6 +33,8 @@ import {
 import { createPlaceholderRestorer } from "./placeholder-restorer";
 import { XMLTokenizer } from "./tokenizer";
 import type { ParseOptions, RXMLNode } from "./types";
+
+const DIGIT_KEY_REGEX = /^\d+$/;
 
 function shouldRethrowParseError(
   error: unknown,
@@ -115,6 +118,16 @@ function unwrapObjectNodeValue(
   const keys = Object.keys(obj);
   if (keys.length === 1 && keys[0] === "item") {
     return processItemWrapper(obj.item, textNodeName);
+  }
+  if (keys.length > 0 && keys.every((key) => DIGIT_KEY_REGEX.test(key))) {
+    const indices = keys
+      .map((keyStr) => Number.parseInt(keyStr, 10))
+      .sort((a, b) => a - b);
+    const isIndexedTuple =
+      indices[0] === 0 && indices.every((indexVal, idx) => indexVal === idx);
+    if (isIndexedTuple) {
+      return processIndexedTuple(obj, textNodeName);
+    }
   }
   return obj;
 }

@@ -13,6 +13,7 @@ import { recoverToolCallFromJsonCandidatesWithStatus } from "../../utils/recover
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
+import { plainTextBodyFallback } from "./progress-analysis";
 import {
   unclosedToolBodyEnding,
   withoutPartialClosingTag,
@@ -68,6 +69,12 @@ function getToolSchema(tools: LanguageModelV4FunctionTool[], toolName: string) {
   return tools.find((t) => t.name === toolName)?.inputSchema;
 }
 
+function allowPlainTextBodyFallback(
+  parseOptions?: Record<string, unknown>
+): boolean {
+  return parseOptions?.repair !== false;
+}
+
 function processToolCall(params: ProcessToolCallParams): void {
   const { toolCall, tools, options, text, processedElements, parseOptions } =
     params;
@@ -100,7 +107,10 @@ function processToolCall(params: ProcessToolCallParams): void {
   };
 
   try {
-    const parsed = parse(body, toolSchema, parseConfig);
+    const parsed =
+      (allowPlainTextBodyFallback(parseOptions)
+        ? plainTextBodyFallback(body, toolSchema)
+        : null) ?? parse(body, toolSchema, parseConfig);
     processedElements.push({
       type: "tool-call",
       toolCallId: generateToolCallId(),

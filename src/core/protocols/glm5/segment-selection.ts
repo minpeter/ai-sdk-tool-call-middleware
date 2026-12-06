@@ -4,6 +4,7 @@ import {
   createMarkdownCodeContext,
   markdownCodeContextSuppressesToolCall,
 } from "../../utils/streaming/markdown-code-context";
+import { parseGlm5AnchoredBareToolCall } from "./bare-tool-call";
 import type {
   Glm5CallSnapshot,
   ResolvedGlm5ProtocolOptions,
@@ -314,5 +315,13 @@ export function extractGlm5ToolCallSegments(options: {
     }
     cursor = selected.close.end;
   }
-  return segments;
+  if (segments.length > 0) {
+    return segments;
+  }
+  return parseGlm5AnchoredBareToolCall({
+    text: options.text,
+    tools: options.tools,
+  })
+    ? [options.text.trim()]
+    : [];
 }

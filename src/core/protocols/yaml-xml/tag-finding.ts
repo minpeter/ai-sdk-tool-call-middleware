@@ -135,7 +135,7 @@ function readToolCall(
   text: string,
   tag: NextToolTag,
   nameSet: ReadonlySet<string>
-): ToolCallMatch {
+): ToolCallMatch | null {
   const { index: startIndex, name: toolName } = tag;
   if (tag.selfClosing) {
     return {
@@ -162,6 +162,9 @@ function readToolCall(
       complete: true,
     };
   }
+  if (scan.kind === "pending") {
+    return null;
+  }
   // An unclosed call ends where the next call starts, or takes the rest of
   // the text (including a closing tag cut off at the very end).
   return {
@@ -171,6 +174,31 @@ function readToolCall(
     content: text.slice(contentStart, scan.contentEnd),
     status: scan.kind,
     complete: scan.complete,
+  };
+}
+
+export interface ToolCallReader {
+  /** The next tool tag at or after `from`; `from` should not decrease. */
+  nextTag: (from: number) => NextToolTag | null;
+  /** The call that `tag` starts, or null when none can be read. */
+  readCall: (tag: NextToolTag) => ToolCallMatch | null;
+}
+
+/**
+ * Reads yaml-xml tool calls left to right, one at a time, so a caller can
+ * skip ahead (past a foreign block) without searching the text again: tags
+ * are cached per name, and only the calls actually read are scanned.
+ */
+export function createToolCallReader(
+  text: string,
+  toolNames: string[]
+): ToolCallReader {
+  const names = [...new Set(toolNames.filter((name) => name.length > 0))];
+  const nameSet: ReadonlySet<string> = new Set(names);
+  const nextToolTag = createNextToolTagFinder(text, names);
+  return {
+    nextTag: nextToolTag,
+    readCall: (tag) => readToolCall(text, tag, nameSet),
   };
 }
 
@@ -185,17 +213,15 @@ export function findToolCalls(
   toolNames: string[],
   from = 0
 ): ToolCallMatch[] {
-  const names = [...new Set(toolNames.filter((name) => name.length > 0))];
-  const nameSet: ReadonlySet<string> = new Set(names);
-  const nextToolTag = createNextToolTagFinder(text, names);
+  const reader = createToolCallReader(text, toolNames);
   const toolCalls: ToolCallMatch[] = [];
   let searchIndex = from;
   while (searchIndex < text.length) {
-    const tag = nextToolTag(searchIndex);
-    if (tag === null) {
+    const tag = reader.nextTag(searchIndex);
+    const call = tag && reader.readCall(tag);
+    if (!call) {
       break;
     }
-    const call = readToolCall(text, tag, nameSet);
     toolCalls.push(call);
     searchIndex = call.endIndex;
   }

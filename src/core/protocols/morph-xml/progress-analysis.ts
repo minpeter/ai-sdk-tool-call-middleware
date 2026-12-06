@@ -1,6 +1,13 @@
+import { unwrapJsonSchema } from "../../../schema-coerce";
 import { escapeRegExp } from "../../../shared/regex";
-import { xmlNameCharsEndAt } from "../../../shared/xml-name";
+import { decodeIfFullyXmlEscaped } from "../../../shared/xml-escape";
+import { XML_NAME_SOURCE, xmlNameCharsEndAt } from "../../../shared/xml-name";
 import { WHITESPACE_REGEX } from "../../utils/primitives/regex-constants";
+import {
+  getObjectSchemaPropertyNames,
+  getSchemaObjectProperty,
+  schemaAllowsStringType,
+} from "./schema-introspection";
 
 function getCachedPattern(
   cache: Map<string, RegExp>,
@@ -16,8 +23,17 @@ function getCachedPattern(
   return pattern;
 }
 
+const propertyOpenOrSelfClosingTagCache = new Map<string, RegExp>();
 const propertyOpenTagCache = new Map<string, RegExp>();
 const propertyCloseTagCache = new Map<string, RegExp>();
+
+function getPropertyOpenOrSelfClosingTagPattern(name: string): RegExp {
+  return getCachedPattern(
+    propertyOpenOrSelfClosingTagCache,
+    name,
+    (escaped) => new RegExp(`<${escaped}(?:\\s[^>]*)?\\s*/?>`, "i")
+  );
+}
 
 function getPropertyOpenTagPattern(name: string): RegExp {
   return getCachedPattern(
@@ -172,6 +188,155 @@ export function analyzeXmlFragmentForProgress(
   }
 
   return { topLevelTagNames };
+}
+
+function getRequiredMessageStringProperty(schema: unknown): string | null {
+  if (!schema || typeof schema !== "object") {
+    return null;
+  }
+
+  const schemaRecord = schema as Record<string, unknown>;
+  const { required } = schemaRecord;
+  if (
+    !(
+      Array.isArray(required) &&
+      required.length === 1 &&
+      required[0] === "message"
+    )
+  ) {
+    return null;
+  }
+
+  const messageProperty = getSchemaObjectProperty(schema, "message");
+  return schemaAllowsStringType(messageProperty) ? "message" : null;
+}
+
+function getOptionalMessageStringProperty(schema: unknown): string | null {
+  if (!schema || typeof schema !== "object") {
+    return null;
+  }
+
+  const schemaRecord = schema as Record<string, unknown>;
+  const { required } = schemaRecord;
+  if (Array.isArray(required) && required.length > 0) {
+    return null;
+  }
+
+  const messageProperty = getSchemaObjectProperty(schema, "message");
+  return schemaAllowsStringType(messageProperty) ? "message" : null;
+}
+
+function getFallbackStringPropertyName(schema: unknown): string | null {
+  return (
+    getRequiredMessageStringProperty(schema) ??
+    getOptionalMessageStringProperty(schema)
+  );
+}
+
+interface ProtectedXmlText {
+  marker: string;
+  value: string;
+}
+
+const createProtectedXmlTextMarker = (
+  source: string,
+  index: number
+): string => {
+  let marker = `\u0000MORPH_XML_CDATA_${index}\u0000`;
+  while (source.includes(marker)) {
+    marker = `${marker}_`;
+  }
+  return marker;
+};
+
+const protectCdataText = (text: string): [string, ProtectedXmlText[]] => {
+  const protectedTexts: ProtectedXmlText[] = [];
+  const protectedSource = text.replace(
+    /<!\[CDATA\[([\s\S]*?)\]\]>/g,
+    (_match, value: string) => {
+      const marker = createProtectedXmlTextMarker(text, protectedTexts.length);
+      protectedTexts.push({ marker, value });
+      return marker;
+    }
+  );
+  return [protectedSource, protectedTexts];
+};
+
+const restoreProtectedXmlText = (
+  text: string,
+  protectedTexts: readonly ProtectedXmlText[]
+): string => {
+  let restored = text;
+  for (const protectedText of protectedTexts) {
+    restored = restored.replaceAll(protectedText.marker, protectedText.value);
+  }
+  return restored;
+};
+
+const XML_TAG_RE_G = new RegExp(
+  String.raw`</?${XML_NAME_SOURCE}(?:\s[^>]*)?\s*/?>`,
+  "gu"
+);
+
+function stripXmlTagsFromTextBody(text: string): string {
+  const [protectedSource, protectedTexts] = protectCdataText(text);
+  const stripped = protectedSource
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\?[\s\S]*?\?>/g, "")
+    .replace(/<![^>]*>/g, "")
+    .replace(XML_TAG_RE_G, "");
+  return restoreProtectedXmlText(stripped, protectedTexts);
+}
+
+export function plainTextBodyFallback(
+  toolContent: string,
+  toolSchema: unknown
+): Record<string, string> | null {
+  const normalizedSchema = unwrapJsonSchema(toolSchema);
+  const propertyName = getFallbackStringPropertyName(normalizedSchema);
+  if (!propertyName) {
+    return null;
+  }
+
+  const normalized = toolContent.trim();
+  if (!normalized) {
+    return null;
+  }
+
+  const schemaProperties = getObjectSchemaPropertyNames(normalizedSchema);
+  const allowsPlainTextWithSchemaTags =
+    getRequiredMessageStringProperty(normalizedSchema) === propertyName;
+  if (schemaProperties && !allowsPlainTextWithSchemaTags) {
+    for (const name of schemaProperties) {
+      const propertyTagPattern = getPropertyOpenOrSelfClosingTagPattern(name);
+      if (propertyTagPattern.test(normalized)) {
+        return null;
+      }
+    }
+  }
+
+  const structure = analyzeXmlFragmentForProgress(normalized);
+  if (
+    structure?.topLevelTagNames.some(
+      (tagName) =>
+        tagName === propertyName ||
+        (schemaProperties?.has(tagName) && !allowsPlainTextWithSchemaTags)
+    )
+  ) {
+    return null;
+  }
+
+  // The body is the value's raw text: decoded only when the model escaped
+  // all of it (then it holds no markup to strip).
+  const decoded = decodeIfFullyXmlEscaped(normalized);
+  const recovered = (
+    decoded === normalized ? stripXmlTagsFromTextBody(normalized) : decoded
+  ).trim();
+  if (!recovered) {
+    return null;
+  }
+
+  return { [propertyName]: recovered };
 }
 
 export function findTrailingUnclosedStringTag(options: {

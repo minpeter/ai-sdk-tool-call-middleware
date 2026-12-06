@@ -273,9 +273,16 @@ describe("kExaone236BProtocol", () => {
     );
   });
 
-  it("preserves numeric lexemes through finish salvage", async () => {
-    const text =
-      '<tool_call>{"name":"record_numbers","arguments":{"unsafeInteger":9007199254740993,"decimal":1.0,"negativeZero":-0.0,"exponent":1e-07}}';
+  it.each([
+    [
+      "nested-start recovery",
+      '<tool_call>{"name":"record_numbers","arguments":{"unsafeInteger":9007199254740993,"decimal":1.0,"negativeZero":-0.0,"exponent":1e-07}}\n<tool_call>{"name":"record_numbers","arguments":{"unsafeInteger":9007199254740993,"decimal":1.0,"negativeZero":-0.0,"exponent":1e-07}}</tool_call>',
+    ],
+    [
+      "finish salvage",
+      '<tool_call>{"name":"record_numbers","arguments":{"unsafeInteger":9007199254740993,"decimal":1.0,"negativeZero":-0.0,"exponent":1e-07}}',
+    ],
+  ])("preserves numeric lexemes through %s", async (name, text) => {
     const numericTools = [
       {
         type: "function",
@@ -297,7 +304,7 @@ describe("kExaone236BProtocol", () => {
     const streamed = await runStream([text], numericTools);
     const calls = streamed.filter((part) => part.type === "tool-call");
 
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(name === "nested-start recovery" ? 2 : 1);
     expect(calls.every((call) => call.input === expectedInput)).toBe(true);
   });
 

@@ -17,7 +17,6 @@ import {
   createGlm5CloseTagScanner,
   findGlm5ToolCallOpen,
   materializeRawGlm5Call,
-  potentialGlm5OpenSuffixIndex,
   scanGlm5ToolCallClose,
 } from "./stream-close-scanner";
 import { createGlm5StreamLifecycle } from "./stream-lifecycle";
@@ -26,6 +25,7 @@ import {
   createActiveGlm5Call,
   prependGlm5StreamRemainder,
 } from "./stream-state";
+import { createFlushSafeGlm5TextBuffer } from "./stream-text-buffer";
 import { createGlm5StreamTransform } from "./stream-transform";
 
 type StreamController =
@@ -62,29 +62,10 @@ export function createGlm5StreamParser({
     tools,
   });
 
-  const flushSafeTextBuffer = (
-    controller: StreamController,
-    terminal: boolean
-  ) => {
-    if (textBuffer.length === 0) {
-      return;
-    }
-    if (terminal) {
-      flushText(controller, textBuffer);
-      textBuffer = "";
-      return;
-    }
-    const potentialIndex = potentialGlm5OpenSuffixIndex(textBuffer);
-    if (potentialIndex === null) {
-      flushText(controller, textBuffer);
-      textBuffer = "";
-      return;
-    }
-    if (potentialIndex > 0) {
-      flushText(controller, textBuffer.slice(0, potentialIndex));
-      textBuffer = textBuffer.slice(potentialIndex);
-    }
-  };
+  const flushSafeTextBuffer = createFlushSafeGlm5TextBuffer({
+    flushText,
+    tools,
+  });
 
   const processActiveCall = (controller: StreamController): boolean => {
     const call = activeCall;
@@ -151,9 +132,15 @@ export function createGlm5StreamParser({
 
       const open = findGlm5ToolCallOpen(textBuffer, 0);
       if (!open) {
-        flushSafeTextBuffer(controller, terminal);
+        if (terminal && !markdownStream.isBareCallRecoveryEligible()) {
+          flushText(controller, textBuffer);
+          textBuffer = "";
+          return;
+        }
+        textBuffer = flushSafeTextBuffer(controller, textBuffer, terminal);
         return;
       }
+      markdownStream.disableBareCallRecovery();
       const prefix = textBuffer.slice(0, open.start);
       if (prefix.length > 0) {
         flushText(controller, prefix);

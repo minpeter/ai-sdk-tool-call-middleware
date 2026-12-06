@@ -8,6 +8,9 @@ describe("GLM-5 plain-text fast-path guard", () => {
     "<tool_call>weather",
     '{ "name": "weather", "arguments": {} }',
     '[{ "name": "weather", "arguments": {} }]',
+    'weather(city="Paris")',
+    'weather(city="Paris");',
+    'weather(city="Paris");\u00a0',
   ])("defers tool-call-shaped text to the complete parser: %j", (text) => {
     expect(isDefinitelyPlainGlm5Text(text)).toBe(false);
   });
@@ -17,9 +20,6 @@ describe("GLM-5 plain-text fast-path guard", () => {
     "No tools are needed",
     "A semicolon in prose; remains plain",
     "Unicode text: 서울의 날씨",
-    'weather(city="Paris")',
-    'weather(city="Paris");',
-    'weather(city="Paris");\u00a0',
   ])("accepts unambiguous plain text: %j", (text) => {
     expect(isDefinitelyPlainGlm5Text(text)).toBe(true);
   });

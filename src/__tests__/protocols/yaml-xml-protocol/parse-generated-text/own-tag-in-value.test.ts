@@ -104,6 +104,12 @@ const probe = (input: Record<string, unknown>) => ({
 });
 
 describe("yaml-xml: the tool's own tags inside values", () => {
+  it("keeps a closing tag inside a plain value when the call closes later", async () => {
+    await expectBothModes("<probe>\nv: a </probe> b\nafter: kept\n</probe>", [
+      probe({ v: "a </probe> b", after: "kept" }),
+    ]);
+  });
+
   it("keeps a closing tag inside double- and single-quoted values", async () => {
     await expectBothModes('<probe>\nv: "a </probe> b"\nafter: kept\n</probe>', [
       probe({ v: "a </probe> b", after: "kept" }),
@@ -168,6 +174,46 @@ describe("yaml-xml: the tool's own tags inside values", () => {
     );
   });
 
+  it("keeps a closing tag inside a comment when the call closes later", async () => {
+    await expectBothModes("<probe>\n# old: </probe>\nv: x\n</probe>", [
+      probe({ v: "x" }),
+    ]);
+    await expectBothModes("<probe>\n  # </probe>\nv: x\n</probe>", [
+      probe({ v: "x" }),
+    ]);
+    await expectBothModes(
+      "<probe>\nv: x # see </probe>\nafter: kept\n</probe>",
+      [probe({ v: "x", after: "kept" })]
+    );
+    await expectBothModes('<probe>\nv: "q" # </probe>\nafter: kept\n</probe>', [
+      probe({ v: "q", after: "kept" }),
+    ]);
+    // Not a comment: `#` must follow a blank.
+    await expectBothModes(
+      "<probe>\nv: a#</probe>\nafter: y\n</probe>",
+      [probe({ v: "a#" })],
+      "\nafter: y\n</probe>"
+    );
+  });
+
+  it("keeps a tool tag later on a comment line as comment text", async () => {
+    // The tool tag after the comment's closing tag does not confirm it; the
+    // later closing tag ends the call.
+    await expectBothModes(
+      "<probe>\nv: x # see </probe> then <probe>\nafter: kept\n</probe>",
+      [probe({ v: "x", after: "kept" })]
+    );
+    await expectBothModes(
+      "<probe>\nv: x # use <other> or </probe> and <probe> here\nafter: kept\n</probe>",
+      [probe({ v: "x", after: "kept" })]
+    );
+    // Also after a closing tag left ambiguous on an earlier line.
+    await expectBothModes(
+      "<probe>\nv: a </probe> b\n# see <probe>\nafter: kept\n</probe>",
+      [probe({ v: "a </probe> b", after: "kept" })]
+    );
+  });
+
   it("ends the call at a closing tag in a comment that a tool tag directly follows", async () => {
     await expectBothModes(
       "<probe>\nv: x # done</probe><probe>\nv: y\n</probe>",
@@ -216,7 +262,7 @@ describe("yaml-xml: one tag grammar inside a body and outside", () => {
   });
 
   it("takes the same self-closing tag as a call in a body and outside", async () => {
-    for (const tag of ["<other/>", "<other  />"]) {
+    for (const tag of ["<other/>", "<other  />", "< other />"]) {
       await expectBothModes(tag, [{ toolName: "other", input: {} }]);
       await expectBothModes(
         `<probe>\nv: 1\n${tag}\n`,
@@ -244,14 +290,18 @@ describe("YamlBodyScanner", () => {
 
   it("gives the same answer in chunks as in one final scan", () => {
     const bodies = [
+      "\nv: a </probe> b\nafter: kept\n</probe>",
       '\nv: "a </probe> b"\n</probe>',
       "\nv: |-\n  x\n  </probe>\n</probe>",
+      "\nv: a </probe> b\nprose line\n",
       "\nv: x</probe>\n",
       "\n\"k\": 'it''s </probe>'\n</probe> tail",
       "\nv: [a, '</probe>', {b: \"</probe>\"}]\n</probe>",
       "\nv: x\n<other>\nx: y\n</other>",
+      "\n# old </probe>\nv: x\n</probe>",
       "\nv: x # </probe>\n",
       "\nv: x # </probe>\nprose line\n",
+      "\nv: x # see </probe> then <probe>\nafter: kept\n</probe>",
       "\nv: x # done</probe><probe>\nv: y\n</probe>",
       "\nv: x # done </probe>   <other>\n",
       "\nv: x # done </probe>   ",
@@ -268,12 +318,15 @@ describe("YamlBodyScanner", () => {
     const blanks = " ".repeat(3000);
     const body = [
       "",
+      `v: ${"a </probe> b ".repeat(400)}`,
       `${"- ".repeat(2000)}x`,
       `"${"<".repeat(4000)}"`,
       `k:${blanks}x`,
       `k: |${blanks}`,
       "  block",
+      `w: a </probe>${blanks}b`,
       `<${"a".repeat(3000)}`,
+      `# ${"</probe> ".repeat(400)}`,
       `- ${"x".repeat(3000)}`,
       "</probe>",
     ].join("\n");
@@ -292,6 +345,38 @@ describe("YamlBodyScanner", () => {
       spy.mockRestore();
     }
     expect(result.kind).toBe("closed");
+    expect(reads).toBeLessThan(body.length * 12);
+  });
+
+  it("stays linear over tool tags in comments, one character at a time", () => {
+    const blanks = " ".repeat(3000);
+    const body = [
+      "",
+      `# ${"</probe> x <probe> ".repeat(400)}`,
+      `# </probe>${blanks}x`,
+      "v: 1",
+      "</probe>",
+    ].join("\n");
+    const { charCodeAt } = String.prototype;
+    let reads = 0;
+    const spy = vi
+      .spyOn(String.prototype, "charCodeAt")
+      .mockImplementation(function (this: string, index) {
+        reads += 1;
+        return charCodeAt.call(this, index);
+      });
+    let result: ReturnType<YamlBodyScanner["scan"]>;
+    try {
+      result = scanInChunks(body, 1);
+    } finally {
+      spy.mockRestore();
+    }
+    // The comment's tags are text: the call ends at the last line.
+    expect(result).toEqual({
+      kind: "closed",
+      contentEnd: body.length - "</probe>".length,
+      closeEnd: body.length,
+    });
     expect(reads).toBeLessThan(body.length * 12);
   });
 
@@ -390,7 +475,7 @@ describe("YamlBodyScanner", () => {
     expect(reads).toBeLessThan(body.length * 16);
   });
 
-  it("repairs unindented block scalars with non-ASCII, astral Unicode, and colon-containing keys", () => {
+  it("salvages non-ASCII, astral Unicode, and colon-containing XML names in malformed YAML", () => {
     const unicodeTools: LanguageModelV4FunctionTool[] = [
       {
         type: "function",
@@ -405,6 +490,25 @@ describe("YamlBodyScanner", () => {
         },
       },
     ];
+    const xmlChildren =
+      "<unicode_tool>\n<도구>한글</도구>\n<𐐀>astral</𐐀>\n<ns:key>colon</ns:key>\n</unicode_tool>";
+    const xmlOut = yamlXmlProtocol().parseGeneratedText({
+      text: xmlChildren,
+      tools: unicodeTools,
+    });
+    expect(
+      xmlOut
+        .filter((part) => part.type === "tool-call")
+        .map((part) => ({
+          toolName: part.toolName,
+          input: JSON.parse(part.input),
+        }))
+    ).toEqual([
+      {
+        toolName: "unicode_tool",
+        input: { 도구: "한글", 𐐀: "astral", "ns:key": "colon" },
+      },
+    ]);
 
     const unindentedBlock =
       "<unicode_tool>\n도구: |\nline one\n𐐀: |\nastral line\nns:key: |\ncolon line\n</unicode_tool>";

@@ -170,4 +170,16 @@ describe("yaml-xml truncation at the end of the output", () => {
       [{ toolName: "get_weather", input: { location: "z" } }]
     );
   });
+
+  it("still salvages a foreign JSON block that mentions a tool tag", async () => {
+    await expectSameCalls(
+      '<tool_call>\n{"name":"write","arguments":{"path":"n.txt","content":"literal <write> text"}}\n</tool_call>',
+      [
+        {
+          toolName: "write",
+          input: { path: "n.txt", content: "literal <write> text" },
+        },
+      ]
+    );
+  });
 });

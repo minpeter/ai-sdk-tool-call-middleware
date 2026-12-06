@@ -4,21 +4,27 @@ import type {
 } from "@ai-sdk/provider";
 import { generateToolCallId } from "../../utils/primitives/id";
 import {
-  addTextSegment,
   extractToolNames,
   safeToolCallMetadataError,
   safeToolCallMetadataText,
 } from "../../utils/primitives/protocol-utils";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
 import { stringifyToolInputWithSchema } from "../../utils/streaming/tool-input-streaming";
+import { tryRepairXmlSelfClosingRootWithBody } from "../../utils/xml/xml-root-repair";
 import type { ParserOptions } from "../protocol-interface";
+import type { ForeignBlockFinder } from "./foreign-recovery";
+import {
+  addTextOrForeignToolCalls,
+  createForeignBlockFinder,
+  recoverGatedForeignCalls,
+} from "./foreign-recovery";
 import {
   buildSchemaPropNameSet,
   parseYamlContent,
   safeYamlFailureCause,
 } from "./parsing";
 import type { ToolCallMatch } from "./tag-finding";
-import { findToolCalls } from "./tag-finding";
+import { createToolCallReader, findToolCalls } from "./tag-finding";
 
 function processToolCallMatch(
   text: string,
@@ -28,7 +34,15 @@ function processToolCallMatch(
   tools: LanguageModelV4FunctionTool[],
   options?: ParserOptions
 ): number {
-  addTextSegment(text.slice(currentIndex, tc.startIndex), processedElements);
+  if (tc.startIndex < currentIndex) {
+    return currentIndex;
+  }
+
+  addTextOrForeignToolCalls(
+    text.slice(currentIndex, tc.startIndex),
+    processedElements,
+    tools
+  );
 
   if (!tc.complete) {
     // Cut off inside a value: no call, the markup stays text.
@@ -96,6 +110,51 @@ function processToolCallMatch(
   return tc.endIndex;
 }
 
+/**
+ * A tool tag at `tagIndex` inside a foreign `<tool_call>{…}` JSON block that
+ * opened before it (`"content": "literal <write_file> text"`): like the
+ * stream parser, try the block first. Returns where the consumed block ends,
+ * or null when the tool tag is parsed as a yaml-xml call.
+ */
+function consumeForeignBlockAroundTag(
+  text: string,
+  currentIndex: number,
+  tagIndex: number,
+  foreign: ForeignBlockFinder,
+  processedElements: LanguageModelV4Content[],
+  tools: LanguageModelV4FunctionTool[]
+): number | null {
+  let from = currentIndex;
+  while (from < tagIndex) {
+    const start = foreign.holdStartBetween(from, tagIndex);
+    if (start === null) {
+      return null;
+    }
+    const close = foreign.closeAfter(start);
+    const end = close ? close.index + close.length : text.length;
+    if (end <= tagIndex) {
+      // Closed before the tag: plain text before the call handles it.
+      from = end;
+      continue;
+    }
+    const block = text.slice(start, end);
+    const calls = recoverGatedForeignCalls(block, tools);
+    const dropSensitive =
+      !(calls || close) && toolCallTextHasPrototypeSensitiveKey(block);
+    if (!(calls || dropSensitive)) {
+      return null;
+    }
+    addTextOrForeignToolCalls(
+      text.slice(currentIndex, start),
+      processedElements,
+      tools
+    );
+    processedElements.push(...(calls ?? []));
+    return end;
+  }
+  return null;
+}
+
 export function parseYamlXmlGeneratedText({
   text,
   tools,
@@ -112,19 +171,63 @@ export function parseYamlXmlGeneratedText({
 
   const processedElements: LanguageModelV4Content[] = [];
   let currentIndex = 0;
-  for (const tc of findToolCalls(text, toolNames)) {
+  let parseText = text;
+  let reader = createToolCallReader(parseText, toolNames);
+
+  if (reader.nextTag(0) === null) {
+    const repaired = tryRepairXmlSelfClosingRootWithBody(parseText, toolNames);
+    if (repaired) {
+      const repairedReader = createToolCallReader(repaired, toolNames);
+      if (repairedReader.nextTag(0) !== null) {
+        parseText = repaired;
+        reader = repairedReader;
+      }
+    }
+  }
+
+  // One left-to-right pass: a foreign block that swallows a tool tag moves
+  // the search past it without reading the calls after it again.
+  const foreign = createForeignBlockFinder(parseText);
+  let searchIndex = 0;
+  while (searchIndex < parseText.length) {
+    const tag = reader.nextTag(searchIndex);
+    if (tag === null) {
+      break;
+    }
+    const foreignEnd = consumeForeignBlockAroundTag(
+      parseText,
+      currentIndex,
+      tag.index,
+      foreign,
+      processedElements,
+      tools
+    );
+    if (foreignEnd !== null) {
+      currentIndex = foreignEnd;
+      searchIndex = foreignEnd;
+      continue;
+    }
+    const tc = reader.readCall(tag);
+    if (tc === null) {
+      break;
+    }
     currentIndex = processToolCallMatch(
-      text,
+      parseText,
       tc,
       currentIndex,
       processedElements,
       tools,
       options
     );
+    searchIndex = tc.endIndex;
   }
 
-  if (currentIndex < text.length) {
-    addTextSegment(text.slice(currentIndex), processedElements);
+  if (currentIndex < parseText.length) {
+    addTextOrForeignToolCalls(
+      parseText.slice(currentIndex),
+      processedElements,
+      tools
+    );
   }
 
   return processedElements;

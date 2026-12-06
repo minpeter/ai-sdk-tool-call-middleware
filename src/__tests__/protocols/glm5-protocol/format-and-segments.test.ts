@@ -149,10 +149,10 @@ describe("GLM-5 protocol segment extraction", () => {
     expect(extractSegments(text)).toEqual([]);
   });
 
-  it("ignores bare function-call text without <tool_call> markup", () => {
+  it("extracts an anchored bare function call", () => {
     const text = '  echo(message="hello")  ';
 
-    expect(extractSegments(text)).toEqual([]);
+    expect(extractSegments(text)).toEqual(['echo(message="hello")']);
   });
 });
 

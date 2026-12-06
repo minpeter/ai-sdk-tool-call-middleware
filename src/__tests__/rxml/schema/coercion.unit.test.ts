@@ -7,6 +7,7 @@ import {
   getPropertySchema,
   getStringTypedProperties,
   processArrayContent,
+  processIndexedTuple,
 } from "../../../rxml/schema/coercion";
 
 describe("schema coercion", () => {
@@ -191,6 +192,61 @@ describe("schema coercion", () => {
       const value = "test";
       const result = processArrayContent(value, {}, "#text");
       expect(result).toBe("test");
+    });
+  });
+
+  describe("processIndexedTuple", () => {
+    it("processes valid indexed tuples", () => {
+      const obj = {
+        "0": "first",
+        "1": "second",
+        "2": "third",
+      };
+
+      const result = processIndexedTuple(obj, "#text");
+      expect(result).toEqual(["first", "second", "third"]);
+    });
+
+    it("processes indexed tuples with text nodes", () => {
+      const obj = {
+        "0": { "#text": "  first  " },
+        "1": { "#text": "  second  " },
+        "2": "third",
+      };
+
+      const result = processIndexedTuple(obj, "#text");
+      expect(result).toEqual(["first", "second", "third"]);
+    });
+
+    it("handles non-sequential indices", () => {
+      const obj = {
+        "0": "first",
+        "2": "third",
+        "1": "second",
+      };
+
+      const result = processIndexedTuple(obj, "#text");
+      expect(result).toEqual(["first", "second", "third"]);
+    });
+
+    it("handles invalid tuple patterns", () => {
+      const obj = {
+        "1": "first", // doesn't start with 0
+        "2": "second",
+      };
+
+      const result = processIndexedTuple(obj, "#text");
+      expect(result).toEqual([obj]); // Returns original object wrapped in array
+    });
+
+    it("handles gaps in indices", () => {
+      const obj = {
+        "0": "first",
+        "2": "third", // missing 1
+      };
+
+      const result = processIndexedTuple(obj, "#text");
+      expect(result).toEqual([obj]); // Returns original object wrapped in array
     });
   });
 

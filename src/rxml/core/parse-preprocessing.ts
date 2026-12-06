@@ -493,7 +493,7 @@ function collectStringShieldRanges(
   actualXmlInner: string,
   schema: unknown
 ): Array<{ start: number; end: number; key: string }> {
-  if (schema !== undefined && containerType(schema) === "object") {
+  if (schema !== undefined && containerType(schema) !== undefined) {
     return findSchemaPathStringRanges(actualXmlInner, schema);
   }
   return [];

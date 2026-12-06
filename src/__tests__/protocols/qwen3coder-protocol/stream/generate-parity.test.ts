@@ -408,4 +408,41 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
       expected
     );
   });
+
+  it("matches generate and stream for closed <tool_call name> schema-tag/zero-arg blocks and unclosed nameless <function>", async () => {
+    const extraTools: LanguageModelV4FunctionTool[] = [
+      ...tools,
+      {
+        type: "function",
+        name: "ping",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+    const parityCases = [
+      {
+        label: "closed <tool_call name> with schema-property tag",
+        text: '<tool_call name="read"><path>a.txt</path></tool_call>',
+        expected: [{ toolName: "read", input: { path: "a.txt" } }],
+      },
+      {
+        label: "closed zero-arg <tool_call name>",
+        text: '<tool_call name="ping"></tool_call>',
+        expected: [{ toolName: "ping", input: {} }],
+      },
+      {
+        label: "unclosed nameless implicit <function>",
+        text: "<function>hello world",
+        expected: [],
+      },
+    ];
+    for (const { label, text, expected } of parityCases) {
+      const generated = generateOutput(protocol, text, extraTools);
+      expect(generated.calls, label).toEqual(expected);
+      for (const size of PARITY_CHUNK_SIZES) {
+        const streamed = await streamOutput(protocol, text, extraTools, size);
+        expect(streamed.calls, `${label} chunk=${size}`).toEqual(expected);
+        expect(streamed.text, `${label} chunk=${size}`).toBe(generated.text);
+      }
+    }
+  });
 });

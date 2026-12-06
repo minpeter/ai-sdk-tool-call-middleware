@@ -13,6 +13,8 @@ import { findNextToolCallSpan } from "./call-boundary";
 import { processToolCallJson } from "./call-parsing";
 import { containsTagOutsideRjsonStrings } from "./json-nesting-guard";
 import {
+  recoverCompleteCallArrayBeforePartialEnd,
+  recoverCompleteKnownCallBeforeNestedStart,
   salvageCompleteToolCallsFromUnclosedBody,
   stripPartialToolCallEnd,
 } from "./stream-lifecycle";
@@ -42,15 +44,66 @@ function dropSensitiveOrphanToolCall(options: {
 
 function handleOrphanToolCallSpan(options: {
   currentIndex: number;
+  nestedStartIndex?: number;
   processedElements: LanguageModelV4Content[];
   spanStartIndex: number;
   text: string;
+  toolCallEnd: string;
   toolCallStart: string;
   tools: LanguageModelV4FunctionTool[];
+  resolveToolCall: ProtocolToolCallResolver;
 }): number {
   const dropEndIndex = dropSensitiveOrphanToolCall(options);
   if (dropEndIndex !== null) {
     return dropEndIndex;
+  }
+
+  const bodyStart = options.spanStartIndex + options.toolCallStart.length;
+  if (options.nestedStartIndex !== undefined) {
+    const recoveredCall = recoverCompleteKnownCallBeforeNestedStart(
+      options.text.slice(bodyStart, options.nestedStartIndex),
+      options.tools,
+      options.resolveToolCall
+    );
+    if (recoveredCall) {
+      if (options.spanStartIndex > options.currentIndex) {
+        addTextSegment(
+          options.text.slice(options.currentIndex, options.spanStartIndex),
+          options.processedElements
+        );
+      }
+      options.processedElements.push({
+        type: "tool-call",
+        toolCallId: generateToolCallId(),
+        toolName: recoveredCall.toolName,
+        input: recoveredCall.input,
+      });
+      return options.nestedStartIndex;
+    }
+  }
+  const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+    options.text.slice(bodyStart),
+    options.toolCallEnd,
+    options.tools,
+    options.resolveToolCall
+  );
+  const { recoveredCalls } = arrayRecovery;
+  if (recoveredCalls && recoveredCalls.length > 0) {
+    if (options.spanStartIndex > options.currentIndex) {
+      addTextSegment(
+        options.text.slice(options.currentIndex, options.spanStartIndex),
+        options.processedElements
+      );
+    }
+    for (const recoveredCall of recoveredCalls) {
+      options.processedElements.push({
+        type: "tool-call",
+        toolCallId: generateToolCallId(),
+        toolName: recoveredCall.toolName,
+        input: recoveredCall.input,
+      });
+    }
+    return options.text.length;
   }
 
   const skipTo = options.spanStartIndex + options.toolCallStart.length;
@@ -102,6 +155,18 @@ function recoverUnclosedToolCalls(options: {
     const resolved = options.resolveToolCall(json, options.tools);
     if (resolved.ok) {
       return [{ input: resolved.input, toolName: resolved.toolName }];
+    }
+    const arrayRecovery = recoverCompleteCallArrayBeforePartialEnd(
+      options.body,
+      options.toolCallEnd,
+      options.tools,
+      options.resolveToolCall
+    );
+    if (
+      arrayRecovery.recoveredCalls &&
+      arrayRecovery.recoveredCalls.length > 0
+    ) {
+      return arrayRecovery.recoveredCalls;
     }
   }
   const salvaged = salvageCompleteToolCallsFromUnclosedBody(
@@ -284,11 +349,14 @@ export function parseHermesGeneratedText({
     if (!span.found) {
       currentIndex = handleOrphanToolCallSpan({
         currentIndex,
+        nestedStartIndex: span.nestedStartIndex,
         processedElements,
         spanStartIndex: span.startIdx,
         text,
+        toolCallEnd,
         toolCallStart,
         tools,
+        resolveToolCall,
       });
       searchFrom = currentIndex;
       continue;

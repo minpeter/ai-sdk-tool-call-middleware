@@ -39,6 +39,7 @@ import {
 import {
   normalizeInvalidJsonEscapes,
   repairToolCallJsonForTools,
+  topLevelNullArgumentMatchesToolSchema,
 } from "./json-repair";
 import { extractStreamingToolCallProgress } from "./streaming-progress";
 
@@ -70,17 +71,13 @@ function tryParseDoubleEncodedArguments(
 }
 
 function applyNonRecordArgumentPolicy(
+  toolName: string,
   args: Exclude<unknown, Record<string, unknown>>,
+  tools: LanguageModelV4FunctionTool[],
   keyPolicy: ArgumentKeyPolicy | undefined
 ): { args: unknown } | null {
   if (args === null) {
-    return keyPolicy !== undefined &&
-      argumentValueMatchesSchemaKeyShape(
-        null,
-        keyPolicy.schema,
-        new Set(),
-        true
-      )
+    return topLevelNullArgumentMatchesToolSchema(toolName, tools)
       ? { args }
       : null;
   }
@@ -119,7 +116,12 @@ export function applyToolArgumentKeyPolicy(
   }
   const normalizedArgs = args === undefined ? {} : args;
   if (!isRecord(normalizedArgs)) {
-    return applyNonRecordArgumentPolicy(normalizedArgs, keyPolicy);
+    return applyNonRecordArgumentPolicy(
+      toolName,
+      normalizedArgs,
+      tools,
+      keyPolicy
+    );
   }
   const policyArgs = applyArgumentKeyPolicy(normalizedArgs, keyPolicy);
   return policyArgs === null ? null : { args: policyArgs };

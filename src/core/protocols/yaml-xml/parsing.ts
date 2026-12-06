@@ -3,7 +3,11 @@ import YAML from "yaml";
 import { isPrototypeSensitiveKey } from "../../../shared/prototype-keys";
 import { safeToolCallMetadataText } from "../../utils/primitives/protocol-utils";
 import { toolCallTextHasPrototypeSensitiveKey } from "../../utils/security/prototype-sensitive-keys";
-import { repairUnindentedBlockScalars } from "./salvage-parsing";
+import {
+  parseSchemaKeyedRawStrings,
+  parseXmlChildrenAsArgs,
+  repairUnindentedBlockScalars,
+} from "./salvage-parsing";
 
 const LEADING_WHITESPACE_RE = /^(\s*)/;
 const INCOMPLETE_MAPPING_TAIL_RE = /^[^:[\]{}-][^:]*:\s*$/;
@@ -329,6 +333,16 @@ export function parseYamlContent(
         return { ok: true, value: reparsed.value };
       }
     }
+    const salvaged =
+      parseXmlChildrenAsArgs(yamlContent) ??
+      parseSchemaKeyedRawStrings(
+        yamlContent,
+        schemaPropNames ?? null,
+        parseYamlDocumentAsMapping
+      );
+    if (salvaged) {
+      return { ok: true, value: salvaged };
+    }
     return {
       ok: false,
       failure: { kind: "yaml-parse-error", errors: parsed.errors },
@@ -336,6 +350,16 @@ export function parseYamlContent(
   }
 
   if (parsed.value === null) {
+    const salvaged =
+      parseXmlChildrenAsArgs(yamlContent) ??
+      parseSchemaKeyedRawStrings(
+        yamlContent,
+        schemaPropNames ?? null,
+        parseYamlDocumentAsMapping
+      );
+    if (salvaged) {
+      return { ok: true, value: salvaged };
+    }
     return { ok: false, failure: { kind: "yaml-non-mapping" } };
   }
 

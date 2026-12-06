@@ -40,6 +40,7 @@ export function createQwen3CoderStreamParser({
     buffer: "",
     toolCall: null,
     implicitCall: null,
+    implicitCallOpenTag: null,
   };
   let currentTextId: string | null = null;
   let hasEmittedTextStart = false;
@@ -173,6 +174,7 @@ export function createQwen3CoderStreamParser({
     }
 
     state.implicitCall = newCall;
+    state.implicitCallOpenTag = openTag;
   };
 
   const processImplicitCall = (controller: StreamController) => {
@@ -190,6 +192,7 @@ export function createQwen3CoderStreamParser({
       }
 
       state.implicitCall = null;
+      state.implicitCallOpenTag = null;
       if (remainder.length > 0) {
         state.buffer = remainder;
       }
@@ -461,11 +464,10 @@ export function createQwen3CoderStreamParser({
     }
   };
 
-  const { reportUnfinishedToolCallAtFinish } = createQwenStreamFinishReporting({
-    flushText,
-    options,
-    tools,
-  });
+  const {
+    reportUnfinishedImplicitCallAtFinish,
+    reportUnfinishedToolCallAtFinish,
+  } = createQwenStreamFinishReporting({ flushText, options, tools });
 
   const handleFinish = (controller: StreamController) => {
     finishing = true;
@@ -482,6 +484,7 @@ export function createQwen3CoderStreamParser({
       markCallEnd,
       options,
       processToolCall,
+      reportUnfinishedImplicitCallAtFinish,
       reportUnfinishedToolCallAtFinish,
       stripLeadingToolCallCloseTagsFromBuffer,
       tools,
@@ -525,6 +528,7 @@ export function createQwen3CoderStreamParser({
         return;
       }
       state.implicitCall = null;
+      state.implicitCallOpenTag = null;
       if (remainder.length > 0) {
         state.buffer = remainder + state.buffer;
       }

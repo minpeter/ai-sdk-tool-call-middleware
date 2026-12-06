@@ -1,6 +1,7 @@
 import { getPatternSchemasForKey } from "./safe-pattern-regex";
 import { getSchemaType } from "./schema-introspection";
 
+const SNAKE_SEGMENT_REGEX = /_([a-zA-Z0-9])/g;
 const CAMEL_BOUNDARY_REGEX = /([a-z0-9])([A-Z])/g;
 const LEADING_UNDERSCORES_REGEX = /^_+/;
 
@@ -60,6 +61,17 @@ function isSingularPluralPair(left: string, right: string): boolean {
   );
 }
 
+function snakeToCamel(value: string): string {
+  const trimmed = value.replace(LEADING_UNDERSCORES_REGEX, "");
+  if (trimmed.length === 0) {
+    return value;
+  }
+  const camelized = trimmed.replace(SNAKE_SEGMENT_REGEX, (_, c: string) =>
+    c.toUpperCase()
+  );
+  return camelized.charAt(0).toLowerCase() + camelized.slice(1);
+}
+
 function camelToSnake(value: string): string {
   return value.replace(CAMEL_BOUNDARY_REGEX, "$1_$2").toLowerCase();
 }
@@ -71,9 +83,8 @@ function isCaseStylePair(targetKey: string, sourceKey: string): boolean {
   const sourceLooksSnake = sourceKey.includes("_");
   const targetLooksSnake = targetKey.includes("_");
 
-  if (sourceLooksSnake && !targetLooksSnake) {
-    const trimmed = sourceKey.replace(LEADING_UNDERSCORES_REGEX, "");
-    return trimmed.length > 0 && camelToSnake(targetKey) === trimmed;
+  if (sourceLooksSnake && snakeToCamel(sourceKey) === targetKey) {
+    return true;
   }
   if (
     !sourceLooksSnake &&
@@ -243,3 +254,7 @@ export function applyStrictRequiredKeyRename(
 
   return input;
 }
+
+/**
+ * Coerce object to object using schema
+ */

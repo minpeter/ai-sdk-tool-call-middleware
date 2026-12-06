@@ -573,7 +573,7 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
     }
   });
 
-  it("recovers foreign JSON tool_call blocks in createStreamParser to match parseGeneratedText", async () => {
+  it("recovers foreign Qwen-style tool_call blocks in createStreamParser to match parseGeneratedText", async () => {
     const CHUNK_SIZES = [1, 7];
     const protocol = morphXmlProtocol();
     const tools: LanguageModelV4FunctionTool[] = [
@@ -606,8 +606,8 @@ describe("morphXmlProtocol raw string handling in streaming", () => {
     ];
 
     const foreign =
-      '<tool_call>{"name":"get_weather","arguments":{"city":"Seoul","unit":"celsius"}}</tool_call>' +
-      '<tool_call>{"name":"notify_user","arguments":{"user":"민석","note":null}}</tool_call>';
+      "<tool_call><function=get_weather><parameter=city>Seoul</parameter><parameter=unit>celsius</parameter></function></tool_call>" +
+      "<tool_call><function=notify_user><parameter=user>민석</parameter><parameter=note>null</parameter></function></tool_call>";
 
     const genCalls = protocol
       .parseGeneratedText({ text: foreign, tools })

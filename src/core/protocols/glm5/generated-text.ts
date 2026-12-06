@@ -16,6 +16,7 @@ import {
 } from "../../utils/streaming/markdown-code-context";
 import { shouldEmitRawToolCallTextOnError } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
+import { parseGlm5AnchoredBareToolCall } from "./bare-tool-call";
 import type {
   Glm5CallSnapshot,
   ResolvedGlm5ProtocolOptions,
@@ -205,5 +206,23 @@ export function parseGlm5GeneratedText(options: {
     }
   }
 
-  return output;
+  if (output.some((part) => part.type === "tool-call")) {
+    return output;
+  }
+
+  const bareCall = parseGlm5AnchoredBareToolCall({
+    text: options.text,
+    tools: options.tools,
+  });
+  if (!bareCall) {
+    return output;
+  }
+  return [
+    {
+      type: "tool-call",
+      input: bareCall.input,
+      toolCallId: generateToolCallId(),
+      toolName: bareCall.toolName,
+    },
+  ];
 }

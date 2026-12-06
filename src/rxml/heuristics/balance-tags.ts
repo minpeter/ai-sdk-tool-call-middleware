@@ -38,6 +38,33 @@ function parseTagNameAt(s: string, p: number): { name: string; pos: number } {
   return { name: "", pos: p };
 }
 
+function findSpecialConstructEnd(src: string, lt: number): number {
+  if (src.startsWith("<!--", lt)) {
+    const close = src.indexOf("-->", lt + 4);
+    return close === -1 ? src.length : close + 3;
+  }
+  if (src.startsWith("<![CDATA[", lt)) {
+    const close = src.indexOf("]]>", lt + 9);
+    return close === -1 ? src.length : close + 3;
+  }
+  if (src[lt + 1] === "?") {
+    const close = src.indexOf("?>", lt + 2);
+    return close === -1 ? src.length : close + 2;
+  }
+  const gt = src.indexOf(">", lt + 1);
+  return gt === -1 ? src.length : gt + 1;
+}
+
+function handleSpecialTagSegment(
+  src: string,
+  lt: number,
+  out: string[]
+): number {
+  const end = findSpecialConstructEnd(src, lt);
+  out.push(src.slice(lt, end));
+  return end;
+}
+
 function handleClosingTagSegment(
   src: string,
   lt: number,
@@ -135,6 +162,10 @@ export function balanceTags(xml: string): string {
       break;
     }
     const next = src[lt + 1];
+    if (next === "!" || next === "?") {
+      i = handleSpecialTagSegment(src, lt, out);
+      continue;
+    }
     if (next === "/") {
       i = handleClosingTagSegment(src, lt, out, stack);
       continue;

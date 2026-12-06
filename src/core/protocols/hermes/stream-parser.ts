@@ -24,6 +24,7 @@ import {
   closeToolInput,
   emitResolvedToolCall,
   handleFinishChunk,
+  recoverCompleteKnownCallBeforeNestedStart,
   scheduleStreamingToolInputProgress,
 } from "./stream-lifecycle";
 import type {
@@ -158,7 +159,7 @@ function recoverNestedStreamingToolCall(options: {
   nestedStartIndex: number;
   startIndex: number;
   tag: string;
-}): void {
+}): number | null {
   const { context, jsonSoFar, nestedStartIndex, startIndex, tag } = options;
   const {
     state,
@@ -177,6 +178,28 @@ function recoverNestedStreamingToolCall(options: {
     state.activeToolInput?.toolName ??
     extractStreamingToolCallProgress(jsonSoFar.slice(0, nestedStartIndex))
       .toolName;
+
+  const recoveredCall = recoverCompleteKnownCallBeforeNestedStart(
+    jsonSoFar.slice(0, nestedStartIndex),
+    context.tools,
+    context.resolveToolCall
+  );
+  if (recoveredCall) {
+    closeTextBlock(state, controller);
+    emitResolvedToolCall(
+      state,
+      controller,
+      recoveredCall.toolName,
+      recoveredCall.input
+    );
+    state.currentToolCallJson = "";
+    state.isInsideToolCall = false;
+    state.buffer =
+      jsonSoFar.slice(nestedStartIndex) +
+      toolCallEnd +
+      state.buffer.slice(startIndex + tag.length);
+    return getPotentialStartIndex(state.buffer, toolCallStart);
+  }
 
   logParseFailure({
     phase: "stream",
@@ -220,6 +243,7 @@ function recoverNestedStreamingToolCall(options: {
     jsonSoFar.slice(nestedStartIndex) +
     toolCallEnd +
     state.buffer.slice(startIndex + tag.length);
+  return getPotentialStartIndex(state.buffer, toolCallStart);
 }
 
 function processInsideToolCallBoundary(context: TagProcessingContext): boolean {
