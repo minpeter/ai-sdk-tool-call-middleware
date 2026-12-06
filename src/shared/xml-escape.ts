@@ -217,6 +217,14 @@ export function decodeXmlTextEntities(text: string): string {
   }
   return text.replace(
     XML_TEXT_ENTITY_REGEX,
-    (match: string, named: string) => NAMED_XML_ENTITIES[named] ?? match
+    (_match: string, named: string) => {
+      if (named === "lt") {
+        return "<";
+      }
+      if (named === "gt") {
+        return ">";
+      }
+      return "&";
+    }
   );
 }

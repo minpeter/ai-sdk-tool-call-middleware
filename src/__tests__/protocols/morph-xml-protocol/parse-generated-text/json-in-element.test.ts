@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
+import { scanTopLevelElements } from "../../../../rxml/core/top-level-elements";
 import { editTool, runGenerate, runStream } from "../parity-helpers";
 
 /**
@@ -247,6 +248,35 @@ describe("morph-xml: JSON inside an array/object element", () => {
     );
   });
 
+  it("decodes nested arrays, objects, and preserves non-string primitives in angle-escaped inline JSON", async () => {
+    const nestedTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "batch",
+      inputSchema: {
+        type: "object",
+        properties: {
+          rows: { type: "array" },
+          meta: { type: "object" },
+        },
+        required: ["rows", "meta"],
+      },
+    };
+    const raw = `<batch>
+  <rows>[["a &lt; b", "plain"], 42, null, {"sql": "x &gt;= 1"}]</rows>
+  <meta>{"nested": {"expr": "p &lt; q"}, "count": 2, "empty": null}</meta>
+</batch>`;
+    await expectBothModes(
+      raw,
+      [nestedTool],
+      [
+        {
+          rows: [["a < b", "plain"], 42, null, { sql: "x >= 1" }],
+          meta: { nested: { expr: "p < q" }, count: 2, empty: null },
+        },
+      ]
+    );
+  });
+
   it("never mutates object keys or invokes prototype setters when decoding JSON string leaves", async () => {
     const recordTool: LanguageModelV4FunctionTool = {
       type: "function",
@@ -270,7 +300,29 @@ describe("morph-xml: JSON inside an array/object element", () => {
     );
 
     const protoRaw = `<set_map><entries>{"__proto__":"&lt;safe&gt;"}</entries></set_map>`;
-    runGenerate(protoRaw, [recordTool]);
+    const protoGen = runGenerate(protoRaw, [recordTool]);
+    expect(protoGen.calls).toEqual([]);
+    expect(protoGen.text).toBe("");
+    expect(Object.keys(Object.prototype)).toEqual([]);
+
+    const nestedProtoRaw = `<set_map><entries>{"__proto__":{"polluted":"&lt;x&gt;"}}</entries></set_map>`;
+    const nestedProtoGen = runGenerate(nestedProtoRaw, [recordTool]);
+    expect(nestedProtoGen.calls).toEqual([]);
+    expect(nestedProtoGen.text).toBe("");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.keys(Object.prototype)).toEqual([]);
+
+    // Also verify the low-level JSON scanner directly preserves Object.prototype
+    // and defines `__proto__` as an own data property without triggering setters.
+    const scanned = scanTopLevelElements(
+      `<entries>{"__proto__":"&lt;safe&gt;"}</entries>`,
+      { rawTextNames: new Set(), jsonNames: new Set(["entries"]) }
+    );
+    const scannedJson = scanned.elements[0]?.json as Record<string, unknown>;
+    expect(Object.getPrototypeOf(scannedJson)).toBe(Object.prototype);
+    expect(
+      Object.getOwnPropertyDescriptor(scannedJson, "__proto__")?.value
+    ).toBe("<safe>");
+    expect(Object.keys(Object.prototype)).toEqual([]);
   });
 });

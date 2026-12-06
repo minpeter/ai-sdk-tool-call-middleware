@@ -224,7 +224,7 @@ function jsonValueEnd(xml: string, start: number, onStep?: () => void): number {
   return -1;
 }
 
-function decodeJsonArrayItems(items: unknown[], stack: unknown[]): void {
+function decodeJsonArrayItems(items: unknown[], stack: object[]): void {
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (typeof item === "string") {
@@ -237,7 +237,7 @@ function decodeJsonArrayItems(items: unknown[], stack: unknown[]): void {
 
 function decodeJsonRecordValues(
   record: Record<string, unknown>,
-  stack: unknown[]
+  stack: object[]
 ): void {
   for (const key of Object.keys(record)) {
     const item = record[key];
@@ -257,19 +257,16 @@ function decodeJsonRecordValues(
   }
 }
 
-function decodeXmlTextEntitiesInJsonValue(value: unknown): unknown {
-  if (typeof value === "string") {
-    return decodeXmlTextEntities(value);
-  }
-  if (typeof value !== "object" || value === null) {
-    return value;
-  }
-  const stack: unknown[] = [value];
-  while (stack.length > 0) {
-    const current = stack.pop();
+function decodeXmlTextEntitiesInJsonContainer(value: object): object {
+  const stack: object[] = [value];
+  for (
+    let current = stack.pop();
+    current !== undefined;
+    current = stack.pop()
+  ) {
     if (Array.isArray(current)) {
       decodeJsonArrayItems(current, stack);
-    } else if (typeof current === "object" && current !== null) {
+    } else {
       decodeJsonRecordValues(current as Record<string, unknown>, stack);
     }
   }
@@ -302,10 +299,10 @@ function readJsonContent(
   }
   const rawJson = xml.slice(jsonStart, jsonEnd);
   try {
-    const parsed: unknown = JSON.parse(rawJson);
+    const parsed = JSON.parse(rawJson) as object;
     return {
       json: isXmlAngleEscapedText(rawJson)
-        ? decodeXmlTextEntitiesInJsonValue(parsed)
+        ? decodeXmlTextEntitiesInJsonContainer(parsed)
         : parsed,
       contentEnd: closeStart,
       end,
