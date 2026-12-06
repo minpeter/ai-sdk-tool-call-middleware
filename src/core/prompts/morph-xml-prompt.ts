@@ -37,7 +37,7 @@ export function morphXmlSystemPromptTemplate(
     <rules>
     - Use exactly one XML element whose tag name is the function name.
     - Put each parameter as a child element.
-    - Values must follow the schema exactly (numbers, arrays, objects, enums -> copy as-is).
+    - Values must follow the schema exactly (numbers, arrays, objects, enums -> copy as-is; for nullable parameters, write literal null rather than leaving the tag empty).
     - Do not add or remove functions or parameters.
     - Each required parameter must appear once.
     - Output nothing before or after the function call.

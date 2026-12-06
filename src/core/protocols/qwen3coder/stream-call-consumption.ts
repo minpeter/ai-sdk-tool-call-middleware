@@ -61,6 +61,7 @@ export function createQwenStreamCallConsumption({
   const SCAN_DEFER_MAX_INTERVAL = 1024;
   const scanThresholds = new WeakMap<StreamingCallState, number>();
   const scanCarries = new WeakMap<StreamingCallState, string>();
+  const noBoundaryBuffers = new WeakMap<StreamingCallState, string>();
   let scanDeferralEnabled = true;
   // While the stream can still grow, an unterminated CDATA section hides the
   // rest of the buffer (its terminator may still arrive). At finish the text
@@ -211,12 +212,35 @@ export function createQwenStreamCallConsumption({
     return { done: true, remainder: afterNextCall };
   };
 
+  const findUnmaskedCallBoundary = (
+    callState: StreamingCallState
+  ): { closeMatch: RegExpExecArray | null; nextCallStart: number } => {
+    const closeTagPattern = getCloseTagPattern(callState.endTagName);
+    const hasRawClose = closeTagPattern.test(callState.buffer);
+    const rawNextCallStart = getNextCallStartInBuffer(
+      callState,
+      callState.buffer
+    );
+    if (!hasRawClose && rawNextCallStart === -1) {
+      return { closeMatch: null, nextCallStart: -1 };
+    }
+    const maskedBuffer = maskParamBodies(
+      maskCdataSections(callState.buffer, finalText),
+      finalText
+    );
+    return {
+      closeMatch: closeTagPattern.exec(maskedBuffer),
+      nextCallStart: getNextCallStartInBuffer(callState, maskedBuffer),
+    };
+  };
+
   const consumeCall = (
     controller: StreamController,
     callState: StreamingCallState,
     incoming: string,
     fallbackToolName: string | null
   ): { done: boolean; remainder: string } => {
+    const prevBuffer = callState.buffer;
     callState.buffer += incoming;
     callState.raw += incoming;
 
@@ -224,19 +248,22 @@ export function createQwenStreamCallConsumption({
       return { done: false, remainder: "" };
     }
 
-    const maskedBuffer = maskParamBodies(
-      maskCdataSections(callState.buffer, finalText),
-      finalText
-    );
-    const closeMatch = getCloseTagPattern(callState.endTagName).exec(
-      maskedBuffer
-    );
+    // All four close/next-call boundary regexes end with `>`, so when the
+    // previous scan found no unmasked boundary and `incoming` adds no `>`,
+    // re-running CDATA/param masking and boundary regexes cannot find one.
+    const skipBoundaryScan =
+      !(finalText || incoming.includes(">")) &&
+      noBoundaryBuffers.get(callState) === prevBuffer;
+
+    const { closeMatch, nextCallStart } = skipBoundaryScan
+      ? { closeMatch: null, nextCallStart: -1 }
+      : findUnmaskedCallBoundary(callState);
     const closeStart = closeMatch?.index ?? -1;
-    const nextCallStart = getNextCallStartInBuffer(callState, maskedBuffer);
     const shouldCloseAtNextBoundary =
       nextCallStart !== -1 && (closeStart === -1 || nextCallStart < closeStart);
 
     if (shouldCloseAtNextBoundary) {
+      noBoundaryBuffers.delete(callState);
       return consumeCallAtNextBoundary(
         controller,
         callState,
@@ -252,10 +279,12 @@ export function createQwenStreamCallConsumption({
         callState.buffer,
         false
       );
+      noBoundaryBuffers.set(callState, callState.buffer);
       scheduleNextScan(callState);
       return { done: false, remainder: "" };
     }
 
+    noBoundaryBuffers.delete(callState);
     const closeEnd = closeStart + (closeMatch[0]?.length ?? 0);
     const beforeClose = callState.buffer.slice(0, closeStart);
     const afterClose = callState.buffer.slice(closeEnd);

@@ -1,9 +1,11 @@
+import { unescapeXml } from "../../../shared/xml-escape";
 import {
   isAsciiWhitespace,
   QWEN3CODER_TOOL_PARSER_PARAM_TAG_NAMES,
   skipAsciiWhitespace,
   toLowerCaseSameLength,
 } from "./call-syntax";
+import { parseCloseTagTailAfterName } from "./param-tag-closing";
 import {
   findTagEndIndex,
   getAttributeValue,
@@ -13,6 +15,7 @@ import {
 interface OpenParamFrame {
   contentStart: number;
   isNamed: boolean;
+  paramNameLower: string | null;
 }
 
 function readParamTagName(
@@ -33,29 +36,46 @@ function readParamTagName(
     : null;
 }
 
-function isNamedParamOpenTag(openTag: string, tagNameLower: string): boolean {
+function extractNamedParamLower(
+  openTag: string,
+  tagNameLower: string
+): string | null {
   const shorthand = parseShorthandValue(openTag, tagNameLower);
-  if (shorthand !== null && shorthand.trim().length > 0) {
-    return true;
+  if (shorthand !== null) {
+    const trimmed = unescapeXml(shorthand).trim();
+    if (trimmed.length > 0) {
+      return toLowerCaseSameLength(trimmed);
+    }
   }
   const nameAttr = getAttributeValue(openTag, "name");
-  return nameAttr !== null && nameAttr.trim().length > 0;
+  if (nameAttr !== null && nameAttr.trim().length > 0) {
+    return toLowerCaseSameLength(nameAttr.trim());
+  }
+  return null;
 }
 
 function tryReadParamCloseEnd(
   lower: string,
   afterSlash: number
-): { closeEnd: number; tagName: string } | null {
+): {
+  closeEnd: number;
+  closeParamNameLower: string | null;
+  tagName: string;
+} | null {
   const nameStart = skipAsciiWhitespace(lower, afterSlash);
   const parsed = readParamTagName(lower, nameStart);
   if (!parsed) {
     return null;
   }
-  const gt = skipAsciiWhitespace(lower, parsed.nameEnd);
-  if (lower[gt] !== ">") {
+  const tail = parseCloseTagTailAfterName(lower, parsed.nameEnd);
+  if (!tail) {
     return null;
   }
-  return { closeEnd: gt + 1, tagName: parsed.tagName };
+  return {
+    closeEnd: tail.gt + 1,
+    closeParamNameLower: tail.closeParamNameLower,
+    tagName: parsed.tagName,
+  };
 }
 
 function mergeAndApplyMaskSpans(
@@ -99,9 +119,11 @@ function pushOpenParamFrame(
     stack = [];
     stacks.set(tagName, stack);
   }
+  const paramNameLower = extractNamedParamLower(openTag, tagName);
   stack.push({
     contentStart,
-    isNamed: isNamedParamOpenTag(openTag, tagName),
+    isNamed: paramNameLower !== null,
+    paramNameLower,
   });
 }
 
@@ -117,6 +139,22 @@ function appendUnclosedParamSpans(
       }
     }
   }
+}
+
+function matchesOpenParamClose(
+  top: OpenParamFrame | undefined,
+  closeParamNameLower: string | null,
+  tagName: string
+): boolean {
+  if (closeParamNameLower === null) {
+    return true;
+  }
+  return (
+    top !== undefined &&
+    top.paramNameLower !== null &&
+    (closeParamNameLower === top.paramNameLower ||
+      closeParamNameLower === tagName)
+  );
 }
 
 function advanceParamScanAt(
@@ -135,7 +173,17 @@ function advanceParamScanAt(
     if (!closed) {
       return lt + 1;
     }
-    const frame = stacks.get(closed.tagName)?.pop();
+    const stack = stacks.get(closed.tagName);
+    if (
+      !matchesOpenParamClose(
+        stack?.at(-1),
+        closed.closeParamNameLower,
+        closed.tagName
+      )
+    ) {
+      return lt + 1;
+    }
+    const frame = stack?.pop();
     if (frame?.isNamed && lt > frame.contentStart) {
       spans.push({ start: frame.contentStart, end: lt });
     }

@@ -26,7 +26,7 @@ export function hasNestedDeclaredGlm5ToolCall(options: {
     if (!close) {
       break;
     }
-    const innerBody = options.body.slice(openEnd, close.index);
+    const innerBody = options.body.slice(openEnd, close.index).trimStart();
     const boundary = innerBody.search(NESTED_TOOL_NAME_BOUNDARY_RE);
     const rawName = innerBody
       .slice(0, boundary < 0 ? innerBody.length : boundary)

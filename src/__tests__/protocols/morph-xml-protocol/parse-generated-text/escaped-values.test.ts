@@ -242,4 +242,59 @@ describe("morph-xml escaped values: raw values and CDATA stay as written", () =>
       { path: "a.js", edits: [{ oldText: "i &lt; n", newText: "i &lt;= n" }] }
     );
   });
+
+  it("decodes nested XML string leaves inside anyOf union objects while keeping JSON text raw", async () => {
+    const queryTool: LanguageModelV4FunctionTool = {
+      type: "function",
+      name: "run_query",
+      inputSchema: {
+        type: "object",
+        properties: {
+          target: {
+            anyOf: [
+              {
+                type: "object",
+                properties: {
+                  kind: { const: "sql" },
+                  sql: { type: "string" },
+                },
+                required: ["kind", "sql"],
+                additionalProperties: false,
+              },
+              {
+                type: "object",
+                properties: {
+                  kind: { const: "id" },
+                  id: { type: "integer" },
+                },
+                required: ["kind", "id"],
+                additionalProperties: false,
+              },
+            ],
+          },
+        },
+        required: ["target"],
+      },
+    };
+    await expectSameInBothModes(
+      "<run_query><target><kind>sql</kind><sql>SELECT id FROM users WHERE age &gt;= 20 AND role &lt;&gt; 'guest'</sql></target></run_query>",
+      [queryTool],
+      {
+        target: {
+          kind: "sql",
+          sql: "SELECT id FROM users WHERE age >= 20 AND role <> 'guest'",
+        },
+      }
+    );
+    await expectSameInBothModes(
+      '<run_query><target>{"kind":"sql","sql":"SELECT id FROM users WHERE role &lt;> \'guest\'"}</target></run_query>',
+      [queryTool],
+      {
+        target: {
+          kind: "sql",
+          sql: "SELECT id FROM users WHERE role &lt;> 'guest'",
+        },
+      }
+    );
+  });
 });

@@ -490,7 +490,12 @@ export function parseQwen3CoderToolParserParamTagAt(
   }
 
   const valueStart = openEnd + 1;
-  const close = findClosingTagEnd(lowerText, valueStart, tagNameLower);
+  const close = findClosingTagEnd(
+    lowerText,
+    valueStart,
+    tagNameLower,
+    toLowerCaseSameLength(paramName)
+  );
   if (!close) {
     return parseQwen3CoderToolParserUnclosedParamValue({
       text,

@@ -111,4 +111,89 @@ describe("schema-coerce: anyOf/oneOf union coercion", () => {
       limit: 25,
     });
   });
+
+  it("coerces empty strings to {} for non-nullable unconstrained objects and keeps required objects untouched", () => {
+    expect(coerceBySchema("", { type: "object" })).toEqual({});
+    expect(coerceBySchema("  \n ", { type: "object", properties: {} })).toEqual(
+      {}
+    );
+    expect(
+      coerceBySchema("", {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"],
+      })
+    ).toBe("");
+    expect(
+      coerceBySchema("", {
+        type: "object",
+        minProperties: 1,
+      })
+    ).toBe("");
+  });
+
+  it("coerces multiline and nested XML children strings for objects, arrays, and unions", () => {
+    const metaSchema = {
+      type: "object",
+      properties: {
+        draft: { type: "boolean" },
+        retries: { type: "integer" },
+        extra: { type: "object" },
+      },
+      required: ["draft", "retries", "extra"],
+    };
+    expect(
+      coerceBySchema(
+        "<draft>false</draft>\n<extra>\n</extra>\n<retries>0</retries>",
+        metaSchema
+      )
+    ).toEqual({ draft: false, retries: 0, extra: {} });
+
+    expect(
+      coerceBySchema(
+        "<kind>\nsql\n</kind>\n<sql>\nSELECT id FROM users WHERE age >= 20 AND role <> 'guest'\n</sql>",
+        discriminatedUnionSchema
+      )
+    ).toEqual({
+      kind: "sql",
+      sql: "SELECT id FROM users WHERE age >= 20 AND role <> 'guest'",
+    });
+
+    const filtersSchema = {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          field: { type: "string" },
+          op: { type: "string" },
+          value: { type: "string" },
+        },
+        required: ["field", "op", "value"],
+      },
+    };
+    expect(
+      coerceBySchema(
+        "<item>\n<field>\nactive\n</field>\n<op>\n=\n</op>\n<value>\ntrue\n</value>\n</item>\n<item>\n<field>\ntier\n</field>\n<op>\n!=\n</op>\n<value>\nfree\n</value>\n</item>",
+        filtersSchema
+      )
+    ).toEqual([
+      { field: "active", op: "=", value: "true" },
+      { field: "tier", op: "!=", value: "free" },
+    ]);
+  });
+
+  it("recovers fully XML-escaped JSON only when raw JSON parsing fails", () => {
+    expect(
+      coerceBySchema(
+        "{&quot;kind&quot;:&quot;sql&quot;,&quot;sql&quot;:&quot;a &lt;&gt; b&quot;}",
+        discriminatedUnionSchema
+      )
+    ).toEqual({ kind: "sql", sql: "a <> b" });
+    expect(
+      coerceBySchema(
+        '{"kind":"sql","sql":"a &lt;&gt; b"}',
+        discriminatedUnionSchema
+      )
+    ).toEqual({ kind: "sql", sql: "a &lt;&gt; b" });
+  });
 });

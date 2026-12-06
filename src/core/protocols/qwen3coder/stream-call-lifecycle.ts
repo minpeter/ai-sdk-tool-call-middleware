@@ -18,8 +18,8 @@ import {
   mergeArgsWithPartialParam,
   mergeParamValue,
   QWEN3CODER_TOOL_PARSER_STREAM_NAME_TAG_RE,
-  sanitizePartialParamValueForProgress,
 } from "./call-syntax";
+import { sanitizePartialParamValueForProgress } from "./param-tag-closing";
 import { parseQwen3CoderToolParserParamTagAt } from "./param-tag-parsing";
 import { normalizeXmlTextValue } from "./param-tag-primitives";
 import { parseCallContent } from "./stream-call-content";

@@ -4,6 +4,11 @@ import { getStringTypedProperties } from "../schema/coercion";
 
 const MALFORMED_CLOSE_SOURCE = `</\\s+(${XML_NAME_CHAR_SOURCE}+)\\s*>`;
 const MALFORMED_CLOSE_RE_G = new RegExp(MALFORMED_CLOSE_SOURCE, "gu");
+/**
+ * Codex `update_plan` live regression compatibility (see
+ * `update-plan.normalize-close-tag.test.ts`): models occasionally omit the
+ * closing `</step>` between adjacent plan entries (`</status><step><step>`).
+ */
 const STATUS_TO_STEP_BOUNDARY_RE = /<\/status>\s*<step>/g;
 const WHITESPACE_REGEX = /\s/;
 const INDEX_NAME_AT_RE = /\d+/y;

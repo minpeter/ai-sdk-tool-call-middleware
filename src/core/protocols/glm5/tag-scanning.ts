@@ -9,6 +9,7 @@ export interface Glm5StructuralTag {
 
 const ARG_TAG_RE = /<\s*(\/?)[ \t\r\n]*(arg_key|arg_value)[ \t\r\n]*>/gi;
 const LINE_BREAK_RE = /[\r\n]/;
+const NON_WHITESPACE_RE = /\S/;
 const POTENTIAL_VALUE_TAGS = [
   "</arg_value>",
   "</arg_key>",
@@ -250,14 +251,21 @@ export function extractRawGlm5ToolName(options: {
   complete: boolean;
   tags: Glm5StructuralTag[];
 }): { argsStart: number; rawName: string } | null {
+  const nameStart = options.body.search(NON_WHITESPACE_RE);
+  if (nameStart === -1) {
+    return null;
+  }
   const firstTagStart = options.tags[0]?.start ?? -1;
-  const newline = options.body.search(LINE_BREAK_RE);
-  const boundaries = [firstTagStart, newline].filter((index) => index >= 0);
+  const relativeNewline = options.body.slice(nameStart).search(LINE_BREAK_RE);
+  const newline = relativeNewline >= 0 ? nameStart + relativeNewline : -1;
+  const boundaries = [firstTagStart, newline].filter(
+    (index) => index >= nameStart
+  );
   if (boundaries.length === 0 && !options.complete) {
     return null;
   }
   const argsStart =
     boundaries.length > 0 ? Math.min(...boundaries) : options.body.length;
-  const rawName = options.body.slice(0, argsStart).trim();
+  const rawName = options.body.slice(nameStart, argsStart).trim();
   return rawName ? { argsStart, rawName } : null;
 }

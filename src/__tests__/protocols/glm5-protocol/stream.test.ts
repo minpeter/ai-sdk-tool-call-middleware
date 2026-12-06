@@ -930,6 +930,21 @@ describe("glm5Protocol streaming/non-streaming equivalence", () => {
         "</tool_call>",
       ].join(""),
     },
+    {
+      name: "multiline newline-prefixed tool name and parallel calls",
+      text: [
+        "<tool_call>\nget-weather\n<arg_key>city</arg_key>\n<arg_value>Seoul</arg_value>\n<arg_key>days</arg_key>\n<arg_value>3</arg_value>\n</tool_call>\n",
+        '<tool_call>\n    "ping"\n</tool_call>',
+      ].join(""),
+    },
+    {
+      name: "leading newline before <arg_key> without a tool name fails closed",
+      text: "<tool_call>\n<arg_key>city</arg_key><arg_value>Seoul</arg_value></tool_call>",
+    },
+    {
+      name: "nested multiline declared tool call inside value stays rejected",
+      text: "<tool_call>\necho\n<arg_key>message</arg_key><arg_value><tool_call>\nping\n</tool_call></arg_value></tool_call>",
+    },
   ];
 
   it.each(cases)("produces identical final calls: $name", async ({ text }) => {

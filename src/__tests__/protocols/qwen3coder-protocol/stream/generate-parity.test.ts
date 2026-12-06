@@ -494,6 +494,30 @@ describe.each(protocols)("%s stream matches generate", (_name, protocol) => {
           },
         ],
       },
+      {
+        label: "echoed </parameter=NAME> and </parameter=parameter> close tags",
+        text: `<tool_call><function=publish_doc>\n<parameter=title>\nParser Guide\n</parameter=parameter>\n<parameter=body>\n${bodyText}\n</parameter=body>\n</function></tool_call>`,
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: { title: "Parser Guide", body: bodyText },
+          },
+        ],
+      },
+      {
+        label:
+          "mismatched </parameter=other> inside literal body does not prematurely close <parameter=body>",
+        text: "<tool_call><function=publish_doc><parameter=title>Guide</parameter=title><parameter=body>Keep </parameter=other> verbatim and <tool_call>ping</tool_call></parameter=body></function></tool_call>",
+        expected: [
+          {
+            toolName: "publish_doc",
+            input: {
+              title: "Guide",
+              body: "Keep </parameter=other> verbatim and <tool_call>ping</tool_call>",
+            },
+          },
+        ],
+      },
     ];
     for (const { label, text, expected } of shieldedCases) {
       const generated = generateOutput(protocol, text, docTools);

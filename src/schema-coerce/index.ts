@@ -137,10 +137,29 @@ function coerceObjectToObject(
   return out;
 }
 
+function canCoerceEmptyStringToObject(
+  unwrapped: Record<string, unknown>
+): boolean {
+  if (Array.isArray(unwrapped.required) && unwrapped.required.length > 0) {
+    return false;
+  }
+  if (
+    typeof unwrapped.minProperties === "number" &&
+    unwrapped.minProperties > 0
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function coerceStringToObject(
   s: string,
   unwrapped: Record<string, unknown>
 ): unknown {
+  if (s === "" && canCoerceEmptyStringToObject(unwrapped)) {
+    return {};
+  }
+
   const parsed = parseLooseStructuredString(s);
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     return coerceObjectToObject(parsed as Record<string, unknown>, unwrapped);

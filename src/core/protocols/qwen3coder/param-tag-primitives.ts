@@ -10,6 +10,10 @@ import {
   skipAsciiWhitespace,
 } from "./call-syntax";
 import { unwrapCdataSections } from "./cdata";
+import {
+  isSelfClosingXmlTag,
+  parseMatchingTagHeader,
+} from "./param-tag-closing";
 import type { Qwen3CoderParamValueKind } from "./value-decoding";
 import {
   decodeQwen3CoderParamValueText,
@@ -118,55 +122,35 @@ export function parseShorthandValue(
   return value.length > 0 ? value : null;
 }
 
-function parseMatchingTagHeader(
-  textLower: string,
-  lt: number,
+function extractLowerParamNameFromOpenTag(
+  openTagLower: string,
   tagNameLower: string
-): { isClosing: boolean; afterName: number } | null {
-  let i = skipAsciiWhitespace(textLower, lt + 1);
-  const isClosing = textLower[i] === "/";
-  if (isClosing) {
-    i += 1;
-    i = skipAsciiWhitespace(textLower, i);
+): string | null {
+  const shorthand = parseShorthandValue(openTagLower, tagNameLower);
+  if (shorthand !== null) {
+    const trimmed = unescapeXml(shorthand).trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
   }
-  if (!textLower.startsWith(tagNameLower, i)) {
-    return null;
-  }
-
-  const afterName = i + tagNameLower.length;
-  const boundary = textLower[afterName] ?? "";
-  const validBoundary = isClosing
-    ? isTagBoundaryChar(boundary)
-    : isTagBoundaryChar(boundary) || boundary === "=";
-  if (boundary && !validBoundary) {
-    return null;
-  }
-
-  return { isClosing, afterName };
-}
-
-function isSelfClosingXmlTag(
-  textLower: string,
-  lt: number,
-  gt: number
-): boolean {
-  return textLower
-    .slice(lt, gt + 1)
-    .trimEnd()
-    .endsWith("/>");
+  const attr = getAttributeValue(openTagLower, "name");
+  return attr && attr.length > 0 ? attr : null;
 }
 
 /**
  * Finds the close tag matching an already-open `tagNameLower` element.
  * `textLower` must be a CDATA-masked lowercase copy (see cdataMaskedLower),
- * so markup inside CDATA sections is never matched.
+ * so markup inside CDATA sections is never matched. When `expectedParamNameLower`
+ * is provided, also accepts echoed-name closing tags (`</parameter=NAME>` or
+ * `</parameter=parameter>`) matching the currently open parameter frame.
  */
 export function findClosingTagEnd(
   textLower: string,
   startIndex: number,
-  tagNameLower: string
+  tagNameLower: string,
+  expectedParamNameLower?: string | null
 ): { start: number; end: number } | null {
-  let depth = 1;
+  const openNames: Array<string | null> = [expectedParamNameLower ?? null];
   let index = startIndex;
   while (true) {
     const lt = textLower.indexOf("<", index);
@@ -174,9 +158,24 @@ export function findClosingTagEnd(
       return null;
     }
 
-    const header = parseMatchingTagHeader(textLower, lt, tagNameLower);
+    const expectedCloseName = openNames.at(-1) ?? null;
+    const header = parseMatchingTagHeader(
+      textLower,
+      lt,
+      tagNameLower,
+      expectedCloseName
+    );
     if (!header) {
       index = lt + 1;
+      continue;
+    }
+
+    if (header.isClosing) {
+      openNames.pop();
+      if (openNames.length === 0) {
+        return { start: lt, end: header.gt + 1 };
+      }
+      index = header.gt + 1;
       continue;
     }
 
@@ -185,18 +184,15 @@ export function findClosingTagEnd(
       return null;
     }
 
-    if (header.isClosing) {
-      depth -= 1;
-      if (depth === 0) {
-        return { start: lt, end: gt + 1 };
-      }
-      index = gt + 1;
-      continue;
-    }
-
-    const isSelfClosing = isSelfClosingXmlTag(textLower, lt, gt);
-    if (!isSelfClosing) {
-      depth += 1;
+    if (!isSelfClosingXmlTag(textLower, lt, gt)) {
+      const nestedName =
+        expectedCloseName === null
+          ? null
+          : extractLowerParamNameFromOpenTag(
+              textLower.slice(lt, gt + 1),
+              tagNameLower
+            );
+      openNames.push(nestedName);
     }
     index = gt + 1;
   }

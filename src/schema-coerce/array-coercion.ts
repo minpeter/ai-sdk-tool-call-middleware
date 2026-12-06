@@ -1,4 +1,7 @@
-import { parseLooseStructuredString } from "./loose-structured-string";
+import {
+  parseLooseStructuredString,
+  parseXmlChildrenValue,
+} from "./loose-structured-string";
 import {
   DIGIT_KEY_REGEX,
   isPrimitiveMatchForSchemaType,
@@ -42,6 +45,21 @@ export function coerceStringToArray(
     const parsed = parseLooseStructuredString(s);
     if (Array.isArray(parsed)) {
       return coerceArrayItems(parsed);
+    }
+
+    if (s.startsWith("<")) {
+      const xmlChildren = parseXmlChildrenValue(s);
+      if (xmlChildren) {
+        const coercedXml = coerceObjectToArray(
+          xmlChildren,
+          prefixItems,
+          itemsSchema,
+          coerceValue
+        );
+        if (coercedXml !== null) {
+          return coercedXml;
+        }
+      }
     }
 
     const csv = s.includes("\n")
