@@ -10,7 +10,6 @@ import {
   LF,
   LT,
   matchClosingTag,
-  matchToolOpenTag,
   PARTIAL,
   RBRACE,
   RBRACKET,
@@ -26,6 +25,8 @@ export type YamlBodyScan =
   | { kind: "unclosed"; contentEnd: number; complete: boolean }
   /** More text could change the answer. Only returned by non-final scans. */
   | { kind: "pending" };
+
+export type YamlFinalBodyScan = Exclude<YamlBodyScan, { kind: "pending" }>;
 
 export const PENDING: YamlBodyScan = { kind: "pending" };
 export const CONTINUE = "continue";
@@ -90,13 +91,7 @@ export abstract class YamlBodyScannerBase {
   protected flowQuote: number | null = null;
   protected flowTokenStart = true;
 
-  /**
-   * The first closing tag found in a plain value with text after it, or in
-   * a comment.
-   */
-  protected ambiguousClose: { contentEnd: number; closeEnd: number } | null =
-    null;
-  /** The rest of the current line is a YAML comment (`# …`). */
+  /** The rest of the current flow line is a YAML comment (`# …`). */
   protected inComment = false;
 
   constructor(toolName: string, toolNames: ReadonlySet<string>, start = 0) {
@@ -111,18 +106,11 @@ export abstract class YamlBodyScannerBase {
     if (!final) {
       return PENDING;
     }
-    return this.endBody("unclosed", text.length, this.isCompleteAtEnd());
-  }
-
-  protected endBody(
-    kind: "interrupted" | "unclosed",
-    contentEnd: number,
-    complete: boolean
-  ): YamlBodyScan {
-    if (this.ambiguousClose) {
-      return { kind: "closed", ...this.ambiguousClose };
-    }
-    return { kind, contentEnd, complete };
+    return {
+      kind: "unclosed",
+      contentEnd: text.length,
+      complete: this.isCompleteAtEnd(),
+    };
   }
 
   /**
@@ -310,12 +298,6 @@ export abstract class YamlBodyScannerBase {
         continue;
       }
       if (this.inComment) {
-        if (c === LT) {
-          const step = this.scanMidLineTag(text, i, final);
-          if (step !== null) {
-            return step;
-          }
-        }
         continue;
       }
       if (
@@ -367,11 +349,6 @@ export abstract class YamlBodyScannerBase {
         if (step !== null) {
           return step;
         }
-      } else if (
-        c === HASH &&
-        (i === this.lineStart || isBlank(text.charCodeAt(i - 1)))
-      ) {
-        this.inComment = true;
       }
     }
     this.pos = text.length;
@@ -395,73 +372,11 @@ export abstract class YamlBodyScannerBase {
       }
       // The output ended inside the closing tag, right after a value whose
       // own end cannot be told apart from a cut.
-      return this.endBody("unclosed", at, false);
+      return { kind: "unclosed", contentEnd: at, complete: false };
     }
     if (closeEnd >= 0) {
-      return this.resolveMidLineClose(text, at, closeEnd, final);
+      return { kind: "closed", contentEnd: at, closeEnd };
     }
-    // A tool tag in a comment (`# see </probe> then <probe>`) is comment
-    // text, like a closing tag there: a later closing tag decides. Only a
-    // closing tag directly followed by a tool tag ends the call there (see
-    // `resolveMidLineClose`). The open tag's own line keeps its prose rule.
-    if (this.inComment && this.seenNewline) {
-      return null;
-    }
-    if (this.ambiguousClose || !this.seenNewline) {
-      // A tool tag after an ambiguous closing tag means that tag was the
-      // end. On the open tag's own line (`Use <probe> like <probe>\n…`) the
-      // first tag was prose and a new call starts here.
-      const open = matchToolOpenTag(text, at, this.toolNames);
-      if (open === PARTIAL && !final) {
-        this.pos = at;
-        return PENDING;
-      }
-      if (open === true) {
-        return this.endBody("interrupted", at, false);
-      }
-    }
-    return null;
-  }
-
-  protected resolveMidLineClose(
-    text: string,
-    at: number,
-    closeEnd: number,
-    final: boolean
-  ): YamlBodyScan | null {
-    const closed: YamlBodyScan = { kind: "closed", contentEnd: at, closeEnd };
-    // A body written on the open tag's line ends at its first closing tag.
-    if (!this.seenNewline) {
-      return closed;
-    }
-    const p = this.skip(text, closeEnd);
-    if (p >= text.length) {
-      if (!final) {
-        this.pos = at;
-        return PENDING;
-      }
-      // In a comment it is ambiguous even at the end of the text.
-      if (!this.inComment) {
-        return closed;
-      }
-    }
-    const code = p < text.length ? text.charCodeAt(p) : -1;
-    // In a comment (`v: x  # see </probe>`) the tag may be text even at the
-    // end of the line: it ends the call only if no later closing tag does.
-    if (code === LF && !this.inComment) {
-      return closed;
-    }
-    if (code === LT) {
-      const open = matchToolOpenTag(text, p, this.toolNames);
-      if (open === PARTIAL && !final) {
-        this.pos = at;
-        return PENDING;
-      }
-      if (open === true) {
-        return closed;
-      }
-    }
-    this.ambiguousClose ??= { contentEnd: at, closeEnd };
     return null;
   }
 
