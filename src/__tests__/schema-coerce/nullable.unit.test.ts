@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { coerceBySchema, schemaAllowsNull } from "../../schema-coerce";
+import { isStringOrNullableStringSchema } from "../../schema-coerce/nullable";
 
 // zod `.nullable()` emits `anyOf: [<branch>, { type: "null" }]`.
 const nullable = (branch: Record<string, unknown>) => ({
@@ -173,5 +174,18 @@ describe("schemaAllowsNull", () => {
     [{ type: ["string", "null"], not: { type: "null" } }, false],
   ])("%j -> %s", (schema, expected) => {
     expect(schemaAllowsNull(schema)).toBe(expected);
+  });
+});
+
+describe("isStringOrNullableStringSchema", () => {
+  it.each([
+    [{ anyOf: [{ type: "string" }, false] }, true],
+    [{ anyOf: [{ type: "string" }, { jsonSchema: false }] }, true],
+    [{ oneOf: [{ type: "string" }, { type: "null" }, false] }, true],
+    [{ anyOf: [false, { type: "null" }] }, false],
+    [{ anyOf: [false] }, false],
+    [{ anyOf: [{ type: "string" }, { type: "number" }, false] }, false],
+  ])("%j -> %s", (schema, expected) => {
+    expect(isStringOrNullableStringSchema(schema)).toBe(expected);
   });
 });

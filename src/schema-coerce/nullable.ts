@@ -236,7 +236,9 @@ function branchesAreStringOrNullOnly(
     branches.length > 0 &&
     branches.every(
       (b) =>
-        isNullOnlySchema(b) || isStringOrNullableStringSchema(b, new Set(seen))
+        unwrapJsonSchema(b) === false ||
+        isNullOnlySchema(b) ||
+        isStringOrNullableStringSchema(b, new Set(seen))
     )
   );
 }
