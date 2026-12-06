@@ -11,6 +11,7 @@ import {
 } from "../../utils/primitives/protocol-utils";
 import { recoverToolCallFromJsonCandidates } from "../../utils/recovery/generated-text-json-recovery";
 import {
+  hasPrototypeSensitiveStructuralKey,
   toolCallInputHasPrototypeSensitiveKey,
   toolCallTextHasPrototypeSensitiveKey,
 } from "../../utils/security/prototype-sensitive-keys";
@@ -23,7 +24,6 @@ import type { ArgumentKeyPolicy } from "./argument-key-policy";
 import {
   ArgumentKeyPolicyError,
   applyArgumentKeyPolicy,
-  containsPrototypeSensitiveArgumentKey,
   extractArgumentKeyPolicy,
   hasPrototypeSensitiveKeyInJsonLikeObject,
   isArgumentKeyPolicyError,
@@ -39,7 +39,6 @@ import {
 import {
   normalizeInvalidJsonEscapes,
   repairToolCallJsonForTools,
-  topLevelNullArgumentMatchesToolSchema,
 } from "./json-repair";
 import { extractStreamingToolCallProgress } from "./streaming-progress";
 
@@ -62,7 +61,7 @@ function tryParseDoubleEncodedArguments(
     const parsed = parseRJSON(
       normalizeInvalidJsonEscapes(normalizeJsonStringCtrl(args))
     );
-    return isRecord(parsed) && !containsPrototypeSensitiveArgumentKey(parsed)
+    return isRecord(parsed) && !hasPrototypeSensitiveStructuralKey(parsed)
       ? parsed
       : null;
   } catch {
@@ -71,13 +70,17 @@ function tryParseDoubleEncodedArguments(
 }
 
 function applyNonRecordArgumentPolicy(
-  toolName: string,
   args: Exclude<unknown, Record<string, unknown>>,
-  tools: LanguageModelV4FunctionTool[],
   keyPolicy: ArgumentKeyPolicy | undefined
 ): { args: unknown } | null {
   if (args === null) {
-    return topLevelNullArgumentMatchesToolSchema(toolName, tools)
+    return keyPolicy !== undefined &&
+      argumentValueMatchesSchemaKeyShape(
+        null,
+        keyPolicy.schema,
+        new Set(),
+        true
+      )
       ? { args }
       : null;
   }
@@ -116,12 +119,7 @@ export function applyToolArgumentKeyPolicy(
   }
   const normalizedArgs = args === undefined ? {} : args;
   if (!isRecord(normalizedArgs)) {
-    return applyNonRecordArgumentPolicy(
-      toolName,
-      normalizedArgs,
-      tools,
-      keyPolicy
-    );
+    return applyNonRecordArgumentPolicy(normalizedArgs, keyPolicy);
   }
   const policyArgs = applyArgumentKeyPolicy(normalizedArgs, keyPolicy);
   return policyArgs === null ? null : { args: policyArgs };
@@ -239,7 +237,10 @@ export function recoverKnownToolCallsFromText(
   tools: LanguageModelV4FunctionTool[],
   resolver?: ProtocolToolCallResolver
 ): Extract<ResolvedProtocolToolCall, { ok: true }>[] | null {
-  if (hasPrototypeSensitiveKeyInJsonLikeObject(text)) {
+  if (
+    hasPrototypeSensitiveKeyInJsonLikeObject(text) ||
+    toolCallTextHasPrototypeSensitiveKey(text)
+  ) {
     return null;
   }
 

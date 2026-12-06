@@ -263,14 +263,6 @@ describe("Hermes Seed array with partial wrapper close", () => {
       body: '[{"name":"list_dir","arguments":{"path":"/src"}},{"name":"read_file","arguments":{"__proto__":{}}}]',
     },
     {
-      name: "single-call array",
-      body: '[{"name":"list_dir","arguments":{"path":"/src"}}]',
-    },
-    {
-      name: "string arguments inside the array",
-      body: '[{"name":"list_dir","arguments":"{\\"path\\":\\"/src\\"}"},{"name":"read_file","arguments":{"path":"/src/main.ts"}}]',
-    },
-    {
       name: "truncated JSON array",
       body: '[{"name":"list_dir","arguments":{"path":"/src"}},{"name":"read_file","arguments":{"path":"/src/main.ts"}',
     },

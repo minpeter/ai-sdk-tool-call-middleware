@@ -5,7 +5,6 @@ import {
   extractArgumentKeyPolicy,
   hasPrototypeSensitiveKeyInJsonLikeObject,
 } from "./argument-key-policy";
-import { argumentValueMatchesSchemaKeyShape } from "./argument-schema";
 import type { JsonDepthScanState } from "./json-nesting-guard";
 import {
   consumeJsonDepthClose,
@@ -18,22 +17,6 @@ import {
   extractStrictTopLevelStringProperty,
   findStrictTopLevelJsonPropertyValueStart,
 } from "./streaming-progress";
-
-export function topLevelNullArgumentMatchesToolSchema(
-  toolName: string,
-  tools: LanguageModelV4FunctionTool[]
-): boolean {
-  const tool = tools.find((candidate) => candidate.name === toolName);
-  if (!tool || tool.inputSchema === undefined) {
-    return false;
-  }
-  return argumentValueMatchesSchemaKeyShape(
-    null,
-    tool.inputSchema,
-    new Set(),
-    true
-  );
-}
 
 /** Maximum size (in UTF-16 code units) for the arguments body before bailing out of repair. */
 const REPAIR_MAX_ARGS_BODY_SIZE = 102_400;
@@ -239,28 +222,16 @@ function collectRepairKeyPositions(
 }
 
 function uniqueRepairKeyPositions(
-  positions: JsonRepairKeyPosition[],
-  keepLast: boolean
+  positions: JsonRepairKeyPosition[]
 ): JsonRepairKeyPosition[] {
-  const selectedByKey = new Map<string, number>();
-  for (let index = 0; index < positions.length; index += 1) {
-    if (keepLast || !selectedByKey.has(positions[index].key)) {
-      selectedByKey.set(positions[index].key, index);
+  const seenKeys = new Set<string>();
+  return positions.filter((entry) => {
+    if (seenKeys.has(entry.key)) {
+      return false;
     }
-  }
-  return positions.filter(
-    (_, index) => selectedByKey.get(positions[index].key) === index
-  );
-}
-
-function sameRepairPositions(
-  left: JsonRepairKeyPosition[],
-  right: JsonRepairKeyPosition[]
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((entry, index) => entry.matchStart === right[index].matchStart)
-  );
+    seenKeys.add(entry.key);
+    return true;
+  });
 }
 
 function escapeMalformedStringInner(inner: string): string {
@@ -306,55 +277,6 @@ function parsePossiblyMalformedJsonString(value: string): unknown | undefined {
   } catch {
     // swallow parse failures and return undefined
   }
-}
-
-function scoreRepairValue(value: string): [number, number] {
-  try {
-    JSON.parse(value);
-    return [1, 0];
-  } catch {
-    return parsePossiblyMalformedJsonString(value) === undefined
-      ? [0, 0]
-      : [0, 1];
-  }
-}
-
-function scoreRepairKeyPositions(
-  argsBody: string,
-  positions: JsonRepairKeyPosition[]
-): [number, number] {
-  let rawOk = 0;
-  let repaired = 0;
-  for (let index = 0; index < positions.length; index += 1) {
-    const valueEnd =
-      index + 1 < positions.length
-        ? positions[index + 1].matchStart
-        : argsBody.length;
-    const value = argsBody
-      .slice(positions[index].valueStart, valueEnd)
-      .replace(TRAILING_COMMA_RE, "");
-    const [rawScore, repairScore] = scoreRepairValue(value);
-    rawOk += rawScore;
-    repaired += repairScore;
-  }
-  return [rawOk, repaired];
-}
-
-function chooseRepairKeyPositions(
-  argsBody: string,
-  positions: JsonRepairKeyPosition[]
-): JsonRepairKeyPosition[] {
-  const firstPositions = uniqueRepairKeyPositions(positions, false);
-  const lastPositions = uniqueRepairKeyPositions(positions, true);
-  if (sameRepairPositions(firstPositions, lastPositions)) {
-    return firstPositions;
-  }
-  const firstScore = scoreRepairKeyPositions(argsBody, firstPositions);
-  const lastScore = scoreRepairKeyPositions(argsBody, lastPositions);
-  return lastScore[0] > firstScore[0] ||
-    (lastScore[0] === firstScore[0] && lastScore[1] > firstScore[1])
-    ? lastPositions
-    : firstPositions;
 }
 
 function parseRepairValue(value: string): unknown | undefined {
@@ -437,7 +359,7 @@ function repairToolCallJson(
 
   const args = parseRepairArguments(
     argsBody,
-    chooseRepairKeyPositions(argsBody, collectedKeys),
+    uniqueRepairKeyPositions(collectedKeys),
     keyPolicy
   );
   return args === null ? null : { name: toolName, arguments: args };
@@ -530,11 +452,3 @@ export function normalizeInvalidJsonEscapes(json: string): string {
   parts.push(json.slice(chunkStart));
   return parts.join("");
 }
-
-/**
- * Discriminated result of resolving a raw `<tool_call>` JSON body into a final,
- * emittable tool call. Shared by the non-streaming (`parseGeneratedText` ->
- * `processToolCallJson`) and streaming (`createStreamParser` -> `emitToolCall`)
- * paths so both apply identical parse -> validate -> repair semantics. Only the
- * emission of the success / failure result differs between the two paths.
- */

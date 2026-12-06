@@ -419,128 +419,24 @@ describe("recoverToolCallFromJsonCandidates envelope variants", () => {
 });
 
 describe("recoverToolCallFromJsonCandidates cross-format blocks", () => {
-  it("recovers Qwen-style function blocks (Step 3.5 shape)", () => {
-    const text =
-      "<tool_call>\n<function=get_weather>\n<parameter=city>\nSeoul\n</parameter>\n<parameter=mood>\nsunny\n</parameter>\n</function>\n</tool_call>";
-
-    const recovered = recoverToolCallFromJsonCandidates(text, tools);
-
-    const call = recovered?.find((part) => part.type === "tool-call") as any;
-    expect(call).toBeDefined();
-    expect(call.toolName).toBe("get_weather");
-    expect(JSON.parse(call.input)).toEqual({ city: "Seoul" });
-  });
-
-  it("recovers Qwen-style call blocks with name attributes", () => {
-    const text =
-      '<tool_call>\n<call name="get_weather">\n<parameter=city>Seoul</parameter>\n</call>\n</tool_call>';
-
-    const recovered = recoverToolCallFromJsonCandidates(text, tools);
-
-    const call = recovered?.find((part) => part.type === "tool-call") as any;
-    expect(call).toBeDefined();
-    expect(call.toolName).toBe("get_weather");
-    expect(JSON.parse(call.input)).toEqual({ city: "Seoul" });
-  });
-
-  it("recovers Qwen-style tool blocks with child tool_name tags", () => {
-    const text =
-      "<tool_call>\n<tool>\n<tool_name>get_weather</tool_name>\n<parameter=city>Seoul</parameter>\n</tool>\n</tool_call>";
-
-    const recovered = recoverToolCallFromJsonCandidates(text, tools);
-
-    const call = recovered?.find((part) => part.type === "tool-call") as any;
-    expect(call).toBeDefined();
-    expect(call.toolName).toBe("get_weather");
-    expect(JSON.parse(call.input)).toEqual({ city: "Seoul" });
-  });
-
-  it("terminates Qwen-style blocks at malformed close tags without swallowing trailing text", () => {
-    const text =
-      "<function=get_weather><parameter=city>Seoul</parameter></function garbage> done";
-
-    const recovered = recoverToolCallFromJsonCandidates(text, tools);
-
-    const call = recovered?.find((part) => part.type === "tool-call");
-    if (call?.type !== "tool-call") {
-      throw new Error("Expected a recovered tool call");
-    }
-    expect(call.toolName).toBe("get_weather");
-    expect(JSON.parse(call.input)).toEqual({ city: "Seoul" });
-
-    const textOut = recovered
-      ?.filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-    expect(textOut).toContain(" done");
-    expect(textOut).not.toContain("</function garbage>");
-  });
-
-  it("does not treat malformed close-like text inside a parameter as the block close", () => {
-    const text =
-      "<function=get_weather><parameter=city>literal </function garbage> text</parameter></function> done";
-
-    const recovered = recoverToolCallFromJsonCandidates(text, tools);
-
-    const call = recovered?.find((part) => part.type === "tool-call");
-    if (call?.type !== "tool-call") {
-      throw new Error("Expected a recovered tool call");
-    }
-    expect(JSON.parse(call.input)).toEqual({
-      city: "literal </function garbage> text",
-    });
-
-    const textOut = recovered
-      ?.filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-    expect(textOut).toContain(" done");
-  });
-
-  it("uses a malformed close inside an unclosed parameter when no later call close exists", () => {
-    const text =
-      "<function=get_weather><parameter=city>Seoul </function garbage> done </parameter> tail";
-
-    const recovered = recoverToolCallFromJsonCandidates(text, tools);
-
-    const call = recovered?.find((part) => part.type === "tool-call");
-    if (call?.type !== "tool-call") {
-      throw new Error("Expected a recovered tool call");
-    }
-    expect(JSON.parse(call.input)).toEqual({ city: "Seoul" });
-
-    const textOut = recovered
-      ?.filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-    expect(textOut).toContain(" done </parameter> tail");
-    expect(textOut).not.toContain("</function garbage>");
-  });
-
-  it("handles many close-like parameter fragments without quadratic scanning", () => {
+  it("drops prototype-sensitive Qwen-style function blocks in linear time without leaking payload", () => {
     const fragments = Array.from(
-      { length: 8000 },
+      { length: 4000 },
       (_, index) => `literal ${index} </function garbage>`
     ).join(" ");
-    const text = `<function=get_weather><parameter=city>${fragments}</parameter></function> done`;
+    const text = `Before <function=get_weather><parameter=constructor>${fragments}</parameter></function> done`;
 
     const startedAt = performance.now();
-    const recovered = recoverToolCallFromJsonCandidates(text, tools);
+    const result = recoverToolCallFromJsonCandidatesWithStatus(text, tools);
     const elapsedMs = performance.now() - startedAt;
 
-    const call = recovered?.find((part) => part.type === "tool-call");
-    if (call?.type !== "tool-call") {
-      throw new Error("Expected a recovered tool call");
-    }
-    const input = JSON.parse(call.input);
-    expect(input.city).toContain("literal 0 </function garbage>");
-    expect(input.city).toContain("literal 7999 </function garbage>");
-
-    const textOut = recovered
-      ?.filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-    expect(textOut).toContain(" done");
+    expect(result).toEqual({
+      kind: "dropped-sensitive-candidate",
+      content: [
+        { type: "text", text: "Before " },
+        { type: "text", text: " done" },
+      ],
+    });
     expect(elapsedMs).toBeLessThan(1000);
   });
 

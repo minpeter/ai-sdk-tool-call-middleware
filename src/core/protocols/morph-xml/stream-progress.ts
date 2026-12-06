@@ -120,16 +120,6 @@ export interface XmlStreamProgressResult {
   } | null;
 }
 
-export function parseXmlContentForStreamProgress(params: {
-  toolContent: string;
-  toolName: string;
-  toolSchema: unknown;
-  parseOptions?: Record<string, unknown>;
-  tools: LanguageModelV4FunctionTool[];
-}): string | null {
-  return parseXmlContentForStreamProgressWithMeta(params).fullInput;
-}
-
 const NULL_TEXT = "null";
 
 /**

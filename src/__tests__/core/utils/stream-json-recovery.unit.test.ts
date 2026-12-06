@@ -263,20 +263,21 @@ describe("createStreamJsonRecoveryTransform", () => {
     expect(out.some((p) => p.type === "tool-call")).toBe(true);
   });
 
-  it("keeps spaced Qwen function tags eligible for recovery", async () => {
+  it("drops prototype-sensitive spaced Qwen function tags without leaking", async () => {
     const out = await run([
       ...textBlock(
-        '<function = "get_weather"><parameter=city>Seoul</parameter></function>'
+        '<function = "get_weather"><parameter=__proto__>polluted</parameter></function>'
       ),
       finishPart,
     ]);
 
-    const toolCall = out.find((p) => p.type === "tool-call") as Extract<
-      LanguageModelV4StreamPart,
-      { type: "tool-call" }
-    >;
-    expect(toolCall).toBeDefined();
-    expect(JSON.parse(toolCall.input)).toEqual({ city: "Seoul" });
+    expect(out.some((p) => p.type === "tool-call")).toBe(false);
+    expect(
+      out
+        .filter((p) => p.type === "text-delta")
+        .map((p) => (p as { delta: string }).delta)
+        .join("")
+    ).toBe("");
   });
 
   it("passes everything through when no tools are configured", async () => {
@@ -529,12 +530,11 @@ describe("createStreamJsonRecoveryTransform name envelope inside prose", () => {
     }
   });
 
-  it("recovers mid-block arguments-first JSON, single-quoted JSON, single-tool bare JSON, and Qwen function tags", async () => {
+  it("recovers mid-block arguments-first JSON, single-quoted JSON, and single-tool bare JSON", async () => {
     for (const call of [
       '{"arguments":{"city":"Seoul"},"name":"get_weather"}',
       "{'name':'get_weather','arguments':{'city':'Seoul'}}",
       '{"city":"Seoul"}',
-      "<function=get_weather><parameter=city>Seoul</parameter></function>",
     ]) {
       for (const size of [1, 5, 1000]) {
         const out = await run([

@@ -18,7 +18,6 @@ import {
   parseJsonCandidate,
 } from "./generated-text-json-candidates";
 import {
-  extractFunctionBlockCallSpans,
   extractSensitiveFunctionBlockDropSpans,
   RECOVERABLE_QWEN_CALL_TAGS,
 } from "./generated-text-qwen-markup";
@@ -272,17 +271,17 @@ function isRecoveredSpan(span: RecoverySpan): span is RecoveredCallSpan {
 }
 
 /**
- * Recover tool calls embedded in plain text. Candidates come from three
+ * Recover tool calls embedded in plain text. Candidates come from two
  * scanners, each validated against the known tools:
  *
  *   1. JSON-like candidates (bare objects, fenced blocks, tagged bodies)
- *   2. Qwen3-Coder-style `<function=name><parameter=key>value` blocks
- *   3. `<tool_call>` blocks with YAML mapping bodies
+ *   2. `<tool_call>` blocks with YAML mapping bodies
  *
  * Every non-overlapping candidate that resolves becomes a tool-call part, so
  * multi-call payloads (consecutive bare JSON objects, orphan `<tool_call>`
  * separators, array-wrapped lists) are all recovered. Prototype-sensitive
- * known-tool candidates are consumed instead of falling back to visible text.
+ * known-tool candidates (including Qwen-style function blocks and incomplete
+ * tool markup) are consumed instead of falling back to visible text.
  */
 export function recoverToolCallFromJsonCandidatesWithStatus(
   text: string,
@@ -310,7 +309,6 @@ export function recoverToolCallFromJsonCandidatesWithStatus(
       });
     }
   }
-  spans.push(...extractFunctionBlockCallSpans(text, tools));
   spans.push(...extractSensitiveFunctionBlockDropSpans(text, tools));
   spans.push(...extractYamlToolCallSpans(text, tools));
   spans.push(...extractSensitiveIncompleteToolCallDropSpans(text, tools));

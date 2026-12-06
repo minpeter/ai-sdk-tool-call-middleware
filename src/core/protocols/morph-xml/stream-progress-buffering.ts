@@ -18,7 +18,6 @@ import {
   stringifyToolInputWithSchema,
 } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
-import { plainTextBodyFallback } from "./progress-analysis";
 import type {
   FlushTextFn,
   StreamingToolCallState,
@@ -38,12 +37,6 @@ export function getMorphToolSchema(
   toolName: string
 ) {
   return tools.find((t) => t.name === toolName)?.inputSchema;
-}
-
-function allowPlainTextBodyFallback(
-  parseOptions?: Record<string, unknown>
-): boolean {
-  return parseOptions?.repair !== false;
 }
 
 export interface HandleStreamingToolCallEndParams {
@@ -79,10 +72,7 @@ export function handleStreamingToolCallEnd(
 
   flushText(ctrl);
   try {
-    const parsedResult =
-      (allowPlainTextBodyFallback(parseOptions)
-        ? plainTextBodyFallback(toolContent, toolSchema)
-        : null) ?? parse(toolContent, toolSchema, parseConfig);
+    const parsedResult = parse(toolContent, toolSchema, parseConfig);
     const finalInput = stringifyToolInputWithSchema({
       toolName: currentToolCall.name,
       args: parsedResult,

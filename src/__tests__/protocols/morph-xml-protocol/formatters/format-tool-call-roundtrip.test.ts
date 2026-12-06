@@ -321,7 +321,7 @@ describe("morph-xml formatToolCall round trip", () => {
         properties: { message: { type: "string" } },
       },
     };
-    const sayText = '<say>"</"</say>';
+    const sayText = '<say><message>"</"</message></say>';
     expect(runGenerate(sayText, [sayTool]).calls).toEqual([
       { toolName: "say", input: { message: '"</"' } },
     ]);

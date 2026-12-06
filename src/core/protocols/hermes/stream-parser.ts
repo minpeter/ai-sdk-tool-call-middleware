@@ -24,7 +24,6 @@ import {
   closeToolInput,
   emitResolvedToolCall,
   handleFinishChunk,
-  recoverCompleteKnownCallBeforeNestedStart,
   scheduleStreamingToolInputProgress,
 } from "./stream-lifecycle";
 import type {
@@ -64,8 +63,7 @@ function emitToolCall(context: TagProcessingContext) {
     context;
   const resolved = context.resolveToolCall(state.currentToolCallJson, tools);
   if (resolved.ok) {
-    // Mirror the original emit order: close any open text block before
-    // streaming the tool-input lifecycle (was inside emitToolCallFromParsed).
+    // Close any open text block before streaming the tool-input lifecycle.
     closeTextBlock(state, controller);
     emitResolvedToolCall(state, controller, resolved.toolName, resolved.input);
     return;
@@ -160,7 +158,7 @@ function recoverNestedStreamingToolCall(options: {
   nestedStartIndex: number;
   startIndex: number;
   tag: string;
-}): number | null {
+}): void {
   const { context, jsonSoFar, nestedStartIndex, startIndex, tag } = options;
   const {
     state,
@@ -179,28 +177,6 @@ function recoverNestedStreamingToolCall(options: {
     state.activeToolInput?.toolName ??
     extractStreamingToolCallProgress(jsonSoFar.slice(0, nestedStartIndex))
       .toolName;
-
-  const recoveredCall = recoverCompleteKnownCallBeforeNestedStart(
-    jsonSoFar.slice(0, nestedStartIndex),
-    context.tools,
-    context.resolveToolCall
-  );
-  if (recoveredCall) {
-    closeTextBlock(state, controller);
-    emitResolvedToolCall(
-      state,
-      controller,
-      recoveredCall.toolName,
-      recoveredCall.input
-    );
-    state.currentToolCallJson = "";
-    state.isInsideToolCall = false;
-    state.buffer =
-      jsonSoFar.slice(nestedStartIndex) +
-      toolCallEnd +
-      state.buffer.slice(startIndex + tag.length);
-    return getPotentialStartIndex(state.buffer, toolCallStart);
-  }
 
   logParseFailure({
     phase: "stream",
@@ -244,7 +220,6 @@ function recoverNestedStreamingToolCall(options: {
     jsonSoFar.slice(nestedStartIndex) +
     toolCallEnd +
     state.buffer.slice(startIndex + tag.length);
-  return getPotentialStartIndex(state.buffer, toolCallStart);
 }
 
 function processInsideToolCallBoundary(context: TagProcessingContext): boolean {

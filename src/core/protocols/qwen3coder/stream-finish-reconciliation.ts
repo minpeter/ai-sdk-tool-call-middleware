@@ -3,6 +3,7 @@ import { generateToolCallId } from "../../utils/primitives/id";
 import { shouldEmitRawToolCallTextOnError } from "../../utils/streaming/tool-input-streaming";
 import type { ParserOptions } from "../protocol-interface";
 import {
+  buildSchemaParamNameMap,
   normalizeToolCallInnerOpenVariants,
   QWEN3CODER_TOOL_PARSER_STREAM_CALL_OPEN_START_RE,
   QWEN3CODER_TOOL_PARSER_STREAM_NAME_OR_PARAM_SIGNAL_RE,
@@ -18,7 +19,6 @@ import type {
 export interface QwenStreamMutableState {
   buffer: string;
   implicitCall: StreamingCallState | null;
-  implicitCallOpenTag: string | null;
   toolCall: ToolCallContainerState | null;
 }
 
@@ -58,11 +58,6 @@ export interface QwenStreamFinishReconcilerDeps {
   markCallEnd: () => void;
   options?: ParserOptions;
   processToolCall: (controller: StreamController) => void;
-  reportUnfinishedImplicitCallAtFinish: (
-    controller: StreamController,
-    raw: string,
-    callState: StreamingCallState
-  ) => void;
   reportUnfinishedToolCallAtFinish: (
     controller: StreamController,
     raw: string,
@@ -70,6 +65,27 @@ export interface QwenStreamFinishReconcilerDeps {
   ) => void;
   stripLeadingToolCallCloseTagsFromBuffer: () => void;
   tools: LanguageModelV4FunctionTool[];
+}
+
+const LEADING_OPEN_TAG_NAME_RE = /^<\s*([A-Za-z_][\w.:-]*)\b/;
+
+function isMarkupOnlySchemaParamBody(
+  innerBuffer: string,
+  outerNameAttr: string | null,
+  tools: LanguageModelV4FunctionTool[]
+): boolean {
+  if (!outerNameAttr) {
+    return false;
+  }
+  const trimmed = innerBuffer.trim();
+  if (!(trimmed.startsWith("<") && trimmed.endsWith(">"))) {
+    return false;
+  }
+  const openName = LEADING_OPEN_TAG_NAME_RE.exec(trimmed)?.[1]?.toLowerCase();
+  if (!openName) {
+    return false;
+  }
+  return buildSchemaParamNameMap(outerNameAttr, tools)?.has(openName) ?? false;
 }
 
 function classifyUnknownToolCallAtFinish(
@@ -92,7 +108,14 @@ function classifyUnknownToolCallAtFinish(
     (!signalMatch || (callMatch.index ?? 0) < (signalMatch.index ?? 0))
   ) {
     toolCall.mode = "multi";
-  } else if (signalMatch) {
+  } else if (
+    signalMatch ||
+    isMarkupOnlySchemaParamBody(
+      toolCall.innerBuffer,
+      toolCall.outerNameAttr,
+      tools
+    )
+  ) {
     toolCall.mode = "single";
     toolCall.activeCall = {
       endTagName: "tool_call",
@@ -205,7 +228,7 @@ function reconcileRemainingImplicitCallAtFinish(
   state: QwenStreamMutableState,
   deps: QwenStreamFinishReconcilerDeps
 ): void {
-  const { implicitCall: callState, implicitCallOpenTag: openTag } = state;
+  const { implicitCall: callState } = state;
   if (!callState) {
     deps.stripLeadingToolCallCloseTagsFromBuffer();
     deps.flushSafeTextPrefix(controller);
@@ -214,7 +237,6 @@ function reconcileRemainingImplicitCallAtFinish(
   }
 
   state.implicitCall = null;
-  state.implicitCallOpenTag = null;
 
   const result = deps.finalizeCallAtFinish(controller, callState, null);
   deps.markCallEnd();
@@ -225,13 +247,6 @@ function reconcileRemainingImplicitCallAtFinish(
     result.ok || !shouldEmitRawToolCallTextOnError(deps.options);
   if (shouldFlushTrailingText && result.trailingText.length > 0) {
     deps.flushRecoveredTrailingText(controller, callState, result.trailingText);
-  }
-  if (!result.ok && openTag) {
-    deps.reportUnfinishedImplicitCallAtFinish(
-      controller,
-      callState.raw || openTag + callState.buffer,
-      callState
-    );
   }
 }
 
@@ -250,7 +265,6 @@ export function reconcileQwenStreamFinish(
     );
     if (done) {
       state.implicitCall = null;
-      state.implicitCallOpenTag = null;
       if (remainder.length > 0) {
         state.buffer = remainder + state.buffer;
       }
