@@ -591,6 +591,27 @@ describe("capability-aware middleware activation", () => {
       params: transformed,
     });
     expect(genRes).toBe(rawResult);
+
+    const rawStreamResult = {
+      stream: new ReadableStream<LanguageModelV4StreamPart>({
+        start(controller) {
+          controller.enqueue({
+            type: "text-delta",
+            id: "t1",
+            delta:
+              '<tool_call>{"name":"get_weather","arguments":{"city":"Seoul"}}</tool_call>',
+          });
+          controller.close();
+        },
+      }),
+    };
+    const streamRes = await wrapStream({
+      protocol: hermesProtocol(),
+      doGenerate: () => Promise.resolve(rawResult),
+      doStream: () => Promise.resolve(rawStreamResult),
+      params: transformed,
+    });
+    expect(streamRes).toBe(rawStreamResult);
   });
 
   it("evaluates capability lookup only once per request through wrapLanguageModel", async () => {
