@@ -281,7 +281,10 @@ function providerMatchRank(
   capabilityProvider: string,
   modelProvider: string | undefined
 ): number {
-  if (modelProvider && capabilityProvider === modelProvider) {
+  if (!modelProvider) {
+    return 0;
+  }
+  if (capabilityProvider === modelProvider) {
     return Number.MAX_SAFE_INTEGER;
   }
   return capabilityProvider.length;
@@ -297,7 +300,7 @@ function resolveLanguageCapabilitiesFromArray(
   }
 
   let bestCapabilities: LanguageModelCapabilityDetails | undefined;
-  let bestRank = -1;
+  let bestMatchedRank = -1;
 
   for (const lookup of lookups) {
     if (typeof lookup !== "function") {
@@ -307,18 +310,20 @@ function resolveLanguageCapabilitiesFromArray(
     if (!candidate) {
       continue;
     }
+    const rank = providerMatchRank(candidate.provider, model.provider);
+    if (rank < bestMatchedRank) {
+      continue;
+    }
     const endpointCapabilities = selectLanguageEndpoint(
       candidate,
       model.provider,
       explicitEndpoint
     );
-    if (!endpointCapabilities) {
-      continue;
-    }
-    const rank = providerMatchRank(candidate.provider, model.provider);
-    if (rank > bestRank) {
+    if (rank > bestMatchedRank) {
+      bestMatchedRank = rank;
       bestCapabilities = endpointCapabilities;
-      bestRank = rank;
+    } else if (bestCapabilities === undefined && endpointCapabilities) {
+      bestCapabilities = endpointCapabilities;
     }
   }
 

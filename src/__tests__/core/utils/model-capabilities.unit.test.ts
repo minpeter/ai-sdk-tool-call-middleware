@@ -526,6 +526,67 @@ describe("model-capabilities adapter", () => {
         }
       )
     ).toBe(false);
+
+    // Fail closed when a more specific provider matches with an ambiguous endpoint
+    // rather than falling open to a broader provider's default `language` endpoint.
+    const broadGoogleLanguage: ModelCapabilityLookup = (modelId) => ({
+      provider: "google",
+      modelId,
+      endpoints: {
+        language: {
+          operation: "language",
+          capabilities: { tools: { usage: true } },
+        },
+      },
+    });
+    const ambiguousVertex: ModelCapabilityLookup = (modelId) => ({
+      provider: "google.vertex",
+      modelId,
+      endpoints: {
+        chat: {
+          operation: "language",
+          capabilities: { tools: { usage: true } },
+        },
+        completion: {
+          operation: "language",
+          capabilities: { tools: { usage: false } },
+        },
+      },
+    });
+    expect(
+      supportsNativeToolCalling([broadGoogleLanguage, ambiguousVertex], {
+        provider: "google.vertex",
+        modelId: "m1",
+      })
+    ).toBeUndefined();
+
+    // When `model.provider` is empty, array order takes precedence over provider name length.
+    const shortProvider: ModelCapabilityLookup = (modelId) => ({
+      provider: "openai",
+      modelId,
+      endpoints: {
+        chat: {
+          operation: "language",
+          capabilities: { tools: { usage: false } },
+        },
+      },
+    });
+    const longerProvider: ModelCapabilityLookup = (modelId) => ({
+      provider: "openrouter",
+      modelId,
+      endpoints: {
+        chat: {
+          operation: "language",
+          capabilities: { tools: { usage: true } },
+        },
+      },
+    });
+    expect(
+      supportsNativeToolCalling([shortProvider, longerProvider], {
+        provider: "",
+        modelId: "m1",
+      })
+    ).toBe(false);
   });
 
   it("respects explicit inputs.file: false even when inputs.pdf is true", () => {
