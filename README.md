@@ -372,21 +372,6 @@ import {
   toToolResponseMediaCapabilities,
 } from "@ai-sdk-tool/parser";
 
-export const adaptiveMiddleware = createToolMiddleware({
-  protocol: hermesProtocol(),
-  promptStrategy: {
-    mode: "text",
-    template: hermesSystemPromptTemplate,
-  },
-  activation: {
-    mode: "auto",
-    // Accepts a single lookup, an array of provider lookups, or a pre-resolved capabilities object.
-    capabilities: [openaiModelCapabilities],
-    // Fallback when support is unlisted, "unknown", or conditional (default: "activate").
-    onUnknown: "activate",
-  },
-});
-
 // Project model input capabilities directly into mediaStrategy:
 const formatter = createHermesToolResponseFormatter({
   mediaStrategy: {
@@ -398,9 +383,29 @@ const formatter = createHermesToolResponseFormatter({
     ),
   },
 });
+
+export const adaptiveMiddleware = createToolMiddleware({
+  protocol: hermesProtocol(),
+  promptStrategy: {
+    mode: "text",
+    template: hermesSystemPromptTemplate,
+  },
+  historyStrategy: {
+    mode: "converted-text",
+    toolResponsePromptTemplate: formatter,
+  },
+  activation: {
+    mode: "auto",
+    // Accepts a single lookup, an array of provider lookups, or a pre-resolved
+    // capabilities object (matched against model.provider and model.modelId).
+    capabilities: [openaiModelCapabilities],
+    // Fallback when support is unlisted, "unknown", or conditional (default: "activate").
+    onUnknown: "activate",
+  },
+});
 ```
 
-Per-call overrides are also supported through `providerOptions.toolCallMiddleware.mode`:
+Per-call overrides are also supported through `providerOptions.toolCallMiddleware.mode` (and custom wrap handlers can check `isMiddlewareBypassed(params)`):
 - `"auto"` (default): follow the middleware's `activation` strategy.
 - `"force"`: always activate prompt-based tool calling, even on native-capable models.
 - `"bypass"`: skip middleware prompt injection and output parsing for this call.

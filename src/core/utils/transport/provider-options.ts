@@ -76,16 +76,6 @@ export function getToolCallMiddlewareOptions(
 }
 
 /** @internal */
-export function hasToolCallMiddlewareOptions(
-  providerOptions?: unknown
-): boolean {
-  return (
-    isRecord(providerOptions) &&
-    Object.hasOwn(providerOptions, "toolCallMiddleware")
-  );
-}
-
-/** @internal */
 export function getToolCallMiddlewareMode(
   providerOptions?: unknown
 ): ToolCallMiddlewareMode | undefined {

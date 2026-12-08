@@ -374,4 +374,100 @@ describe("model-capabilities adapter", () => {
       )
     ).toBeUndefined();
   });
+
+  it("validates provider and modelId on pre-resolved capability objects when model is provided", () => {
+    const gpt5Caps = openaiModelCapabilities("gpt-5");
+
+    expect(
+      supportsNativeToolCalling(gpt5Caps, {
+        provider: "openai.responses",
+        modelId: "gpt-5",
+      })
+    ).toBe(true);
+    expect(
+      supportsNativeToolCalling(gpt5Caps, {
+        provider: "openai.chat",
+        modelId: "custom-ft-model",
+      })
+    ).toBeUndefined();
+    expect(
+      supportsNativeToolCalling(gpt5Caps, {
+        provider: "openrouter.chat",
+        modelId: "gpt-5",
+      })
+    ).toBeUndefined();
+  });
+
+  it("resolves default language endpoint keys, handles dotted provider IDs, and rejects sub-provider collisions", () => {
+    // Default `getModelCapabilities` endpoint key (`language`) works with suffixed `model.provider`.
+    const defaultKeyLookup: ModelCapabilityLookup = (modelId) => ({
+      provider: "bedrock",
+      modelId,
+      endpoints: {
+        language: {
+          operation: "language",
+          capabilities: { tools: { usage: true } },
+        },
+      },
+    });
+    expect(
+      supportsNativeToolCalling(defaultKeyLookup, {
+        provider: "bedrock.converse",
+        modelId: "claude",
+      })
+    ).toBe(true);
+
+    // Dotted provider ID matching `model.provider` exactly does not treat part of provider ID as suffix.
+    const dottedProviderLookup: ModelCapabilityLookup = (modelId) => ({
+      provider: "acme.ai",
+      modelId,
+      endpoints: {
+        chat: {
+          operation: "language",
+          capabilities: { tools: { usage: false } },
+        },
+      },
+    });
+    expect(
+      supportsNativeToolCalling(dottedProviderLookup, {
+        provider: "acme.ai",
+        modelId: "m1",
+      })
+    ).toBe(false);
+
+    // Multi-segment sub-providers must not collide with `@ai-sdk/google` or `@ai-sdk/openai` endpoints.
+    expect(
+      supportsNativeToolCalling(googleLookup, {
+        provider: "google.vertex.interactions",
+        modelId: "gemini-2.5-pro",
+      })
+    ).toBeUndefined();
+    expect(
+      supportsNativeToolCalling(openaiModelCapabilities, {
+        provider: "openai.proxy.chat",
+        modelId: "gpt-5",
+      })
+    ).toBeUndefined();
+  });
+
+  it("respects explicit inputs.file: false even when inputs.pdf is true", () => {
+    const caps: ProviderModelCapabilities = {
+      provider: "custom",
+      modelId: "pdf-only-no-generic-file",
+      endpoints: {
+        chat: {
+          operation: "language",
+          capabilities: {
+            inputs: { image: true, audio: false, file: false, pdf: true },
+          },
+        },
+      },
+    };
+
+    expect(toToolResponseMediaCapabilities(caps)).toEqual({
+      image: true,
+      audio: false,
+      file: false,
+    });
+  });
 });

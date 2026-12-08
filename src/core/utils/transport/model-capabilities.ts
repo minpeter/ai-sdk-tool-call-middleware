@@ -1,8 +1,8 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { ToolCallMiddlewareProviderOptions } from "./provider-options";
 import {
+  getMiddlewareInternalState,
   getToolCallMiddlewareMode,
-  isMiddlewareBypassed,
 } from "./provider-options";
 
 /**
@@ -109,6 +109,7 @@ export type ToolActivationStrategy =
 
 const ENDPOINT_PROVIDER_SUFFIX_ALIASES: Readonly<Record<string, string>> = {
   "generative-ai": "generateContent",
+  "generative-ai.interactions": "interactions",
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -166,18 +167,15 @@ function extractEndpointSuffix(
   capabilityProvider: string,
   modelProvider: string | undefined
 ): string | undefined {
-  if (!modelProvider) {
+  if (!modelProvider || modelProvider === capabilityProvider) {
     return undefined;
   }
   if (
     capabilityProvider.length > 0 &&
     modelProvider.startsWith(`${capabilityProvider}.`)
   ) {
-    return modelProvider.slice(capabilityProvider.length + 1);
-  }
-  const dotIndex = modelProvider.indexOf(".");
-  if (dotIndex !== -1 && dotIndex < modelProvider.length - 1) {
-    return modelProvider.slice(dotIndex + 1);
+    const suffix = modelProvider.slice(capabilityProvider.length + 1);
+    return suffix.length > 0 ? suffix : undefined;
   }
   return undefined;
 }
@@ -217,15 +215,6 @@ function selectLanguageEndpoint(
       return exactMatch;
     }
 
-    const lastDot = suffix.lastIndexOf(".");
-    const lastSegment = lastDot === -1 ? suffix : suffix.slice(lastDot + 1);
-    if (lastSegment !== suffix) {
-      const segmentMatch = getLanguageEndpointByName(endpoints, lastSegment);
-      if (segmentMatch) {
-        return segmentMatch;
-      }
-    }
-
     if (Object.hasOwn(ENDPOINT_PROVIDER_SUFFIX_ALIASES, suffix)) {
       const aliasTarget = ENDPOINT_PROVIDER_SUFFIX_ALIASES[suffix];
       const aliasMatch = getLanguageEndpointByName(endpoints, aliasTarget);
@@ -234,9 +223,19 @@ function selectLanguageEndpoint(
       }
     }
 
+    // `getModelCapabilities` uses `"language"` as its default endpoint key when
+    // a provider omits custom endpoint renames.
+    const defaultLanguageMatch = getLanguageEndpointByName(
+      endpoints,
+      "language"
+    );
+    if (defaultLanguageMatch) {
+      return defaultLanguageMatch;
+    }
+
     // Do not fall back to another named endpoint when the model explicitly
     // targets a different endpoint (e.g. `togetherai.completion` vs `chat`).
-    if (suffix !== "language" && lastSegment !== "language") {
+    if (suffix !== "language") {
       return undefined;
     }
   }
@@ -255,6 +254,19 @@ function invokeCapabilityLookup(
   return isMatchingProvider(result.provider, model.provider)
     ? result
     : undefined;
+}
+
+function matchesStaticCapabilitiesModel(
+  capabilities: ProviderModelCapabilities,
+  model: ModelIdentity | undefined
+): boolean {
+  if (!model) {
+    return true;
+  }
+  if (!isMatchingProvider(capabilities.provider, model.provider)) {
+    return false;
+  }
+  return !model.modelId || capabilities.modelId === model.modelId;
 }
 
 function resolveProviderCapabilitiesObject(
@@ -287,7 +299,12 @@ function resolveProviderCapabilitiesObject(
     return undefined;
   }
 
-  return isProviderModelCapabilities(capabilities) ? capabilities : undefined;
+  if (!isProviderModelCapabilities(capabilities)) {
+    return undefined;
+  }
+  return matchesStaticCapabilitiesModel(capabilities, model)
+    ? capabilities
+    : undefined;
 }
 
 /**
@@ -367,11 +384,35 @@ export function toToolResponseMediaCapabilities(
   if (inputs.video !== undefined) {
     result.video = inputs.video === true;
   }
-  if (inputs.file !== undefined || inputs.pdf !== undefined) {
-    result.file = inputs.file === true || inputs.pdf === true;
+  if (inputs.file !== undefined) {
+    result.file = inputs.file === true;
+  } else if (inputs.pdf !== undefined) {
+    result.file = inputs.pdf === true;
   }
 
   return result;
+}
+
+function shouldBypassByActivation(
+  activation: ToolActivationStrategy | undefined,
+  model: ModelIdentity | undefined
+): boolean {
+  if (!activation || activation.mode === "always") {
+    return false;
+  }
+
+  const nativeSupport = supportsNativeToolCalling(
+    activation.capabilities,
+    model,
+    { endpoint: activation.endpoint }
+  );
+  if (nativeSupport === true) {
+    return true;
+  }
+  if (nativeSupport === false) {
+    return false;
+  }
+  return (activation.onUnknown ?? "activate") === "bypass";
 }
 
 /** @internal */
@@ -392,22 +433,7 @@ export function shouldBypassToolMiddleware({
     return false;
   }
 
-  if (!activation || activation.mode === "always") {
-    return false;
-  }
-
-  const nativeSupport = supportsNativeToolCalling(
-    activation.capabilities,
-    model,
-    { endpoint: activation.endpoint }
-  );
-  if (nativeSupport === true) {
-    return true;
-  }
-  if (nativeSupport === false) {
-    return false;
-  }
-  return (activation.onUnknown ?? "activate") === "bypass";
+  return shouldBypassByActivation(activation, model);
 }
 
 /** @internal */
@@ -427,8 +453,19 @@ export function resolveMiddlewareBypass({
   if (explicitMode === "force") {
     return false;
   }
-  if (isMiddlewareBypassed({ providerOptions })) {
+
+  const internal = getMiddlewareInternalState(providerOptions);
+  if (internal.bypassed === true) {
     return true;
   }
-  return shouldBypassToolMiddleware({ activation, model, providerOptions });
+  // Honor an active decision already recorded by `transformParams` so dynamic
+  // capability lookups are not re-evaluated mid-request.
+  if (
+    internal.originalTools !== undefined ||
+    internal.toolChoice !== undefined
+  ) {
+    return false;
+  }
+
+  return shouldBypassByActivation(activation, model);
 }

@@ -232,8 +232,8 @@ export async function wrapGenerate({
     resolveMiddlewareBypass({ providerOptions: params.providerOptions }) ||
     isToolChoiceNone(params)
   ) {
-    // Bypassed or toolChoice 'none': no tool prompt was injected and no tool
-    // calls are expected, so reset any reused debugSummary and pass through.
+    // Bypassed or toolChoice 'none': no tool prompt was injected and tool calls
+    // are not parsed from text, so reset any reused debugSummary and pass through.
     resetDebugSummary(params.providerOptions?.toolCallMiddleware?.debugSummary);
     return doGenerate();
   }

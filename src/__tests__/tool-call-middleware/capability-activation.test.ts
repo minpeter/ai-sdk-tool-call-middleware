@@ -558,4 +558,88 @@ describe("capability-aware middleware activation", () => {
     expect(customDoGenerate).toHaveBeenCalledTimes(1);
     expect(modelDoGenerate).not.toHaveBeenCalled();
   });
+
+  it("marks _internal.bypassed even when caller omitted providerOptions so direct transformParams -> wrapGenerate/wrapStream skips parsing", async () => {
+    const transformed = transformParams({
+      protocol: hermesProtocol(),
+      promptStrategy: { mode: "text", template: hermesSystemPromptTemplate },
+      activation: { mode: "auto", capabilities: openaiModelCapabilities },
+      model: { provider: "openai.responses", modelId: "gpt-5" },
+      params: {
+        prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+        tools: weatherTools,
+      },
+    });
+
+    expect(isMiddlewareBypassed(transformed)).toBe(true);
+    expect(transformed.tools).toEqual(weatherTools);
+
+    const rawResult = {
+      content: [
+        {
+          type: "text" as const,
+          text: '<tool_call>{"name":"get_weather","arguments":{"city":"Seoul"}}</tool_call>',
+        },
+      ],
+      finishReason: { unified: "stop" as const, raw: "stop" },
+      usage: ZERO_USAGE,
+      warnings: [],
+    };
+    const genRes = await wrapGenerate({
+      protocol: hermesProtocol(),
+      doGenerate: () => Promise.resolve(rawResult),
+      params: transformed,
+    });
+    expect(genRes).toBe(rawResult);
+  });
+
+  it("evaluates capability lookup only once per request through wrapLanguageModel", async () => {
+    const dynamicLookup = vi
+      .fn<ModelCapabilityLookup>()
+      .mockReturnValueOnce({
+        provider: "custom",
+        modelId: "m1",
+        endpoints: {
+          chat: {
+            operation: "language",
+            capabilities: { tools: { usage: false } },
+          },
+        },
+      })
+      // Second call would flip to native-supported if wrapGenerate re-queried.
+      .mockReturnValue({
+        provider: "custom",
+        modelId: "m1",
+        endpoints: {
+          chat: {
+            operation: "language",
+            capabilities: { tools: { usage: true } },
+          },
+        },
+      });
+
+    const middleware = createToolMiddleware({
+      protocol: hermesProtocol(),
+      promptStrategy: { mode: "text", template: hermesSystemPromptTemplate },
+      activation: { mode: "auto", capabilities: dynamicLookup },
+    });
+    const { model } = createMockModel({
+      provider: "custom.chat",
+      modelId: "m1",
+    });
+
+    const res = await wrapLanguageModel({ model, middleware }).doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      tools: weatherTools,
+    });
+
+    expect(dynamicLookup).toHaveBeenCalledTimes(1);
+    expect(res.content).toEqual([
+      expect.objectContaining({
+        type: "tool-call",
+        toolName: "get_weather",
+        input: '{"city":"Seoul"}',
+      }),
+    ]);
+  });
 });

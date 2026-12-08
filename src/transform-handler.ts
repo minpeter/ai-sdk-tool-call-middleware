@@ -9,7 +9,6 @@ import type {
   LanguageModelV4TextPart,
   LanguageModelV4ToolCallPart,
   LanguageModelV4ToolResultPart,
-  SharedV4ProviderOptions,
 } from "@ai-sdk/provider";
 import type { ToolContent, ToolResultPart } from "@ai-sdk/provider-utils";
 import type { TCMProtocol } from "./core/protocols/protocol-interface";
@@ -26,7 +25,6 @@ import type {
 import { shouldBypassToolMiddleware } from "./core/utils/transport/model-capabilities";
 import type { ToolCallMiddlewareProviderOptions } from "./core/utils/transport/provider-options";
 import {
-  hasToolCallMiddlewareOptions,
   mergeMiddlewareInternalState,
   originalToolsSchema,
   setMiddlewareInternalState,
@@ -370,9 +368,9 @@ export function transformParams({
     return {
       ...params,
       prompt: normalizedPrompt,
-      providerOptions: hasToolCallMiddlewareOptions(params.providerOptions)
-        ? setMiddlewareInternalState(params.providerOptions, { bypassed: true })
-        : (params.providerOptions as SharedV4ProviderOptions | undefined),
+      providerOptions: setMiddlewareInternalState(params.providerOptions, {
+        bypassed: true,
+      }),
     };
   }
 
