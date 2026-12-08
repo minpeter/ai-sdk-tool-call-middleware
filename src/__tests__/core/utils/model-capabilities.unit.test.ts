@@ -435,7 +435,7 @@ describe("model-capabilities adapter", () => {
       })
     ).toBe(false);
 
-    // Multi-segment sub-providers must not collide with `@ai-sdk/google` or `@ai-sdk/openai` endpoints.
+    // Multi-segment sub-providers must not collide with `@ai-sdk/google`, `@ai-sdk/openai`, or default `language` catalogs.
     expect(
       supportsNativeToolCalling(googleLookup, {
         provider: "google.vertex.interactions",
@@ -448,6 +448,84 @@ describe("model-capabilities adapter", () => {
         modelId: "gpt-5",
       })
     ).toBeUndefined();
+    expect(
+      supportsNativeToolCalling(defaultKeyLookup, {
+        provider: "bedrock.proxy.chat",
+        modelId: "claude",
+      })
+    ).toBeUndefined();
+
+    // Empty capability provider must fail closed against a non-empty model provider.
+    expect(
+      supportsNativeToolCalling(
+        {
+          provider: "",
+          modelId: "m1",
+          endpoints: {
+            chat: {
+              operation: "language",
+              capabilities: { tools: { usage: true } },
+            },
+          },
+        },
+        { provider: "openai.chat", modelId: "m1" }
+      )
+    ).toBeUndefined();
+  });
+
+  it("does not short-circuit lookup arrays on a broader provider prefix and prefers the most specific provider", () => {
+    const vertexLookup: ModelCapabilityLookup = (modelId) => {
+      if (modelId !== "gemini-2.5-pro") {
+        return;
+      }
+      return {
+        provider: "google.vertex",
+        modelId,
+        endpoints: {
+          chat: {
+            operation: "language",
+            capabilities: { tools: { usage: false } },
+          },
+        },
+      };
+    };
+
+    const supplementalOpenAICompletion: ModelCapabilityLookup = (modelId) => ({
+      provider: "openai",
+      modelId,
+      endpoints: {
+        completion: {
+          operation: "language",
+          capabilities: { tools: { usage: false } },
+        },
+      },
+    });
+
+    // `googleLookup` matches the `"google."` prefix first, but lacks a `vertex.chat` endpoint;
+    // array resolution must continue to `vertexLookup` and match `google.vertex`.
+    expect(
+      supportsNativeToolCalling([googleLookup, vertexLookup], {
+        provider: "google.vertex.chat",
+        modelId: "gemini-2.5-pro",
+      })
+    ).toBe(false);
+    expect(
+      supportsNativeToolCalling([googleLookup, vertexLookup], {
+        provider: "google.vertex",
+        modelId: "gemini-2.5-pro",
+      })
+    ).toBe(false);
+
+    // Supplemental lookup providing an endpoint absent from an earlier lookup for the same provider.
+    expect(
+      supportsNativeToolCalling(
+        [openaiModelCapabilities, supplementalOpenAICompletion],
+        {
+          provider: "openai.completion",
+          modelId: "gpt-5",
+        }
+      )
+    ).toBe(false);
   });
 
   it("respects explicit inputs.file: false even when inputs.pdf is true", () => {

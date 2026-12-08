@@ -94,7 +94,8 @@ export type ToolActivationStrategy =
       /**
        * Bypass the middleware when resolved language capabilities explicitly
        * declare native tool calling (`tools.usage === true`); activate when
-       * `tools.usage === false`.
+       * `tools.usage === false`. Both generate and stream calls gate on
+       * `tools.usage` (`tools.streaming` is not separately gated).
        */
       readonly mode: "auto";
       readonly capabilities: ModelCapabilityInput;
@@ -143,8 +144,11 @@ function isMatchingProvider(
   capabilityProvider: string,
   modelProvider: string | undefined
 ): boolean {
-  if (!(modelProvider && capabilityProvider)) {
+  if (!modelProvider) {
     return true;
+  }
+  if (!capabilityProvider) {
+    return false;
   }
   return (
     modelProvider === capabilityProvider ||
@@ -224,13 +228,17 @@ function selectLanguageEndpoint(
     }
 
     // `getModelCapabilities` uses `"language"` as its default endpoint key when
-    // a provider omits custom endpoint renames.
-    const defaultLanguageMatch = getLanguageEndpointByName(
-      endpoints,
-      "language"
-    );
-    if (defaultLanguageMatch) {
-      return defaultLanguageMatch;
+    // a provider omits custom endpoint renames. Only match single-segment
+    // endpoint suffixes (e.g. `bedrock.converse`) so multi-segment
+    // sub-providers (e.g. `bedrock.proxy.chat`) fail closed.
+    if (!suffix.includes(".")) {
+      const defaultLanguageMatch = getLanguageEndpointByName(
+        endpoints,
+        "language"
+      );
+      if (defaultLanguageMatch) {
+        return defaultLanguageMatch;
+      }
     }
 
     // Do not fall back to another named endpoint when the model explicitly
@@ -269,42 +277,78 @@ function matchesStaticCapabilitiesModel(
   return !model.modelId || capabilities.modelId === model.modelId;
 }
 
-function resolveProviderCapabilitiesObject(
-  capabilities: ModelCapabilityInput,
-  model?: ModelIdentity
-): ProviderModelCapabilities | undefined {
-  if (!capabilities) {
+function providerMatchRank(
+  capabilityProvider: string,
+  modelProvider: string | undefined
+): number {
+  if (modelProvider && capabilityProvider === modelProvider) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  return capabilityProvider.length;
+}
+
+function resolveLanguageCapabilitiesFromArray(
+  lookups: readonly ModelCapabilityLookup[],
+  model: ModelIdentity | undefined,
+  explicitEndpoint: string | undefined
+): LanguageModelCapabilityDetails | undefined {
+  if (!model?.modelId) {
     return undefined;
   }
 
+  let bestCapabilities: LanguageModelCapabilityDetails | undefined;
+  let bestRank = -1;
+
+  for (const lookup of lookups) {
+    if (typeof lookup !== "function") {
+      continue;
+    }
+    const candidate = invokeCapabilityLookup(lookup, model);
+    if (!candidate) {
+      continue;
+    }
+    const endpointCapabilities = selectLanguageEndpoint(
+      candidate,
+      model.provider,
+      explicitEndpoint
+    );
+    if (!endpointCapabilities) {
+      continue;
+    }
+    const rank = providerMatchRank(candidate.provider, model.provider);
+    if (rank > bestRank) {
+      bestCapabilities = endpointCapabilities;
+      bestRank = rank;
+    }
+  }
+
+  return bestCapabilities;
+}
+
+function resolveSingleProviderCapabilities(
+  capabilities: Exclude<
+    ModelCapabilityInput,
+    readonly ModelCapabilityLookup[] | undefined
+  >,
+  model: ModelIdentity | undefined
+): ProviderModelCapabilities | undefined {
   if (typeof capabilities === "function") {
     return model?.modelId
       ? invokeCapabilityLookup(capabilities, model)
       : undefined;
   }
-
-  if (Array.isArray(capabilities)) {
-    if (!model?.modelId) {
-      return undefined;
-    }
-    for (const lookup of capabilities) {
-      if (typeof lookup !== "function") {
-        continue;
-      }
-      const matched = invokeCapabilityLookup(lookup, model);
-      if (matched) {
-        return matched;
-      }
-    }
-    return undefined;
-  }
-
   if (!isProviderModelCapabilities(capabilities)) {
     return undefined;
   }
   return matchesStaticCapabilitiesModel(capabilities, model)
     ? capabilities
     : undefined;
+}
+
+function isLookupArray(
+  value: ModelCapabilityInput
+): value is readonly ModelCapabilityLookup[] {
+  return Array.isArray(value);
 }
 
 /**
@@ -316,7 +360,19 @@ export function resolveLanguageModelCapabilities(
   model?: ModelIdentity,
   options?: ResolveModelCapabilitiesOptions
 ): LanguageModelCapabilityDetails | undefined {
-  const resolved = resolveProviderCapabilitiesObject(capabilities, model);
+  if (!capabilities) {
+    return undefined;
+  }
+
+  if (isLookupArray(capabilities)) {
+    return resolveLanguageCapabilitiesFromArray(
+      capabilities,
+      model,
+      options?.endpoint
+    );
+  }
+
+  const resolved = resolveSingleProviderCapabilities(capabilities, model);
   if (!resolved) {
     return undefined;
   }

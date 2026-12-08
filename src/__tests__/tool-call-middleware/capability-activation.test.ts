@@ -663,4 +663,24 @@ describe("capability-aware middleware activation", () => {
       }),
     ]);
   });
+
+  it("preserves LanguageModelV4CallOptions return type on transformParams without casts", () => {
+    const callOptions: LanguageModelV4CallOptions = {
+      prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      tools: weatherTools,
+      toolChoice: { type: "auto" },
+    };
+
+    const transformed: LanguageModelV4CallOptions = transformParams({
+      protocol: hermesProtocol(),
+      promptStrategy: { mode: "text", template: hermesSystemPromptTemplate },
+      activation: { mode: "auto", capabilities: openaiModelCapabilities },
+      model: { provider: "openai.responses", modelId: "gpt-5" },
+      params: callOptions,
+    });
+
+    expect(isMiddlewareBypassed(transformed)).toBe(true);
+    expect(transformed.tools).toEqual(weatherTools);
+    expect(transformed.toolChoice).toEqual({ type: "auto" });
+  });
 });

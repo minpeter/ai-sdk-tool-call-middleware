@@ -98,6 +98,6 @@ export function createToolMiddleware({
         activation,
         model,
         params,
-      }) as LanguageModelV4CallOptions,
+      }),
   };
 }

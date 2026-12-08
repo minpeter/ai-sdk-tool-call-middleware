@@ -334,7 +334,9 @@ function handleToolChoiceRequired(
   };
 }
 
-export function transformParams({
+export function transformParams<
+  TParams extends TransformParamsInput = TransformParamsInput,
+>({
   params,
   protocol,
   promptStrategy,
@@ -342,7 +344,7 @@ export function transformParams({
   activation,
   model,
 }: {
-  params: TransformParamsInput;
+  params: TParams;
   protocol: TCMProtocol | (() => TCMProtocol);
   promptStrategy: ToolPromptStrategy;
   historyStrategy?: ToolHistoryStrategy;
@@ -368,6 +370,11 @@ export function transformParams({
     return {
       ...params,
       prompt: normalizedPrompt,
+      toolChoice: params.toolChoice as TParams extends {
+        toolChoice?: infer TChoice;
+      }
+        ? TChoice
+        : undefined,
       providerOptions: setMiddlewareInternalState(params.providerOptions, {
         bypassed: true,
       }),
