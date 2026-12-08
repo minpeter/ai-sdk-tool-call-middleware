@@ -36,6 +36,7 @@ import {
   createCitationCaptureTransform,
   createCitationRestoreTransform,
 } from "./core/utils/response/text-citations";
+import { resolveMiddlewareBypass } from "./core/utils/transport/model-capabilities";
 import type {
   ToolCallMiddlewareDebugSummary,
   ToolCallMiddlewareProviderOptions,
@@ -121,9 +122,12 @@ export async function wrapStream({
     providerOptions?: ToolCallMiddlewareProviderOptions;
   };
 }) {
-  if (isToolChoiceNone(params)) {
-    // toolChoice 'none': no tool prompt was injected and no tool calls are
-    // expected, so reset any reused debugSummary and pass the stream through.
+  if (
+    resolveMiddlewareBypass({ providerOptions: params.providerOptions }) ||
+    isToolChoiceNone(params)
+  ) {
+    // Bypassed or toolChoice 'none': no tool prompt was injected and no tool
+    // calls are expected, so reset any reused debugSummary and pass through.
     resetDebugSummary(params.providerOptions?.toolCallMiddleware?.debugSummary);
     return doStream();
   }

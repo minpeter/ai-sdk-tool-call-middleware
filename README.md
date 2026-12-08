@@ -358,6 +358,53 @@ export const myToolMiddleware = createToolMiddleware({
 });
 ```
 
+### Capability-aware activation (AI SDK model capability lookups)
+
+Pass Vercel AI SDK provider capability lookup functions (e.g. `openaiModelCapabilities`, `anthropicModelCapabilities`, `togetheraiModelCapabilities`) via `activation` to automatically pass through models that natively support tool calling (`tools.usage === true`) while keeping prompt-based tool calling for models that do not (`tools.usage === false`) or unlisted/custom models:
+
+```ts
+import { openaiModelCapabilities } from "@ai-sdk/openai";
+import {
+  createHermesToolResponseFormatter,
+  createToolMiddleware,
+  hermesProtocol,
+  hermesSystemPromptTemplate,
+  toToolResponseMediaCapabilities,
+} from "@ai-sdk-tool/parser";
+
+export const adaptiveMiddleware = createToolMiddleware({
+  protocol: hermesProtocol(),
+  promptStrategy: {
+    mode: "text",
+    template: hermesSystemPromptTemplate,
+  },
+  activation: {
+    mode: "auto",
+    // Accepts a single lookup, an array of provider lookups, or a pre-resolved capabilities object.
+    capabilities: [openaiModelCapabilities],
+    // Fallback when support is unlisted, "unknown", or conditional (default: "activate").
+    onUnknown: "activate",
+  },
+});
+
+// Project model input capabilities directly into mediaStrategy:
+const formatter = createHermesToolResponseFormatter({
+  mediaStrategy: {
+    mode: "auto",
+    capabilities: toToolResponseMediaCapabilities(
+      openaiModelCapabilities("gpt-5"),
+      undefined,
+      { endpoint: "responses" },
+    ),
+  },
+});
+```
+
+Per-call overrides are also supported through `providerOptions.toolCallMiddleware.mode`:
+- `"auto"` (default): follow the middleware's `activation` strategy.
+- `"force"`: always activate prompt-based tool calling, even on native-capable models.
+- `"bypass"`: skip middleware prompt injection and output parsing for this call.
+
 ## Tool choice
 
 - `toolChoice: "auto"` (default) parses tool calls out of the model text.

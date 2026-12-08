@@ -18,6 +18,7 @@ import {
   hermesProtocol,
   hermesSystemPromptTemplate,
   hermesToolMiddleware,
+  isMiddlewareBypassed,
   kExaone2Protocol,
   kExaone2SystemPromptTemplate,
   kExaone2ToolMiddleware,
@@ -28,6 +29,9 @@ import {
   morphXmlSystemPromptTemplate,
   morphXmlToolMiddleware,
   qwen3coderSystemPromptTemplate,
+  resolveLanguageModelCapabilities,
+  supportsNativeToolCalling,
+  toToolResponseMediaCapabilities,
   yamlXmlSystemPromptTemplate,
 } from "../../index";
 
@@ -106,6 +110,10 @@ describe("entry exports surface", () => {
       "decodeOriginalToolsForMiddleware",
       "extractToolCallParserOptions",
       "stripToolCallMiddlewareProviderOptions",
+      "hasToolCallMiddlewareOptions",
+      "getToolCallMiddlewareMode",
+      "shouldBypassToolMiddleware",
+      "resolveMiddlewareBypass",
     ];
     const packageEntry = await import("../../index");
 
@@ -113,6 +121,13 @@ describe("entry exports surface", () => {
       (name) => name in packageEntry
     );
     expect(exposed).toEqual([]);
+  });
+
+  it("exports model capability helpers and bypass predicate", () => {
+    expect(typeof resolveLanguageModelCapabilities).toBe("function");
+    expect(typeof supportsNativeToolCalling).toBe("function");
+    expect(typeof toToolResponseMediaCapabilities).toBe("function");
+    expect(typeof isMiddlewareBypassed).toBe("function");
   });
 
   it("exports hermesProtocol", () => {

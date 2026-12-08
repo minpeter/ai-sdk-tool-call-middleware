@@ -9,6 +9,7 @@ import type {
   LanguageModelV4TextPart,
   LanguageModelV4ToolCallPart,
   LanguageModelV4ToolResultPart,
+  SharedV4ProviderOptions,
 } from "@ai-sdk/provider";
 import type { ToolContent, ToolResultPart } from "@ai-sdk/provider-utils";
 import type { TCMProtocol } from "./core/protocols/protocol-interface";
@@ -18,8 +19,14 @@ import { assistantToolCallsToTextContent } from "./core/utils/history/assistant-
 import type { ToolResponsePromptTemplateResult } from "./core/utils/history/tool-role-to-user-message";
 import { toolRoleContentToUserTextMessage } from "./core/utils/history/tool-role-to-user-message";
 import { createDynamicIfThenElseSchema } from "./core/utils/transport/dynamic-tool-schema";
+import type {
+  ModelIdentity,
+  ToolActivationStrategy,
+} from "./core/utils/transport/model-capabilities";
+import { shouldBypassToolMiddleware } from "./core/utils/transport/model-capabilities";
 import type { ToolCallMiddlewareProviderOptions } from "./core/utils/transport/provider-options";
 import {
+  hasToolCallMiddlewareOptions,
   mergeMiddlewareInternalState,
   originalToolsSchema,
   setMiddlewareInternalState,
@@ -185,16 +192,18 @@ function applyPromptStrategy(options: {
   );
 }
 
+interface TransformParamsInput {
+  prompt?: LanguageModelV4Prompt;
+  providerOptions?: ToolCallMiddlewareProviderOptions;
+  toolChoice?: { type: string; toolName?: string };
+  tools?: Array<LanguageModelV4FunctionTool | { type: string }>;
+}
+
 /**
  * Build base return parameters with isolated middleware internal transport state.
  */
 function buildBaseReturnParams(
-  params: {
-    prompt?: LanguageModelV4Prompt;
-    tools?: Array<LanguageModelV4FunctionTool | { type: string }>;
-    providerOptions?: ToolCallMiddlewareProviderOptions;
-    toolChoice?: { type: string; toolName?: string };
-  },
+  params: TransformParamsInput,
   finalPrompt: LanguageModelV4Prompt,
   functionTools: LanguageModelV4FunctionTool[]
 ) {
@@ -234,10 +243,7 @@ function findProviderDefinedTool(
 }
 
 function handleToolChoiceTool(
-  params: {
-    tools?: Array<LanguageModelV4FunctionTool | { type: string }>;
-    toolChoice?: { type: string; toolName?: string };
-  },
+  params: TransformParamsInput,
   baseReturnParams: ReturnType<typeof buildBaseReturnParams>
 ) {
   const selectedToolName = params.toolChoice?.toolName;
@@ -300,10 +306,7 @@ function handleToolChoiceTool(
 }
 
 function handleToolChoiceRequired(
-  params: {
-    tools?: Array<LanguageModelV4FunctionTool | { type: string }>;
-    toolChoice?: { type: string; toolName?: string };
-  },
+  params: TransformParamsInput,
   baseReturnParams: ReturnType<typeof buildBaseReturnParams>,
   functionTools: LanguageModelV4FunctionTool[]
 ) {
@@ -338,23 +341,16 @@ export function transformParams({
   protocol,
   promptStrategy,
   historyStrategy = DEFAULT_HISTORY_STRATEGY,
+  activation,
+  model,
 }: {
-  params: {
-    prompt?: LanguageModelV4Prompt;
-    tools?: Array<LanguageModelV4FunctionTool | { type: string }>;
-    providerOptions?: ToolCallMiddlewareProviderOptions;
-    toolChoice?: { type: string; toolName?: string };
-  };
+  params: TransformParamsInput;
   protocol: TCMProtocol | (() => TCMProtocol);
   promptStrategy: ToolPromptStrategy;
   historyStrategy?: ToolHistoryStrategy;
+  activation?: ToolActivationStrategy;
+  model?: ModelIdentity;
 }) {
-  const resolvedProtocol = isProtocolFactory(protocol) ? protocol() : protocol;
-
-  const functionTools = (params.tools ?? []).filter(
-    (t): t is LanguageModelV4FunctionTool => t.type === "function"
-  );
-
   let normalizedPrompt: LanguageModelV4Message[];
   if (Array.isArray(params.prompt)) {
     normalizedPrompt = params.prompt;
@@ -363,6 +359,28 @@ export function transformParams({
   } else {
     normalizedPrompt = [];
   }
+
+  if (
+    shouldBypassToolMiddleware({
+      activation,
+      model,
+      providerOptions: params.providerOptions,
+    })
+  ) {
+    return {
+      ...params,
+      prompt: normalizedPrompt,
+      providerOptions: hasToolCallMiddlewareOptions(params.providerOptions)
+        ? setMiddlewareInternalState(params.providerOptions, { bypassed: true })
+        : (params.providerOptions as SharedV4ProviderOptions | undefined),
+    };
+  }
+
+  const resolvedProtocol = isProtocolFactory(protocol) ? protocol() : protocol;
+
+  const functionTools = (params.tools ?? []).filter(
+    (t): t is LanguageModelV4FunctionTool => t.type === "function"
+  );
 
   const processedPrompt =
     historyStrategy.mode === "provider-native"
