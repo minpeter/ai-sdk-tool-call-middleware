@@ -75,7 +75,25 @@ export * from "./core/utils/primitives/get-potential-start-index";
 export * from "./core/utils/primitives/type-guards";
 export * from "./core/utils/transport/dynamic-tool-schema";
 export type {
+  LanguageModelCapabilityDetails,
+  ModelCapabilityEndpointEntry,
+  ModelCapabilityInput,
+  ModelCapabilityLookup,
+  ModelCapabilityValue,
+  ModelIdentity,
+  NativeToolFallback,
+  ProviderModelCapabilities,
+  ResolveModelCapabilitiesOptions,
+  ToolActivationStrategy,
+} from "./core/utils/transport/model-capabilities";
+export {
+  resolveLanguageModelCapabilities,
+  supportsNativeToolCalling,
+  toToolResponseMediaCapabilities,
+} from "./core/utils/transport/model-capabilities";
+export type {
   ToolCallMiddlewareDebugSummary,
+  ToolCallMiddlewareMode,
   ToolCallMiddlewareProviderOptions,
   ToolCallMiddlewareUserOptions,
 } from "./core/utils/transport/provider-options";
@@ -86,6 +104,7 @@ export {
   extractToolNamesFromOriginalTools,
   getDroppedProviderTools,
   getToolCallMiddlewareOptions,
+  isMiddlewareBypassed,
   isToolChoiceActive,
   isToolChoiceNone,
   mergeToolCallMiddlewareOptions,

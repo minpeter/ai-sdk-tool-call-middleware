@@ -34,6 +34,7 @@ import {
   shouldRewriteFinishReasonToToolCalls,
 } from "./core/utils/response/finish-reason";
 import { carryTextPartAnnotations } from "./core/utils/response/text-citations";
+import { resolveMiddlewareBypass } from "./core/utils/transport/model-capabilities";
 import type { ToolCallMiddlewareProviderOptions } from "./core/utils/transport/provider-options";
 import {
   createDroppedProviderToolWarnings,
@@ -227,9 +228,12 @@ export async function wrapGenerate({
     providerOptions?: ToolCallMiddlewareProviderOptions;
   };
 }) {
-  if (isToolChoiceNone(params)) {
-    // toolChoice 'none': no tool prompt was injected and no tool calls are
-    // expected, so reset any reused debugSummary and return the result untouched.
+  if (
+    resolveMiddlewareBypass({ providerOptions: params.providerOptions }) ||
+    isToolChoiceNone(params)
+  ) {
+    // Bypassed or toolChoice 'none': no tool prompt was injected and tool calls
+    // are not parsed from text, so reset any reused debugSummary and pass through.
     resetDebugSummary(params.providerOptions?.toolCallMiddleware?.debugSummary);
     return doGenerate();
   }

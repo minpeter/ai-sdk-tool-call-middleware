@@ -18,6 +18,8 @@ import {
 
 export type { ToolCallMiddlewareDebugSummary } from "../diagnostics/debug-summary";
 
+export type ToolCallMiddlewareMode = "auto" | "force" | "bypass";
+
 /**
  * Caller-facing configuration supplied via `providerOptions.toolCallMiddleware`.
  */
@@ -26,6 +28,13 @@ export interface ToolCallMiddlewareUserOptions {
   _internal?: ToolCallMiddlewareInternalState;
   debugSummary?: ToolCallMiddlewareDebugSummary;
   emitRawToolCallTextOnError?: boolean;
+  /**
+   * Override middleware activation for this call:
+   * - `"auto"` (default): follow middleware-level `activation` strategy.
+   * - `"force"`: always activate prompt-based tool-call middleware.
+   * - `"bypass"`: skip middleware prompt transformation and output parsing.
+   */
+  mode?: ToolCallMiddlewareMode;
   onError?: OnErrorFn;
 }
 
@@ -37,6 +46,7 @@ export interface ToolCallMiddlewareUserOptions {
  * @internal
  */
 export interface ToolCallMiddlewareInternalState {
+  bypassed?: boolean;
   droppedProviderTools?: string[];
   originalTools?: EncodedOriginalTool[];
   toolChoice?: { type: string; toolName?: string };
@@ -63,6 +73,17 @@ export function getToolCallMiddlewareOptions(
   }
 
   return toolCallMiddleware;
+}
+
+/** @internal */
+export function getToolCallMiddlewareMode(
+  providerOptions?: unknown
+): ToolCallMiddlewareMode | undefined {
+  const { mode } = getToolCallMiddlewareOptions(providerOptions);
+  if (mode === "auto" || mode === "force" || mode === "bypass") {
+    return mode;
+  }
+  return undefined;
 }
 
 /** @internal */
@@ -287,4 +308,14 @@ export function isToolChoiceNone(params: {
     getMiddlewareInternalState(params.providerOptions).toolChoice?.type ===
     "none"
   );
+}
+
+/**
+ * Returns true when `transformParams`-produced `providerOptions` mark the
+ * request as bypassed (native provider pass-through).
+ */
+export function isMiddlewareBypassed(params: {
+  providerOptions?: ToolCallMiddlewareProviderOptions;
+}): boolean {
+  return getMiddlewareInternalState(params.providerOptions).bypassed === true;
 }
