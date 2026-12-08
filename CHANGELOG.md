@@ -1,5 +1,63 @@
 # @ai-sdk-tool/parser
 
+## 6.0.0-rc.1
+
+### Minor Changes
+
+- c5b086f: AI SDK 7.1 tool features (`toolSearch()` / `deferLoading`, `@ai-sdk/code-mode`):
+  
+  - `yamlXmlProtocol`: generated text whose values contain markup-looking text (`a < b`, `"</"`, `<?php` without `?>`, `<!b`) no longer loses the tool call. The closing-tag scanner jumped from such a `<` to the next `>`, which could be the one of `</toolName>`; it now treats a `<` followed by another `<` before its `>` as text, and stays linear on long runs of `<`. Streaming was unaffected.
+  - `morphXmlProtocol` (and `rxml`'s `escapeInvalidLt` heuristic): a `<` only counts as markup when it forms a complete tag (`<name …>` with no `<` before its `>`, `</name>`, `<!--…-->`, `<![CDATA[…]]>`, `<!DECL`, `<?…?>`). Code such as `if (a <b)`, `"</"`, `'<?php'` or `<!b` in a string argument is now kept exactly instead of being truncated or corrupted by tag balancing. Tag names follow what the formatter writes, so property and tool names with `.` or letters outside ASCII (`user.id`, `café`, `도시`, `files.read`) round-trip too, with string values kept exactly. `yamlXmlProtocol` also finds such tool names in generated text now (streaming already did).
+  - `glm5Protocol({ surfaceUndeclaredToolCalls: true })`: emit a closed, well-formed tagged call naming a tool that is not offered (schema-less arguments) so the AI SDK reports `NoSuchToolError` and the model can recover. Off by default; unknown tool names keep failing closed, as do prototype-sensitive names, nested calls and calls that only parse after a repair (a missing `</arg_key>` or `</arg_value>`, a JSON arguments body).
+  - Tool-enabled responses whose raw model output has no text, tool call, tool result or file (typically reasoning only) are flagged with an `other` warning on generate results and `providerMetadata.toolCallMiddleware.emptyResponse` on generate and stream results. `onError` is not used for this, and calls dropped by the parser are not counted.
+- 83b484f: Harden text tool-call parsing, schema coercion, and streaming performance across all protocols based on 73-model × 10-protocol × 6-scenario live evaluation:
+  
+  - **Union & XML schema coercion (`schema-coerce`, `rxml`)**:
+    - Support `anyOf` / `oneOf` / `allOf` union branches in both `schema-coerce` and `rxml` container/item introspection (including nested restricted string enums/consts, union-of-arrays item decoding, and cyclic nullable union guards).
+    - Coerce empty XML tags (`""`) to `{}` for non-nullable unconstrained object schemas, decode fully XML-escaped JSON only when raw JSON/RJSON parsing fails (preserving the `2c8f21f4` raw-JSON entity contract), and add concise `null`-literal guidance to XML prompts (`morph-xml`, `k-exaone-2`, `sijawara`).
+    - Keep nested markup inside XML children raw until schema-driven coercion reaches an object/array/union target so HTML inside string properties and string arrays is preserved verbatim (behavior change: unconstrained `{ type: "object" }` without `properties` keeps nested XML child text raw rather than recursively splitting it).
+  - **Qwen3-Coder / K-EXAONE-2**:
+    - Support echoed parameter close tags (`</parameter=NAME>` / `</parameter=parameter>`), wrapperless `<function><name>...</name>` calls (including whitespace after `<`), and stray trailing quotes on shorthand parameter names with generate/stream parity.
+    - Mask parameter bodies per call so literal `<tool_call>` / `</tool_call>` inside values stay protected while stray `</parameter>` across calls cannot swallow the next tool call.
+    - Eliminate quadratic streaming rescans (`noBoundaryBuffers` skip + `prototype-sensitive-keys` fast-path) and `O(N²)` trailing-whitespace / regex backtracking in partial progress holdback.
+  - **Morph-XML**:
+    - Shield literal `</toolName>` inside top-level strict-string properties per call in both generate and stream (including whitespace after `/`, sibling properties, and immediate mid-stream release when a new call opener or bare top-level prose arrives).
+  - **GLM-5**:
+    - Support leading whitespace/newlines before tool names (`<tool_call>\nNAME\n<arg_key>...`) and stray `</arg_key>` recovery in both generate and stream.
+    - Enforce an explicit linear JSON nesting depth limit (`> 256`) before recursive RJSON parsing via shared `exceedsToolCallJsonNestingDepth`.
+  - **Hermes**:
+    - Advance past orphaned `<tool_call>` openers with redaction of prototype-sensitive orphans, add an `indexOf(endTag)` boundary fast-path, and coalesce streaming progress timers to a single pending timer cleared on close/finish/flush.
+  - **Security & maintainability**:
+    - Converge multi-layer JSON Unicode + XML entity escape decoding (`\u005cu0026#x5f;`) up to 16 passes with residual escape bailout so prototype-sensitive key detection stays fast and fail-closed.
+    - Prune dead and cold legacy parser heuristics verified by V8 coverage and full test/live regression suites.
+- 2341533: Parser fixes found by live tests against real models (8 Morph models across every text middleware, in a pi-style coding-agent loop and in multi-tool workflows).
+  
+  - **Values arrive as the model meant them.** morph-xml, sijawara, qwen3coder, ui-tars, k-exaone-2 and glm5 used to decode XML entities in every value (or, for glm5, never). They now decode a value only when the model evidently escaped all of it: the value has an entity and no bare `<` or `&`, as in `i &lt;= 10`. Code written raw, such as `replace(/&/g, "&amp;")`, is kept exactly. `<![CDATA[…]]>` sections are unwrapped and never decoded. The XML-child fallbacks (yaml-xml bodies and object values written as `<key>value</key>` lines) use the same rule; other hermes and yaml-xml values are kept as written. Whitespace handling is separate: the qwen3coder family still removes one layout newline at each end. Behavior change: a value with a literal entity and nothing else to show it is raw (`Tom &amp; Jerry`) is now decoded, and a mixed value such as `a &lt; b && c` is no longer decoded.
+  - **History round-trips.** The converted-text history and prompt input examples write values raw and use CDATA only when a value would otherwise break parsing, so every protocol reads its own history back as the exact input. This covers null, `[]`, `{}`, arrays of objects and strings with markup. yaml-xml no longer turns past calls into `{}`. qwen3coder/ui-tars history uses the native `<function=name>` form, and k-exaone-2 history keeps the template's native bytes.
+  - **Nullable fields.** A literal `null` for a nullable field is `null` (110 failed live runs before), and non-null values of `anyOf: [X, { type: "null" }]` are coerced as X (`"5"` becomes `5`).
+  - **Truncated output.** A call cut off inside an argument value is no longer executed, in generate or stream; before, some protocols ran the half-written call. A call missing only its closing tag is still emitted. Dropped calls report `unfinished-tool-call` through `onError`.
+  - **Generate and stream agree.** The same raw text now gives the same calls in both modes across many malformed cases: stray qwen3coder tags between calls, hermes JSON recovery, and truncation in morph-xml, yaml-xml and glm5.
+  - **morph-xml:**
+    - JSON inside an array/object parameter is read as JSON.
+    - Array items in any single wrapper element (`<edit>`, `<object>`) are read.
+    - Repairs no longer invent closing tags from code.
+  - **qwen3coder / ui-tars / k-exaone-2:** string parameters keep their whitespace except one layout newline after the opening tag and one before the closing tag.
+  - **yaml-xml:** the tool's own tags inside values (quoted, block scalars, comments) no longer end the call.
+  - **glm5:**
+    - String values are kept exactly by default. Behavior change: pass `stringBoundaryNormalization: "layout"` for the previous trimming.
+    - A value mistakenly closed with `</arg_key>` before the next key is recovered.
+- b6ba38c: Add structural integration for Vercel AI SDK provider model capability lookups (`<provider>ModelCapabilities(modelId)`):
+  
+  - `createToolMiddleware({ ..., activation })`: opt-in `mode: "auto"` bypasses the middleware when resolved language capabilities explicitly declare native tool calling (`tools.usage === true`), activates when `tools.usage === false`, and falls back via `onUnknown` (`"activate"` by default) for unlisted, conditional, or `"unknown"` models.
+  - Per-call `providerOptions.toolCallMiddleware.mode` (`"auto" | "force" | "bypass"`) and `isMiddlewareBypassed(params)` for explicit overrides across custom and preconfigured middleware.
+  - Pure helpers `resolveLanguageModelCapabilities`, `supportsNativeToolCalling`, and `toToolResponseMediaCapabilities` (compatible with `@ai-sdk/provider@^4.0.0` peer floor with zero provider dependencies).
+
+### Patch Changes
+
+- c5b086f: Raise the `yaml` runtime dependency floor to `^2.9.1`.
+- cd039c6: Decode XML text entities (`&lt;`, `&gt;`, `&amp;`) inside string values of inline JSON container elements in `rxml` / `morph-xml` when the JSON element uses angle-bracket escaping (`&lt;` or `&gt;`) with no bare `<` or bare `&`. Raw JSON (including HTML/CDATA/bare `&` and literal `&amp;`/`&quot;`/`&#...;` without angle escaping) and object keys remain untouched.
+- 2341533: `sijawaraDetailedXmlToolMiddleware` and `sijawaraConciseXmlToolMiddleware`: the prompts now show values inline (`<location>San Francisco</location>`) and say that everything between the tags is part of the value. They used to show each value on its own indented line, and because morph-xml keeps string values exactly, models sent that padding as data (`"\n    /etc/hosts\n  "`).
+
 ## 6.0.0-rc.0
 
 ### Major Changes
