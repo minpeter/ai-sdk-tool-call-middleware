@@ -42,12 +42,10 @@ interface TaggedArgument {
 }
 
 type TaggedArgumentSearch =
-  | { kind: "found"; value: TaggedArgument }
-  | { kind: "stop" };
+  { kind: "found"; value: TaggedArgument } | { kind: "stop" };
 
 type TaggedArgumentValue =
-  | { kind: "rejected" | "skipped" }
-  | { kind: "value"; value: unknown };
+  { kind: "rejected" | "skipped" } | { kind: "value"; value: unknown };
 
 interface ParsedGlm5TaggedArguments {
   consumedUntil: number;

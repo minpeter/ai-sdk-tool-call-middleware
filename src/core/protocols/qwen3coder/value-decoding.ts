@@ -159,10 +159,7 @@ export const untypedParamValueKind: Qwen3CoderParamValueKindOf = () =>
  *   canonicalize quotes/whitespace on completion.
  */
 type Qwen3CoderPartialProgressMode =
-  | "defer"
-  | "nullable-string"
-  | "string"
-  | "untyped";
+  "defer" | "nullable-string" | "string" | "untyped";
 
 export type Qwen3CoderPartialProgressModeOf = (
   paramName: string

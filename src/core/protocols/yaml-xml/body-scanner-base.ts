@@ -40,9 +40,7 @@ export const MODE_SKIP_LINE = 5;
 const MODE_AFTER_KEY_QUOTE = 6;
 
 export type ConstructMode =
-  | typeof MODE_DOUBLE
-  | typeof MODE_SINGLE
-  | typeof MODE_FLOW;
+  typeof MODE_DOUBLE | typeof MODE_SINGLE | typeof MODE_FLOW;
 
 /** What a line's value was: a one-line scalar, or anything else. */
 export type LineKind = "scalar" | "other";
