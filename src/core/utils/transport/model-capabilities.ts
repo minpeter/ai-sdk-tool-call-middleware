@@ -11,9 +11,7 @@ import {
  * against the `@ai-sdk/provider@^4.0.0` peer-dependency floor.
  */
 export type ModelCapabilityValue =
-  | boolean
-  | "unknown"
-  | { readonly condition: string };
+  boolean | "unknown" | { readonly condition: string };
 
 export interface LanguageModelCapabilityDetails {
   readonly inputs?: {

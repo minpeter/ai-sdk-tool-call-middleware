@@ -30,8 +30,7 @@ const YAML_MAPPING_KEY_TEXT_GLOBAL_REGEX =
   /(?:^|\n)\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:/g;
 
 type JsonParseResult =
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false };
+  { readonly ok: true; readonly value: unknown } | { readonly ok: false };
 
 type RelaxedJsonParseResult =
   | {
