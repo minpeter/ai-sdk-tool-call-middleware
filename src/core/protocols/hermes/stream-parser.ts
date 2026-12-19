@@ -24,7 +24,7 @@ import {
   closeTextBlock,
   closeToolInput,
   emitResolvedToolCall,
-  handleFinishChunk,
+  finalizeStreamState,
   recoverCompleteKnownCallBeforeNestedStart,
   scheduleStreamingToolInputProgress,
 } from "./stream-lifecycle";
@@ -107,6 +107,8 @@ function emitToolCall(context: TagProcessingContext) {
     snippet: errorContent,
     error: finalError,
   });
+  closeTextBlock(state, controller);
+  closeToolInput(state, controller);
   if (
     shouldEmitRawFallback &&
     !toolCallTextHasPrototypeSensitiveKey(errorContent)
@@ -126,7 +128,6 @@ function emitToolCall(context: TagProcessingContext) {
       id: errorId,
     } as LanguageModelV4StreamPart);
   }
-  closeToolInput(state, controller);
   options?.onError?.(
     shouldEmitRawFallback
       ? "Could not process streaming JSON tool call; emitting original text."
@@ -207,6 +208,8 @@ function recoverNestedStreamingToolCall(options: {
     reason: "Abandoning malformed streaming tool call before nested start tag",
     snippet: droppedToolCall,
   });
+  closeTextBlock(state, controller);
+  closeToolInput(state, controller);
   if (
     shouldEmitRawFallback &&
     !toolCallTextHasPrototypeSensitiveKey(droppedToolCall)
@@ -226,7 +229,6 @@ function recoverNestedStreamingToolCall(options: {
       id: errorId,
     } as LanguageModelV4StreamPart);
   }
-  closeToolInput(state, controller);
   parserOptions?.onError?.(
     shouldEmitRawFallback
       ? "Could not process malformed streaming JSON tool call before nested start; emitting original text."
@@ -480,50 +482,54 @@ export function createHermesStreamParser({
     toolCallScanDeferUntilLength: null,
   };
 
+  const finalizePendingStream = (controller: StreamController) => {
+    clearPendingToolInputProgressTimer(state);
+    if (state.isInsideToolCall && state.hasDeferredToolCallScan) {
+      runDeferredToolCallScanCatchUp({
+        state,
+        controller,
+        toolCallStart,
+        toolCallEnd,
+        options,
+        tools,
+        resolveToolCall: toolCallResolver,
+      });
+    }
+    if (
+      state.isInsideToolCall &&
+      tryRecoverNestedCallsAtFinish({
+        state,
+        controller,
+        toolCallStart,
+        toolCallEnd,
+        options,
+        tools,
+        resolveToolCall: toolCallResolver,
+      })
+    ) {
+      closeTextBlock(state, controller);
+      closeToolInput(state, controller);
+      return;
+    }
+    finalizeStreamState(
+      state,
+      controller,
+      toolCallStart,
+      toolCallEnd,
+      tools,
+      options,
+      toolCallResolver
+    );
+  };
+
   return new TransformStream<
     LanguageModelV4StreamPart,
     LanguageModelV4StreamPart
   >({
     transform(chunk, controller) {
       if (chunk.type === "finish") {
-        clearPendingToolInputProgressTimer(state);
-        if (state.isInsideToolCall && state.hasDeferredToolCallScan) {
-          runDeferredToolCallScanCatchUp({
-            state,
-            controller,
-            toolCallStart,
-            toolCallEnd,
-            options,
-            tools,
-            resolveToolCall: toolCallResolver,
-          });
-        }
-        if (
-          state.isInsideToolCall &&
-          tryRecoverNestedCallsAtFinish({
-            state,
-            controller,
-            toolCallStart,
-            toolCallEnd,
-            options,
-            tools,
-            resolveToolCall: toolCallResolver,
-          })
-        ) {
-          closeTextBlock(state, controller);
-          controller.enqueue(chunk);
-          return;
-        }
-        handleFinishChunk(
-          state,
-          controller,
-          toolCallStart,
-          toolCallEnd,
-          tools,
-          options,
-          chunk,
-          toolCallResolver
-        );
+        finalizePendingStream(controller);
+        controller.enqueue(chunk);
         return;
       }
 
@@ -564,8 +570,8 @@ export function createHermesStreamParser({
       );
       scheduleNextToolCallScan(state, toolCallStart, toolCallEnd);
     },
-    flush() {
-      clearPendingToolInputProgressTimer(state);
+    flush(controller) {
+      finalizePendingStream(controller);
     },
   });
 }

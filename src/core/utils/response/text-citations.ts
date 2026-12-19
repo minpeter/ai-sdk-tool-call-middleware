@@ -360,6 +360,24 @@ export function createCitationRestoreTransform(): TransformStream<
     });
   };
 
+  const selectUnpreservedMatches = (
+    matching: typeof pending,
+    part: Extract<StreamPart, { type: "text-end" }>
+  ): typeof pending => {
+    if (!part.citations?.length) {
+      return matching;
+    }
+    const isPreserved = ({ block }: (typeof pending)[number]) =>
+      block.citations === part.citations;
+    if (matching.some(isPreserved)) {
+      return matching.filter((capture) => !isPreserved(capture));
+    }
+    if (matching.length === 1) {
+      return [];
+    }
+    return matching.filter(({ block }) => block.providerId !== part.id);
+  };
+
   const restoreAnnotations = (
     part: Extract<StreamPart, { type: "text-end" }>
   ): Extract<StreamPart, { type: "text-end" }> => {
@@ -374,7 +392,8 @@ export function createCitationRestoreTransform(): TransformStream<
       block.providerId === part.id ||
       (part.citations !== undefined && block.citations === part.citations);
     const matching = pending.filter(matches);
-    const citations = matching.flatMap(({ block }) =>
+    const missingMatching = selectUnpreservedMatches(matching, part);
+    const citations = missingMatching.flatMap(({ block }) =>
       remapCitationsToOutputBlock(
         block.citations,
         block.providerText,
@@ -388,9 +407,15 @@ export function createCitationRestoreTransform(): TransformStream<
       matching.length === 1 && matching[0].block.providerText === outputText
         ? matching[0].block.providerMetadata
         : undefined;
+    let mergedCitations: LanguageModelV4Citation[] | undefined;
+    if (citations.length > 0) {
+      mergedCitations = part.citations?.length
+        ? [...part.citations, ...citations]
+        : citations;
+    }
     return {
       ...part,
-      ...(!part.citations?.length && citations.length > 0 ? { citations } : {}),
+      ...(mergedCitations === undefined ? {} : { citations: mergedCitations }),
       ...(part.providerMetadata === undefined && providerMetadata !== undefined
         ? { providerMetadata }
         : {}),

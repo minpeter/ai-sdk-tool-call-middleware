@@ -76,16 +76,28 @@ export function consumeMarkdownCodeText(
 }
 
 /**
+ * Commit any trailing buffered backticks at end-of-stream so callers inspecting
+ * `context.delimiterLength` directly observe the finalized fence state.
+ */
+export function flushMarkdownCodeContext(context: MarkdownCodeContext): void {
+  commitPendingBackticks(context);
+}
+
+/**
  * Fenced blocks keep every marker non-executable until the matching fence.
  * Inline spans suppress only a marker that begins directly inside the
  * delimiter; unbalanced prose backticks must not swallow a later call.
+ *
+ * Pure query: evaluates pending backticks on a shallow snapshot so calling it
+ * mid-stream never mutates `context` or breaks chunk-boundary invariance.
  */
 export function markdownCodeContextSuppressesToolCall(
   context: MarkdownCodeContext
 ): boolean {
-  commitPendingBackticks(context);
+  const snapshot: MarkdownCodeContext = { ...context };
+  commitPendingBackticks(snapshot);
   return (
-    context.delimiterLength >= 3 ||
-    (context.delimiterLength > 0 && !context.activeContentHasNonWhitespace)
+    snapshot.delimiterLength >= 3 ||
+    (snapshot.delimiterLength > 0 && !snapshot.activeContentHasNonWhitespace)
   );
 }

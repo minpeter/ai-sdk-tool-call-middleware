@@ -124,6 +124,8 @@ export function tryRecoverNestedCallsAtFinish(
       "Abandoning malformed streaming tool call at finish before nested calls",
     snippet: droppedToolCall,
   });
+  closeTextBlock(state, controller);
+  closeToolInput(state, controller);
   if (
     shouldEmitRawFallback &&
     !toolCallTextHasPrototypeSensitiveKey(droppedToolCall)
@@ -143,7 +145,6 @@ export function tryRecoverNestedCallsAtFinish(
       id: errorId,
     } as LanguageModelV4StreamPart);
   }
-  closeToolInput(state, controller);
   options?.onError?.(
     shouldEmitRawFallback
       ? "Could not process malformed streaming JSON tool call before nested start; emitting original text."

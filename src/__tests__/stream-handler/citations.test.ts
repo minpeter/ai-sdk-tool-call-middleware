@@ -364,6 +364,77 @@ describe("wrapStream preserves text citations", () => {
     ]);
   });
 
+  it("preserves other captured citations when a custom protocol merges blocks and retains only one block's citations", async () => {
+    const source2 = {
+      type: "source" as const,
+      sourceType: "url" as const,
+      id: "src-2",
+      url: "https://example.com/busan",
+    };
+    const c1: LanguageModelV4Citation[] = [
+      { source, startIndex: 0, endIndex: 5 },
+    ];
+    const c2: LanguageModelV4Citation[] = [
+      { source: source2, startIndex: 0, endIndex: 5 },
+    ];
+    let mergedOpened = false;
+    let savedFirstCitations: LanguageModelV4Citation[] | undefined;
+
+    const mergingProtocol: TCMProtocol = {
+      ...hermesProtocol(),
+      createStreamParser: () =>
+        new TransformStream<
+          LanguageModelV4StreamPart,
+          LanguageModelV4StreamPart
+        >({
+          transform(part, controller) {
+            if (part.type === "text-start") {
+              if (!mergedOpened) {
+                mergedOpened = true;
+                controller.enqueue({ type: "text-start", id: "merged" });
+              }
+              return;
+            }
+            if (part.type === "text-delta") {
+              controller.enqueue({
+                type: "text-delta",
+                id: "merged",
+                delta: part.delta,
+              });
+              return;
+            }
+            if (part.type === "text-end") {
+              if (part.id === "first") {
+                savedFirstCitations = part.citations;
+                return;
+              }
+              controller.enqueue({
+                type: "text-end",
+                id: "merged",
+                citations: savedFirstCitations,
+              });
+              return;
+            }
+            controller.enqueue(part);
+          },
+        }),
+    };
+
+    const output = await runStream(mergingProtocol, [
+      ...textBlock("first", "Seoul. ", c1),
+      ...textBlock("second", "Busan.", c2),
+      finish,
+    ]);
+
+    const blocks = publishedBlocks(output);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].text).toBe("Seoul. Busan.");
+    expect(blocks[0].citations?.map((c) => c.source.id)).toEqual([
+      "src-1",
+      "src-2",
+    ]);
+  });
+
   it("does not anchor citations to repeated text in removed tool markup", async () => {
     const call =
       '<tool_call>{"name":"get_weather","arguments":{"city":"Seoul"}}</tool_call>';

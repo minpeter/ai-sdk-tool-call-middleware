@@ -165,6 +165,13 @@ export function emitResolvedToolCall(
   toolName: string,
   input: string
 ) {
+  if (
+    state.activeToolInput &&
+    (state.activeToolInput.toolName !== toolName ||
+      !input.startsWith(state.activeToolInput.emittedInput))
+  ) {
+    closeToolInput(state, controller);
+  }
   ensureToolInputStart(state, controller, toolName);
   emitToolInputDelta(state, controller, input);
   const toolCallId = state.activeToolInput?.id ?? generateToolCallId();
@@ -499,6 +506,16 @@ function emitIncompleteToolCall(
     snippet: errorContent,
   });
 
+  // Capture structured tool-call context before closeToolInput clears
+  // state.activeToolInput. If streaming already identified the name/id we use
+  // them directly; otherwise fall back to re-scanning the raw JSON for the name
+  // and generating a fresh correlation id so consumers always receive the
+  // uniform { toolCall, toolCallId, toolName, dropReason } recovery shape.
+  const streamingToolCallId = state.activeToolInput?.id ?? generateToolCallId();
+  const streamingToolName = state.activeToolInput?.toolName;
+  closeTextBlock(state, controller);
+  closeToolInput(state, controller);
+
   if (
     shouldEmitRawFallback &&
     !toolCallTextHasPrototypeSensitiveKey(errorContent)
@@ -518,14 +535,6 @@ function emitIncompleteToolCall(
       id: errorId,
     } as LanguageModelV4StreamPart);
   }
-  // Capture structured tool-call context before closeToolInput clears
-  // state.activeToolInput. If streaming already identified the name/id we use
-  // them directly; otherwise fall back to re-scanning the raw JSON for the name
-  // and generating a fresh correlation id so consumers always receive the
-  // uniform { toolCall, toolCallId, toolName, dropReason } recovery shape.
-  const streamingToolCallId = state.activeToolInput?.id ?? generateToolCallId();
-  const streamingToolName = state.activeToolInput?.toolName;
-  closeToolInput(state, controller);
   const toolName =
     streamingToolName ??
     (state.currentToolCallJson
@@ -546,14 +555,13 @@ function emitIncompleteToolCall(
   state.isInsideToolCall = false;
 }
 
-export function handleFinishChunk(
+export function finalizeStreamState(
   state: StreamState,
   controller: StreamController,
   toolCallStart: string,
   toolCallEnd: string,
   tools: LanguageModelV4FunctionTool[],
   options: ParserOptions | undefined,
-  chunk: LanguageModelV4StreamPart,
   resolver: ProtocolToolCallResolver = resolveToolCall
 ) {
   if (state.isInsideToolCall) {
@@ -573,5 +581,5 @@ export function handleFinishChunk(
     flushBuffer(state, controller);
   }
   closeTextBlock(state, controller);
-  controller.enqueue(chunk);
+  closeToolInput(state, controller);
 }

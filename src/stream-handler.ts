@@ -226,6 +226,7 @@ export async function wrapStream({
 
   let seenToolCall = false;
   let emittedExtraWarnings = extraWarnings.length === 0;
+  let emittedSyntheticStreamStart = false;
   let recordedSummary = false;
   const collectedToolCalls: LanguageModelV4ToolCall[] = [];
 
@@ -302,17 +303,26 @@ export async function wrapStream({
   const outputStream = coreStream.pipeThrough(
     new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
       transform(part, controller) {
-        if (part.type === "stream-start" && extraWarnings.length > 0) {
-          emittedExtraWarnings = true;
-          controller.enqueue({
-            ...part,
-            warnings: [...(part.warnings ?? []), ...extraWarnings],
-          });
-          return;
+        if (part.type === "stream-start") {
+          if (!emittedExtraWarnings && extraWarnings.length > 0) {
+            emittedExtraWarnings = true;
+            controller.enqueue({
+              ...part,
+              warnings: [...(part.warnings ?? []), ...extraWarnings],
+            });
+            return;
+          }
+          if (
+            emittedSyntheticStreamStart &&
+            (part.warnings?.length ?? 0) === 0
+          ) {
+            return;
+          }
         }
 
         if (!emittedExtraWarnings) {
           emittedExtraWarnings = true;
+          emittedSyntheticStreamStart = true;
           controller.enqueue({
             type: "stream-start",
             warnings: extraWarnings,
@@ -325,7 +335,15 @@ export async function wrapStream({
         }
         controller.enqueue(normalizedPart);
       },
-      flush() {
+      flush(controller) {
+        if (!emittedExtraWarnings && extraWarnings.length > 0) {
+          emittedExtraWarnings = true;
+          emittedSyntheticStreamStart = true;
+          controller.enqueue({
+            type: "stream-start",
+            warnings: extraWarnings,
+          });
+        }
         finalizeSummary();
       },
     })
