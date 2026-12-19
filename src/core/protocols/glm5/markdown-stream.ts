@@ -3,6 +3,7 @@ import { createFlushTextHandler } from "../../utils/primitives/protocol-utils";
 import {
   consumeMarkdownCodeText,
   createMarkdownCodeContext,
+  flushMarkdownCodeContext,
   markdownCodeContextSuppressesToolCall,
 } from "../../utils/streaming/markdown-code-context";
 
@@ -80,7 +81,7 @@ export function createGlm5MarkdownStream(): Glm5MarkdownStream {
       return false;
     }
     const { delimiterLength } = context;
-    markdownCodeContextSuppressesToolCall(context);
+    flushMarkdownCodeContext(context);
     if (delimiterLength > 0 && context.delimiterLength === 0) {
       baseFlushText(controller, closingFenceText(delimiterLength));
     }

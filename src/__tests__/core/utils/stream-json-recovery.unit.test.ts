@@ -254,6 +254,48 @@ describe("createStreamJsonRecoveryTransform", () => {
     expect(out.at(-1)).toMatchObject({ type: "finish" });
   });
 
+  it("closes a watched text block with text-end when finish arrives without text-end", async () => {
+    const out = await run([
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: "Plain prose without close" },
+      finishPart,
+    ]);
+
+    expect(out).toEqual([
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: "Plain prose without close" },
+      { type: "text-end", id: "t1" },
+      finishPart,
+    ]);
+  });
+
+  it("closes a watched text block with text-end on flush when stream ends without finish or text-end", async () => {
+    const out = await run([
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: 'Plain prose {"na' },
+    ]);
+
+    expect(out).toEqual([
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: "Plain prose " },
+      { type: "text-delta", id: "t1", delta: '{"na' },
+      { type: "text-end", id: "t1" },
+    ]);
+  });
+
+  it("closes an overflowed mid-block held text stream with text-end on truncated finish", async () => {
+    const oversized = "x".repeat(70_000);
+    const out = await run([
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: 'Prefix {"name":"get_weather",' },
+      { type: "text-delta", id: "t1", delta: oversized },
+      finishPart,
+    ]);
+
+    expect(out.at(-2)).toEqual({ type: "text-end", id: "t1" });
+    expect(out.at(-1)).toEqual(finishPart);
+  });
+
   it("keeps leading whitespace blocks eligible for recovery", async () => {
     const out = await run([
       ...textBlock('\n  {"name":"get_weather","arguments":{"city":"Seoul"}}\n'),

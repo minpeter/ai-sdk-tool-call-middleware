@@ -257,7 +257,15 @@ export function createStreamJsonRecoveryTransform({
   /** The forwarded text of a block held from its middle. */
   let heldPrefix = "";
   let watched: WatchedTextBlock | null = null;
+  let openTextId: string | null = null;
   let seenToolCall = false;
+
+  const closeOpenText = (controller: StreamController) => {
+    if (openTextId !== null) {
+      controller.enqueue({ type: "text-end", id: openTextId });
+      openTextId = null;
+    }
+  };
 
   const flushHeld = (controller: StreamController, closeBlock: boolean) => {
     if (!held) {
@@ -265,6 +273,7 @@ export function createStreamJsonRecoveryTransform({
     }
     if (held.startPart) {
       controller.enqueue(held.startPart);
+      openTextId = held.id;
     }
     if (held.content.length > 0) {
       controller.enqueue({
@@ -275,6 +284,9 @@ export function createStreamJsonRecoveryTransform({
     }
     if (closeBlock) {
       controller.enqueue({ type: "text-end", id: held.id });
+      if (openTextId === held.id) {
+        openTextId = null;
+      }
     }
     held = null;
   };
@@ -345,6 +357,9 @@ export function createStreamJsonRecoveryTransform({
       if (!held.startPart) {
         // Held from mid-block: close the part that already streamed.
         controller.enqueue({ type: "text-end", id: held.id });
+        if (openTextId === held.id) {
+          openTextId = null;
+        }
       }
       held = null;
       seenToolCall ||= hasToolCall;
@@ -377,13 +392,22 @@ export function createStreamJsonRecoveryTransform({
     return recoverableTagStillViable(leading);
   };
 
-  const flushWatched = (controller: StreamController) => {
-    if (watched && watched.pending.length > 0) {
+  const flushWatched = (controller: StreamController, closeBlock = false) => {
+    if (!watched) {
+      return;
+    }
+    if (watched.pending.length > 0) {
       controller.enqueue({
         type: "text-delta",
         id: watched.id,
         delta: watched.pending,
       });
+    }
+    if (closeBlock) {
+      controller.enqueue({ type: "text-end", id: watched.id });
+      if (openTextId === watched.id) {
+        openTextId = null;
+      }
     }
     watched = null;
   };
@@ -443,6 +467,7 @@ export function createStreamJsonRecoveryTransform({
     }
     // Stream the block from here, watching for a later candidate.
     controller.enqueue(startPart);
+    openTextId = id;
     held = null;
     watched = { id, pending: "", prefix: "" };
     watchDelta(controller, content);
@@ -459,6 +484,9 @@ export function createStreamJsonRecoveryTransform({
     }
     if (watched && part.id === watched.id) {
       flushWatched(controller);
+    }
+    if (openTextId === part.id) {
+      openTextId = null;
     }
     // Otherwise a text-end for a block that already streamed through
     // (protocol parsers re-identify published text, so the provider's
@@ -490,7 +518,8 @@ export function createStreamJsonRecoveryTransform({
 
       if (part.type === "finish") {
         resolveHeld(controller, true);
-        flushWatched(controller);
+        flushWatched(controller, true);
+        closeOpenText(controller);
         controller.enqueue(part);
         return;
       }
@@ -509,9 +538,10 @@ export function createStreamJsonRecoveryTransform({
 
     flush(controller) {
       // Defensive: a stream that ends without a finish part still must not
-      // swallow held text.
+      // swallow held text or leave watched text blocks open.
       resolveHeld(controller, true);
-      flushWatched(controller);
+      flushWatched(controller, true);
+      closeOpenText(controller);
     },
   });
 }
