@@ -1,5 +1,6 @@
 import {
   compileSafePatternPropertyRegex,
+  isExternalSchemaRef,
   resolveSchemaRef,
 } from "../../../schema-coerce";
 import { stripControlAndBidiSequences } from "../security/untrusted-tool-metadata";
@@ -254,6 +255,7 @@ function widenSchemaForNullSentinel(
 ): Record<string, unknown> {
   if (
     typeof wirePropSchema.$ref === "string" ||
+    Object.hasOwn(wirePropSchema, "const") ||
     Array.isArray(wirePropSchema.allOf) ||
     Array.isArray(wirePropSchema.oneOf)
   ) {
@@ -288,6 +290,7 @@ export interface CompileContext {
   nullSentinelPaths: string[];
   profile: ToolSchemaTargetProfile;
   rootSchema: Record<string, unknown>;
+  sentinelKeysBySchema: WeakMap<Record<string, unknown>, Set<string>>;
 }
 
 export function rejectDiag(
@@ -366,6 +369,7 @@ export function collectRequiredKeySet(
 }
 
 export function compileOptionalPropertyForRequiredAll(
+  parentObjectSchema: Record<string, unknown>,
   propKey: string,
   propPath: string,
   rawProp: unknown,
@@ -387,6 +391,12 @@ export function compileOptionalPropertyForRequiredAll(
     return compiledProp;
   }
   ctx.nullSentinelPaths.push(propPath);
+  let sentinelSet = ctx.sentinelKeysBySchema.get(parentObjectSchema);
+  if (!sentinelSet) {
+    sentinelSet = new Set<string>();
+    ctx.sentinelKeysBySchema.set(parentObjectSchema, sentinelSet);
+  }
+  sentinelSet.add(propKey);
   reversibleDiag(
     ctx,
     propPath,
@@ -462,6 +472,88 @@ export function compileScalarKey(
     return;
   }
   out[key] = value;
+}
+
+function describeNonRecordNode(node: unknown): string {
+  if (node === null) {
+    return "null";
+  }
+  if (Array.isArray(node)) {
+    return "array";
+  }
+  return typeof node;
+}
+
+export function isObjectSchemaNode(node: Record<string, unknown>): boolean {
+  return (
+    node.type === "object" ||
+    (Array.isArray(node.type) && node.type.includes("object")) ||
+    isRecord(node.properties) ||
+    isRecord(node.patternProperties)
+  );
+}
+
+export function validateNodePreconditions(
+  node: unknown,
+  path: string,
+  depth: number,
+  maxDepth: number,
+  isRoot: boolean,
+  ctx: CompileContext
+): node is Record<string, unknown> {
+  if (depth > maxDepth) {
+    rejectDiag(
+      ctx,
+      path,
+      "SCHEMA_DEPTH_LIMIT_EXCEEDED",
+      `Schema nesting depth exceeded limit (${maxDepth}).`
+    );
+    return false;
+  }
+  if (typeof node === "boolean") {
+    rejectDiag(
+      ctx,
+      path,
+      "BOOLEAN_SUBSCHEMA_UNSUPPORTED",
+      `Bare boolean schema (${String(node)}) is unsupported in compiled tool contracts.`
+    );
+    return false;
+  }
+  if (!isRecord(node)) {
+    rejectDiag(
+      ctx,
+      path,
+      "INVALID_SOURCE_SCHEMA",
+      `Expected a JSON Schema object at "${path}", received ${describeNonRecordNode(node)}.`
+    );
+    return false;
+  }
+  if (typeof node.$ref === "string" && isExternalSchemaRef(node.$ref)) {
+    rejectDiag(
+      ctx,
+      path,
+      "EXTERNAL_REF_FORBIDDEN",
+      `External $ref "${node.$ref}" is forbidden (fail-closed).`
+    );
+    return false;
+  }
+  if (
+    isRoot &&
+    !ctx.profile.supportsRootUnion &&
+    (Array.isArray(node.anyOf) ||
+      Array.isArray(node.oneOf) ||
+      Array.isArray(node.allOf))
+  ) {
+    rejectDiag(
+      ctx,
+      path,
+      "ROOT_COMBINATOR_UNSUPPORTED",
+      `Root-level union/combinator is unsupported by target "${ctx.profile.id}".`,
+      "Wrap the union inside a root object property or use a flat tagged object."
+    );
+    return false;
+  }
+  return true;
 }
 
 export function computeWorstFidelity(

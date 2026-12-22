@@ -62,11 +62,81 @@ export function resolveLocalJsonPointer(
   return current;
 }
 
+const ANNOTATION_KEYWORDS = new Set([
+  "$comment",
+  "default",
+  "deprecated",
+  "description",
+  "examples",
+  "readOnly",
+  "title",
+  "writeOnly",
+]);
+
+function mergePropertyMaps(
+  baseProperties: Record<string, unknown>,
+  siblingProperties: Record<string, unknown>
+): Record<string, unknown> {
+  const combinedProps: Record<string, unknown> = { ...baseProperties };
+  for (const [propName, propSchema] of Object.entries(siblingProperties)) {
+    combinedProps[propName] = Object.hasOwn(combinedProps, propName)
+      ? { allOf: [combinedProps[propName], propSchema] }
+      : propSchema;
+  }
+  return combinedProps;
+}
+
+function mergeRefWithSiblings(
+  target: Record<string, unknown>,
+  referring: Record<string, unknown>,
+  siblingKeys: readonly string[]
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...target };
+  const extraAllOf: Record<string, unknown>[] = [];
+
+  for (const key of siblingKeys) {
+    const siblingVal = referring[key];
+    if (!Object.hasOwn(merged, key) || ANNOTATION_KEYWORDS.has(key)) {
+      merged[key] = siblingVal;
+    } else if (
+      key === "required" &&
+      Array.isArray(merged.required) &&
+      Array.isArray(siblingVal)
+    ) {
+      merged.required = Array.from(
+        new Set([...merged.required, ...siblingVal])
+      );
+    } else if (
+      key === "properties" &&
+      isRecord(merged.properties) &&
+      isRecord(siblingVal)
+    ) {
+      merged.properties = mergePropertyMaps(merged.properties, siblingVal);
+    } else if (
+      key === "allOf" &&
+      Array.isArray(merged.allOf) &&
+      Array.isArray(siblingVal)
+    ) {
+      merged.allOf = [...merged.allOf, ...siblingVal];
+    } else {
+      extraAllOf.push({ [key]: siblingVal });
+    }
+  }
+
+  if (extraAllOf.length > 0) {
+    merged.allOf = [
+      ...(Array.isArray(merged.allOf) ? merged.allOf : []),
+      ...extraAllOf,
+    ];
+  }
+  return merged;
+}
+
 /**
  * Dereferences a schema's local `$ref` (and chained local `$ref`s) against
- * `rootSchema`, merging any Draft 2020-12 sibling keywords (such as
- * `description`, `default`, or extra constraints) without mutating source
- * objects.
+ * `rootSchema`, preserving both the referenced target and Draft 2020-12
+ * sibling keywords (merging `required`/`properties` and preserving conflicting
+ * validation constraints via `allOf`) without mutating source objects.
  *
  * Returns `schema` unchanged when it has no `$ref`, or returns `undefined` if
  * `$ref` is external, cyclic, or unresolvable so callers can fail closed.
@@ -108,11 +178,7 @@ export function resolveSchemaRef(
       continue;
     }
 
-    const merged: Record<string, unknown> = { ...target };
-    for (const key of siblingKeys) {
-      merged[key] = current[key];
-    }
-    current = merged;
+    current = mergeRefWithSiblings(target, current, siblingKeys);
   }
 
   return current;

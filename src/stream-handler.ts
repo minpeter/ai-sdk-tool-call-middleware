@@ -1,14 +1,13 @@
 import type {
   LanguageModelV4,
-  LanguageModelV4Content,
   LanguageModelV4FunctionTool,
   LanguageModelV4StreamPart,
   LanguageModelV4ToolCall,
-  LanguageModelV4Usage,
   SharedV4Warning,
 } from "@ai-sdk/provider";
 import type { TCMProtocol } from "./core/protocols/protocol-interface";
 import { coerceToolCallPart } from "./core/utils/coercion/tool-call-coercion";
+import type { ToolCallValidationMode } from "./core/utils/coercion/tool-call-validator";
 import { validateCoercedToolCallPart } from "./core/utils/coercion/tool-call-validator";
 import {
   getDebugLevel,
@@ -34,6 +33,13 @@ import {
   shouldRewriteFinishReasonToToolCalls,
 } from "./core/utils/response/finish-reason";
 import {
+  createRawTextBlockTracker,
+  enqueueReasoningContent,
+  enqueueResponseMetadata,
+  enqueueValidatedToolCall,
+  normalizeUsage,
+} from "./core/utils/response/stream-handler-helpers";
+import {
   createCitationCaptureTransform,
   createCitationRestoreTransform,
 } from "./core/utils/response/text-citations";
@@ -55,61 +61,6 @@ import {
   findToolChoiceResultText,
   resolveToolChoiceSelection,
 } from "./core/utils/transport/tool-choice";
-
-function createRawTextBlockTracker() {
-  const blocks: string[][] = [];
-  const openBlocksById = new Map<string, string[]>();
-  let anonymousBlock: string[] | null = null;
-
-  const getOrCreateBlock = (id: string | null): string[] => {
-    if (id !== null) {
-      const existing = openBlocksById.get(id);
-      if (existing) {
-        return existing;
-      }
-      const created: string[] = [];
-      blocks.push(created);
-      openBlocksById.set(id, created);
-      return created;
-    }
-    if (!anonymousBlock) {
-      anonymousBlock = [];
-      blocks.push(anonymousBlock);
-    }
-    return anonymousBlock;
-  };
-
-  return {
-    record(part: LanguageModelV4StreamPart): void {
-      if (part.type === "text-start") {
-        const block: string[] = [];
-        blocks.push(block);
-        if (typeof part.id === "string" && part.id.length > 0) {
-          openBlocksById.set(part.id, block);
-        } else {
-          anonymousBlock = block;
-        }
-        return;
-      }
-      if (part.type === "text-delta") {
-        const id =
-          typeof part.id === "string" && part.id.length > 0 ? part.id : null;
-        getOrCreateBlock(id).push(part.delta);
-        return;
-      }
-      if (part.type === "text-end") {
-        if (typeof part.id === "string" && part.id.length > 0) {
-          openBlocksById.delete(part.id);
-        } else {
-          anonymousBlock = null;
-        }
-      }
-    },
-    joinBlocks(): string {
-      return blocks.map((chunks) => chunks.join("")).join("\n\n");
-    },
-  };
-}
 
 export async function wrapStream({
   protocol,
@@ -144,6 +95,8 @@ export async function wrapStream({
     params.providerOptions
   );
 
+  const validationMode = getToolCallValidationMode(params.providerOptions);
+
   if (isToolChoiceActive(params)) {
     return toolChoiceStream({
       doGenerate,
@@ -152,6 +105,8 @@ export async function wrapStream({
       options: onErrorOptions,
       extraWarnings,
       debugSummary: params.providerOptions?.toolCallMiddleware?.debugSummary,
+      validateToolCalls: validationMode,
+      onValidationError: onErrorOptions?.onError,
     });
   }
 
@@ -266,8 +221,6 @@ export async function wrapStream({
     };
   };
 
-  const validationMode = getToolCallValidationMode(params.providerOptions);
-
   const normalizePart = (
     part: LanguageModelV4StreamPart
   ): LanguageModelV4StreamPart | undefined => {
@@ -311,26 +264,81 @@ export async function wrapStream({
     return finish;
   };
 
+  const pendingToolInputs = new Map<string, LanguageModelV4StreamPart[]>();
+  const shouldBufferToolInputs = validationMode === "reject";
+
+  const enqueueOutputPart = (
+    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
+    part: LanguageModelV4StreamPart
+  ) => {
+    if (debugLevel === "stream") {
+      logParsedChunk(part);
+    }
+    controller.enqueue(part);
+  };
+
+  const handleStreamStartPart = (
+    part: Extract<LanguageModelV4StreamPart, { type: "stream-start" }>,
+    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
+  ): boolean => {
+    if (!emittedExtraWarnings && extraWarnings.length > 0) {
+      emittedExtraWarnings = true;
+      controller.enqueue({
+        ...part,
+        warnings: [...(part.warnings ?? []), ...extraWarnings],
+      });
+      return true;
+    }
+    return emittedSyntheticStreamStart && (part.warnings?.length ?? 0) === 0;
+  };
+
+  const bufferToolInputPart = (part: LanguageModelV4StreamPart): boolean => {
+    if (
+      !shouldBufferToolInputs ||
+      (part.type !== "tool-input-start" &&
+        part.type !== "tool-input-delta" &&
+        part.type !== "tool-input-end")
+    ) {
+      return false;
+    }
+    const buffered = pendingToolInputs.get(part.id);
+    if (buffered) {
+      buffered.push(part);
+    } else {
+      pendingToolInputs.set(part.id, [part]);
+    }
+    return true;
+  };
+
+  const emitNormalizedToolCall = (
+    part: Extract<LanguageModelV4StreamPart, { type: "tool-call" }>,
+    controller: TransformStreamDefaultController<LanguageModelV4StreamPart>
+  ): void => {
+    const buffered = shouldBufferToolInputs
+      ? pendingToolInputs.get(part.toolCallId)
+      : undefined;
+    if (shouldBufferToolInputs) {
+      pendingToolInputs.delete(part.toolCallId);
+    }
+    const normalizedPart = normalizePart(part);
+    if (!normalizedPart) {
+      return;
+    }
+    for (const bufferedPart of buffered ?? []) {
+      enqueueOutputPart(controller, bufferedPart);
+    }
+    enqueueOutputPart(controller, normalizedPart);
+  };
+
   const outputStream = coreStream.pipeThrough(
     new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
       transform(part, controller) {
-        if (part.type === "stream-start") {
-          if (!emittedExtraWarnings && extraWarnings.length > 0) {
-            emittedExtraWarnings = true;
-            controller.enqueue({
-              ...part,
-              warnings: [...(part.warnings ?? []), ...extraWarnings],
-            });
-            return;
-          }
-          if (
-            emittedSyntheticStreamStart &&
-            (part.warnings?.length ?? 0) === 0
-          ) {
-            return;
-          }
+        if (
+          part.type === "stream-start" &&
+          handleStreamStartPart(part, controller)
+        ) {
+          return;
         }
-
         if (!emittedExtraWarnings) {
           emittedExtraWarnings = true;
           emittedSyntheticStreamStart = true;
@@ -339,17 +347,20 @@ export async function wrapStream({
             warnings: extraWarnings,
           });
         }
-
-        const normalizedPart = normalizePart(part);
-        if (!normalizedPart) {
+        if (bufferToolInputPart(part)) {
           return;
         }
-        if (debugLevel === "stream") {
-          logParsedChunk(normalizedPart);
+        if (part.type === "tool-call") {
+          emitNormalizedToolCall(part, controller);
+          return;
         }
-        controller.enqueue(normalizedPart);
+        const normalizedPart = normalizePart(part);
+        if (normalizedPart) {
+          enqueueOutputPart(controller, normalizedPart);
+        }
       },
       flush(controller) {
+        pendingToolInputs.clear();
         if (!emittedExtraWarnings && extraWarnings.length > 0) {
           emittedExtraWarnings = true;
           emittedSyntheticStreamStart = true;
@@ -369,29 +380,6 @@ export async function wrapStream({
   };
 }
 
-function enqueueReasoningContent(
-  controller: ReadableStreamDefaultController<LanguageModelV4StreamPart>,
-  content: LanguageModelV4Content[] | undefined
-) {
-  for (const part of content ?? []) {
-    if (part.type !== "reasoning") {
-      continue;
-    }
-    const id = generateToolCallId();
-    controller.enqueue({
-      type: "reasoning-start",
-      id,
-      ...(part.providerMetadata
-        ? { providerMetadata: part.providerMetadata }
-        : {}),
-    });
-    if (part.text.length > 0) {
-      controller.enqueue({ type: "reasoning-delta", id, delta: part.text });
-    }
-    controller.enqueue({ type: "reasoning-end", id });
-  }
-}
-
 export async function toolChoiceStream({
   doGenerate,
   tools,
@@ -399,6 +387,8 @@ export async function toolChoiceStream({
   options,
   extraWarnings = [],
   debugSummary,
+  validateToolCalls = "off",
+  onValidationError,
 }: {
   doGenerate: () => ReturnType<LanguageModelV4["doGenerate"]>;
   expectedToolName?: string;
@@ -408,6 +398,11 @@ export async function toolChoiceStream({
   };
   extraWarnings?: SharedV4Warning[];
   debugSummary?: ToolCallMiddlewareDebugSummary;
+  validateToolCalls?: ToolCallValidationMode;
+  onValidationError?: (
+    message: string,
+    metadata?: Record<string, unknown>
+  ) => void;
 }) {
   const normalizedTools = Array.isArray(tools) ? tools : [];
   const result = await doGenerate();
@@ -431,11 +426,21 @@ export async function toolChoiceStream({
     toolName,
     input,
   };
-  recordForcedToolChoiceDebugSummary({
-    debugSummary,
-    originText,
+  const validatedToolCall = validateCoercedToolCallPart(
     toolCall,
-  });
+    normalizedTools,
+    {
+      mode: validateToolCalls,
+      onError: onValidationError ?? options?.onError,
+    }
+  );
+  if (validatedToolCall) {
+    recordForcedToolChoiceDebugSummary({
+      debugSummary,
+      originText,
+      toolCall: validatedToolCall,
+    });
+  }
 
   const stream = new ReadableStream<LanguageModelV4StreamPart>({
     start(controller) {
@@ -443,43 +448,15 @@ export async function toolChoiceStream({
         type: "stream-start",
         warnings: [...(result?.warnings ?? []), ...extraWarnings],
       });
-      const { id, timestamp, modelId } = result?.response ?? {};
-      if (
-        id !== undefined ||
-        timestamp !== undefined ||
-        modelId !== undefined
-      ) {
-        controller.enqueue({
-          type: "response-metadata",
-          ...(id === undefined ? {} : { id }),
-          ...(timestamp === undefined ? {} : { timestamp }),
-          ...(modelId === undefined ? {} : { modelId }),
-        });
-      }
+      enqueueResponseMetadata(controller, result?.response);
       enqueueReasoningContent(controller, result?.content);
-      controller.enqueue({
-        type: "tool-input-start",
-        id: toolCallId,
-        toolName,
-      });
-      if (input.length > 0) {
-        controller.enqueue({
-          type: "tool-input-delta",
-          id: toolCallId,
-          delta: input,
-        });
-      }
-      controller.enqueue({
-        type: "tool-input-end",
-        id: toolCallId,
-      });
-      controller.enqueue(toolCall);
+      enqueueValidatedToolCall(controller, validatedToolCall);
       controller.enqueue({
         type: "finish",
         usage: normalizeUsage(result?.usage),
-        finishReason: normalizeForcedToolChoiceFinishReason(
-          result?.finishReason
-        ),
+        finishReason: validatedToolCall
+          ? normalizeForcedToolChoiceFinishReason(result?.finishReason)
+          : (result?.finishReason ?? { unified: "stop", raw: "stop" }),
         ...(result?.providerMetadata
           ? { providerMetadata: result.providerMetadata }
           : {}),
@@ -493,54 +470,4 @@ export async function toolChoiceStream({
     response: result?.response || {},
     stream,
   };
-}
-
-const ZERO_USAGE: LanguageModelV4Usage = {
-  inputTokens: {
-    total: 0,
-    noCache: undefined,
-    cacheRead: undefined,
-    cacheWrite: undefined,
-  },
-  outputTokens: {
-    total: 0,
-    text: undefined,
-    reasoning: undefined,
-  },
-};
-
-function normalizeUsage(usage: unknown): LanguageModelV4Usage {
-  if (!usage || typeof usage !== "object") {
-    return ZERO_USAGE;
-  }
-
-  const usageRecord = usage as Record<string, unknown>;
-  const input = usageRecord.inputTokens;
-  const output = usageRecord.outputTokens;
-  if (
-    input &&
-    typeof input === "object" &&
-    output &&
-    typeof output === "object"
-  ) {
-    return usage as LanguageModelV4Usage;
-  }
-
-  if (typeof input === "number" && typeof output === "number") {
-    return {
-      inputTokens: {
-        total: input,
-        noCache: undefined,
-        cacheRead: undefined,
-        cacheWrite: undefined,
-      },
-      outputTokens: {
-        total: output,
-        text: undefined,
-        reasoning: undefined,
-      },
-    };
-  }
-
-  return ZERO_USAGE;
 }

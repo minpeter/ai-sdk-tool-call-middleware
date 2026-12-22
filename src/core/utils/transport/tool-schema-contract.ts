@@ -1,14 +1,11 @@
 import { createHash } from "node:crypto";
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
-import {
-  compileSafePatternPropertyRegex,
-  isExternalSchemaRef,
-} from "../../../schema-coerce";
+import { compileSafePatternPropertyRegex } from "../../../schema-coerce";
 import {
   canonicalizeJsonValue,
   canonicalJsonStringify,
 } from "../../../shared/canonical-json";
-import { decodeNullSentinels } from "../coercion/tool-call-validator";
+import { decodeNullSentinelsBySchema } from "../coercion/null-sentinel-decoder";
 import {
   detectExternalSchemaRefs,
   fingerprintToolDefinition,
@@ -28,9 +25,11 @@ import {
   compileOptionalPropertyForRequiredAll,
   compileScalarKey,
   computeWorstFidelity,
+  isObjectSchemaNode,
   rejectDiag,
   reversibleDiag,
   TOOL_SCHEMA_TARGET_PROFILES,
+  validateNodePreconditions,
 } from "./tool-schema-profiles";
 
 export type {
@@ -188,6 +187,7 @@ function compileObjectFields(
     compiledProps[propKey] =
       !requiredSet.has(propKey) && ctx.profile.requiresAllPropertiesRequired
         ? compileOptionalPropertyForRequiredAll(
+            node,
             propKey,
             propPath,
             rawProperties[propKey],
@@ -242,6 +242,34 @@ function compileOneOf(
       `${path}.oneOf`,
       "COMBINATOR_UNSUPPORTED",
       `Combinator "oneOf" is unsupported by "${ctx.profile.id}".`
+    );
+    return;
+  }
+  if (Array.isArray(out.anyOf)) {
+    if (ctx.profile.supportsAllOf) {
+      const existingAnyOf = out.anyOf;
+      out.anyOf = undefined;
+      const existingAllOf = Array.isArray(out.allOf) ? out.allOf : [];
+      out.allOf = [
+        ...existingAllOf,
+        { anyOf: existingAnyOf },
+        { anyOf: compiledBranches },
+      ];
+      reversibleDiag(
+        ctx,
+        `${path}.oneOf`,
+        "ONEOF_LOWERED_TO_ANYOF",
+        "info",
+        "runtime",
+        `Lowered "oneOf" to "anyOf" inside "allOf" alongside existing "anyOf" for "${ctx.profile.id}"; exclusivity is enforced at runtime.`
+      );
+      return;
+    }
+    rejectDiag(
+      ctx,
+      `${path}.oneOf`,
+      "COMBINATOR_UNSUPPORTED",
+      `Cannot lower "oneOf" alongside existing "anyOf" for "${ctx.profile.id}" without "allOf".`
     );
     return;
   }
@@ -359,50 +387,16 @@ function compileSchemaNode(
   isRoot: boolean,
   ctx: CompileContext
 ): Record<string, unknown> | undefined {
-  if (depth > MAX_COMPILE_DEPTH) {
-    rejectDiag(
-      ctx,
-      path,
-      "SCHEMA_DEPTH_LIMIT_EXCEEDED",
-      `Schema nesting depth exceeded limit (${MAX_COMPILE_DEPTH}).`
-    );
-    return undefined;
-  }
-  if (typeof node === "boolean") {
-    rejectDiag(
-      ctx,
-      path,
-      "BOOLEAN_SUBSCHEMA_UNSUPPORTED",
-      `Bare boolean schema (${String(node)}) is unsupported in compiled tool contracts.`
-    );
-    return undefined;
-  }
-  if (!isRecord(node)) {
-    return {};
-  }
-  if (typeof node.$ref === "string" && isExternalSchemaRef(node.$ref)) {
-    rejectDiag(
-      ctx,
-      path,
-      "EXTERNAL_REF_FORBIDDEN",
-      `External $ref "${node.$ref}" is forbidden (fail-closed).`
-    );
-    return undefined;
-  }
   if (
-    isRoot &&
-    !ctx.profile.supportsRootUnion &&
-    (Array.isArray(node.anyOf) ||
-      Array.isArray(node.oneOf) ||
-      Array.isArray(node.allOf))
-  ) {
-    rejectDiag(
-      ctx,
+    !validateNodePreconditions(
+      node,
       path,
-      "ROOT_COMBINATOR_UNSUPPORTED",
-      `Root-level union/combinator is unsupported by target "${ctx.profile.id}".`,
-      "Wrap the union inside a root object property or use a flat tagged object."
-    );
+      depth,
+      MAX_COMPILE_DEPTH,
+      isRoot,
+      ctx
+    )
+  ) {
     return undefined;
   }
 
@@ -416,12 +410,7 @@ function compileSchemaNode(
     }
   }
 
-  const isObjectSchema =
-    node.type === "object" ||
-    (Array.isArray(node.type) && node.type.includes("object")) ||
-    isRecord(node.properties) ||
-    isRecord(node.patternProperties);
-  if (isObjectSchema) {
+  if (isObjectSchemaNode(node)) {
     compileObjectFields(node, out, path, depth, ctx);
   }
   return out;
@@ -454,6 +443,10 @@ export function compileToolSchema(
 
   const diagnostics: ToolSchemaDiagnostic[] = [];
   const nullSentinelPaths: string[] = [];
+  const sentinelKeysBySchema = new WeakMap<
+    Record<string, unknown>,
+    Set<string>
+  >();
   const rootSchema = isRecord(rawSchema) ? rawSchema : {};
   const ctx: CompileContext = {
     allowLossy,
@@ -461,6 +454,7 @@ export function compileToolSchema(
     nullSentinelPaths,
     profile,
     rootSchema,
+    sentinelKeysBySchema,
   };
 
   if (
@@ -519,7 +513,13 @@ export function compileToolSchema(
 
   const frozenPaths = Object.freeze([...nullSentinelPaths]);
   const decoder: SchemaDecoder = (rawWireArgs: unknown) =>
-    decodeNullSentinels(rawWireArgs, frozenPaths);
+    frozenPaths.length === 0
+      ? rawWireArgs
+      : decodeNullSentinelsBySchema(
+          rawWireArgs,
+          rootSchema,
+          sentinelKeysBySchema
+        );
 
   return {
     targetId,

@@ -37,11 +37,19 @@ export interface CanonicalizeJsonOptions {
   omitKeys?: ReadonlySet<string>;
 }
 
+const SCHEMA_MAP_PARENT_KEYS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+]);
+
 function canonicalizeInternal(
   value: unknown,
   omitKeys: ReadonlySet<string> | undefined,
   seen: Set<object>,
-  depth: number
+  depth: number,
+  parentKey?: string
 ): unknown {
   if (depth > MAX_CANONICAL_DEPTH) {
     throw new RangeError(
@@ -69,15 +77,23 @@ function canonicalizeInternal(
     if (typeof toJson === "function") {
       seen.add(value);
       const converted = (toJson as () => unknown).call(value);
-      const out = canonicalizeInternal(converted, omitKeys, seen, depth + 1);
+      const out = canonicalizeInternal(
+        converted,
+        omitKeys,
+        seen,
+        depth + 1,
+        parentKey
+      );
       seen.delete(value);
       return out;
     }
     seen.add(value);
+    const preserveOwnKeys =
+      parentKey !== undefined && SCHEMA_MAP_PARENT_KEYS.has(parentKey);
     const keys = Object.keys(value).sort(compareCodePoints);
     const out: Record<string, unknown> = {};
     for (const key of keys) {
-      if (omitKeys?.has(key)) {
+      if (!preserveOwnKeys && omitKeys?.has(key)) {
         continue;
       }
       const entry = value[key];
@@ -88,7 +104,7 @@ function canonicalizeInternal(
       ) {
         continue;
       }
-      out[key] = canonicalizeInternal(entry, omitKeys, seen, depth + 1);
+      out[key] = canonicalizeInternal(entry, omitKeys, seen, depth + 1, key);
     }
     seen.delete(value);
     return out;
