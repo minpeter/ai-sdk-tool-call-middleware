@@ -1,9 +1,11 @@
 import type { JSONValue, LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import type { ToolResultPart } from "@ai-sdk/provider-utils";
+import { neutralizeJsonProtocolTagBreakout } from "../../shared/canonical-json";
 import { stringifyKExaone2NativeSchemaJson } from "../utils/codecs/k-exaone-2-native-json";
 import { formatToolResponseWithMedia } from "../utils/history/tool-response-with-media";
 import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-normalizer";
 import type { ToolResponsePromptTemplateResult } from "../utils/history/tool-result-user-content";
+import { stripControlAndBidiSequences } from "../utils/security/untrusted-tool-metadata";
 
 const K_EXAONE_2_TOOL_CALL_FORMAT = `# Tool Call Format
 Write literal null for nullable parameters rather than leaving the tag empty.
@@ -48,14 +50,26 @@ export function renderKExaoneNativeTool(
   ) {
     throw new Error(K_EXAONE_TOOL_DELIMITER_ERROR);
   }
+  const safeName = stripControlAndBidiSequences(tool.name);
+  const safeDesc =
+    tool.description === undefined
+      ? undefined
+      : stripControlAndBidiSequences(tool.description);
+  const serializedParams = stringifyKExaone2NativeSchemaJson(
+    normalizeInputSchema(tool.inputSchema)
+  );
   const functionProperties = [
-    `"name": ${JSON.stringify(tool.name)}`,
-    ...(tool.description === undefined
+    `"name": ${JSON.stringify(safeName)}`,
+    ...(safeDesc === undefined
       ? []
-      : [`"description": ${JSON.stringify(tool.description)}`]),
-    `"parameters": ${stringifyKExaone2NativeSchemaJson(normalizeInputSchema(tool.inputSchema))}`,
+      : [`"description": ${JSON.stringify(safeDesc)}`]),
+    `"parameters": ${serializedParams}`,
   ];
-  const declaration = `{"type": "function", "function": {${functionProperties.join(", ")}}}`;
+  const declaration = stripControlAndBidiSequences(
+    neutralizeJsonProtocolTagBreakout(
+      `{"type": "function", "function": {${functionProperties.join(", ")}}}`
+    )
+  );
   return `<tool>${declaration}</tool>`;
 }
 

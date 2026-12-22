@@ -1,8 +1,14 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import type { ToolResultPart } from "@ai-sdk/provider-utils";
+import { resolveSchemaRef } from "../../schema-coerce";
+import { canonicalJsonStringify } from "../../shared/canonical-json";
 import { formatToolResponseWithMedia } from "../utils/history/tool-response-with-media";
 import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-normalizer";
 import type { ToolResponsePromptTemplateResult } from "../utils/history/tool-result-user-content";
+import {
+  sanitizeSchemaMetadataStrings,
+  stripControlAndBidiSequences,
+} from "../utils/security/untrusted-tool-metadata";
 import {
   renderInputExamplesSection,
   stringifyInputExampleAsJsonLiteral,
@@ -42,9 +48,26 @@ export function formatToolResponseAsHermes(
 
 // Maps JSON Schema type to Python type string (matches vLLM json_to_python_type macro)
 export function jsonSchemaToPythonType(
-  schema: Record<string, unknown>
+  schema: Record<string, unknown>,
+  rootSchema?: Record<string, unknown>,
+  seen: Set<object> = new Set()
 ): string {
-  const { type } = schema;
+  const resolved =
+    rootSchema && typeof schema.$ref === "string"
+      ? resolveSchemaRef(schema, rootSchema)
+      : schema;
+  if (
+    !resolved ||
+    typeof resolved !== "object" ||
+    Array.isArray(resolved) ||
+    seen.has(resolved)
+  ) {
+    return "Any";
+  }
+  const target = resolved as Record<string, unknown>;
+  seen.add(target);
+
+  const { type } = target;
 
   if (type === "string") {
     return "str";
@@ -58,27 +81,36 @@ export function jsonSchemaToPythonType(
   if (type === "boolean") {
     return "bool";
   }
+  if (type === "null") {
+    return "None";
+  }
 
   if (type === "array") {
-    const items = schema.items as Record<string, unknown> | undefined;
-    if (items) {
-      return `list[${jsonSchemaToPythonType(items)}]`;
+    const items = target.items as Record<string, unknown> | undefined;
+    if (items && typeof items === "object" && !Array.isArray(items)) {
+      return `list[${jsonSchemaToPythonType(items, rootSchema, new Set(seen))}]`;
     }
     return "list[Any]";
   }
 
   if (type === "object") {
-    const additionalProperties = schema.additionalProperties as
-      | Record<string, unknown>
-      | undefined;
-    if (additionalProperties) {
-      return `dict[str, ${jsonSchemaToPythonType(additionalProperties)}]`;
+    const { additionalProperties } = target;
+    if (
+      additionalProperties &&
+      typeof additionalProperties === "object" &&
+      !Array.isArray(additionalProperties)
+    ) {
+      return `dict[str, ${jsonSchemaToPythonType(
+        additionalProperties as Record<string, unknown>,
+        rootSchema,
+        new Set(seen)
+      )}]`;
     }
     return "dict";
   }
 
   if (Array.isArray(type)) {
-    return `Union[${type.map((t: string) => jsonSchemaToPythonType({ type: t })).join(",")}]`;
+    return `Union[${type.map((t: string) => jsonSchemaToPythonType({ type: t }, rootSchema, new Set(seen))).join(",")}]`;
   }
 
   return "Any";
@@ -87,31 +119,44 @@ export function jsonSchemaToPythonType(
 export function renderToolDefinition(
   tool: LanguageModelV4FunctionTool
 ): string {
-  const schema = tool.inputSchema as Record<string, unknown>;
+  const rawSchema = tool.inputSchema as Record<string, unknown>;
+  const schema = sanitizeSchemaMetadataStrings(rawSchema);
   const properties = schema.properties as
     | Record<string, Record<string, unknown>>
     | undefined;
 
   const paramSignature = properties
     ? Object.entries(properties)
-        .map(([name, field]) => `${name}: ${jsonSchemaToPythonType(field)}`)
+        .map(
+          ([name, field]) =>
+            `${stripControlAndBidiSequences(name)}: ${jsonSchemaToPythonType(field, schema)}`
+        )
         .join(", ")
     : "";
 
-  const desc = tool.description ?? "";
-  let description = `${tool.name}(${paramSignature}) - ${desc}\n\n`;
+  const desc = stripControlAndBidiSequences(tool.description ?? "");
+  const safeName = stripControlAndBidiSequences(tool.name);
+  let description = `${safeName}(${paramSignature}) - ${desc}\n\n`;
 
   if (properties && Object.keys(properties).length > 0) {
     description += "    Args:\n";
     for (const [paramName, paramFields] of Object.entries(properties)) {
-      const paramDesc = (paramFields.description as string | undefined) ?? "";
-      description += `        ${paramName}(${jsonSchemaToPythonType(paramFields)}): ${paramDesc.trim()}\n`;
+      const paramDesc = stripControlAndBidiSequences(
+        (paramFields.description as string | undefined) ?? ""
+      );
+      description += `        ${stripControlAndBidiSequences(paramName)}(${jsonSchemaToPythonType(paramFields, schema)}): ${paramDesc.trim()}\n`;
     }
   }
 
-  const parametersJson = JSON.stringify(schema);
-  const descJson = JSON.stringify(description);
-  const nameJson = JSON.stringify(tool.name);
+  const parametersJson = canonicalJsonStringify(schema, {
+    neutralizeTagBreakout: true,
+  });
+  const descJson = canonicalJsonStringify(description, {
+    neutralizeTagBreakout: true,
+  });
+  const nameJson = canonicalJsonStringify(safeName, {
+    neutralizeTagBreakout: true,
+  });
 
   return `{"type": "function", "function": {"name": ${nameJson}, "description": ${descJson}, "parameters": ${parametersJson}}}`;
 }

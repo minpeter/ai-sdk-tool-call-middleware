@@ -1,7 +1,16 @@
 import type { LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import type { ToolResultPart } from "@ai-sdk/provider-utils";
 import YAML from "yaml";
+import {
+  canonicalizeJsonValue,
+  compareCodePoints,
+  neutralizeJsonProtocolTagBreakout,
+} from "../../shared/canonical-json";
 import { escapeXmlMinimalText } from "../../shared/xml-escape";
+import {
+  sanitizeSchemaMetadataStrings,
+  stripControlAndBidiSequences,
+} from "../utils/security/untrusted-tool-metadata";
 import { morphFormatToolResponseAsXml } from "./morph-xml-prompt";
 import {
   renderInputExamplesSection,
@@ -9,11 +18,47 @@ import {
 } from "./shared/input-examples";
 import { toSafeXmlTagName } from "./shared/xml-tag-name";
 
+function serializeYamlXmlTool(
+  tool: LanguageModelV4FunctionTool
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    type: tool.type,
+    name: stripControlAndBidiSequences(tool.name),
+  };
+  if (tool.description !== undefined) {
+    out.description = stripControlAndBidiSequences(tool.description);
+  }
+  out.inputSchema = canonicalizeJsonValue(
+    sanitizeSchemaMetadataStrings(tool.inputSchema)
+  );
+  const extraKeys = Object.keys(tool)
+    .filter(
+      (key) =>
+        key !== "type" &&
+        key !== "name" &&
+        key !== "description" &&
+        key !== "inputSchema"
+    )
+    .sort(compareCodePoints);
+  const record = tool as unknown as Record<string, unknown>;
+  for (const key of extraKeys) {
+    if (record[key] !== undefined) {
+      out[key] = canonicalizeJsonValue(
+        sanitizeSchemaMetadataStrings(record[key])
+      );
+    }
+  }
+  return out;
+}
+
 export function yamlXmlSystemPromptTemplate(
   tools: LanguageModelV4FunctionTool[],
   includeMultilineExample = true
 ): string {
-  const toolsJson = JSON.stringify(tools);
+  const sanitizedTools = tools.map(serializeYamlXmlTool);
+  const toolsJson = neutralizeJsonProtocolTagBreakout(
+    JSON.stringify(sanitizedTools)
+  );
   const inputExamplesText = renderInputExamplesSection({
     tools,
     renderExample: renderYamlXmlInputExample,

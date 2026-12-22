@@ -1,4 +1,4 @@
-import { unwrapJsonSchema } from "../../../schema-coerce";
+import { resolveSchemaRef, unwrapJsonSchema } from "../../../schema-coerce";
 import { isPrototypeSensitiveArgumentKey } from "../security/prototype-sensitive-keys";
 import { getDeclaredPropertySchema } from "./tool-call-object-property-schema";
 import {
@@ -66,7 +66,8 @@ function hasStrictAdditionalProperties(schema: unknown): boolean {
 function collectAllOfDeclaredPropertyNames(
   schema: Record<string, unknown>,
   value: unknown,
-  seen: Set<object>
+  seen: Set<object>,
+  rootSchema: unknown
 ): Set<string> | null {
   const names = new Set<string>();
   let found = false;
@@ -77,7 +78,8 @@ function collectAllOfDeclaredPropertyNames(
     const nestedNames = collectDeclaredToolInputPropertyNames(
       variant,
       value,
-      new Set(seen)
+      new Set(seen),
+      rootSchema
     );
     if (nestedNames) {
       addNames(names, nestedNames);
@@ -90,14 +92,15 @@ function collectAllOfDeclaredPropertyNames(
 function collectStrictAllOfDeniedPropertyNames(
   schema: Record<string, unknown>,
   value: unknown,
-  seen: Set<object>
+  seen: Set<object>,
+  rootSchema: unknown
 ): Set<string> {
   const names = new Set<string>();
   if (!(Array.isArray(schema.allOf) && isRecord(value))) {
     return names;
   }
   for (const variant of schema.allOf) {
-    const unwrapped = unwrapJsonSchema(variant);
+    const unwrapped = resolveSchemaRef(unwrapJsonSchema(variant), rootSchema);
     if (!isRecord(unwrapped) || seen.has(unwrapped)) {
       continue;
     }
@@ -105,8 +108,12 @@ function collectStrictAllOfDeniedPropertyNames(
     nextSeen.add(unwrapped);
     if (hasStrictAdditionalProperties(unwrapped)) {
       const allowedNames =
-        collectDeclaredToolInputPropertyNames(variant, value, new Set(seen)) ??
-        new Set();
+        collectDeclaredToolInputPropertyNames(
+          variant,
+          value,
+          new Set(seen),
+          rootSchema
+        ) ?? new Set();
       for (const key of Object.keys(value)) {
         if (!allowedNames.has(key)) {
           names.add(key);
@@ -115,7 +122,12 @@ function collectStrictAllOfDeniedPropertyNames(
     }
     addNames(
       names,
-      collectStrictAllOfDeniedPropertyNames(unwrapped, value, nextSeen)
+      collectStrictAllOfDeniedPropertyNames(
+        unwrapped,
+        value,
+        nextSeen,
+        rootSchema
+      )
     );
   }
   return names;
@@ -124,7 +136,8 @@ function collectStrictAllOfDeniedPropertyNames(
 function collectSelectedVariantDeclaredPropertyNames(
   schema: Record<string, unknown>,
   value: unknown,
-  seen: Set<object>
+  seen: Set<object>,
+  rootSchema: unknown
 ): Set<string> | null {
   const names = new Set<string>();
   let found = false;
@@ -133,7 +146,8 @@ function collectSelectedVariantDeclaredPropertyNames(
     const nestedNames = collectDeclaredToolInputPropertyNames(
       variant,
       value,
-      new Set(seen)
+      new Set(seen),
+      rootSchema
     );
     if (nestedNames) {
       found = true;
@@ -146,9 +160,10 @@ function collectSelectedVariantDeclaredPropertyNames(
 function collectDeclaredToolInputPropertyNames(
   schema: unknown,
   value: unknown,
-  seen: Set<object>
+  seen: Set<object>,
+  rootSchema: unknown
 ): Set<string> | null {
-  const unwrapped = unwrapJsonSchema(schema);
+  const unwrapped = resolveSchemaRef(unwrapJsonSchema(schema), rootSchema);
   if (!isRecord(unwrapped) || seen.has(unwrapped)) {
     return null;
   }
@@ -162,11 +177,17 @@ function collectDeclaredToolInputPropertyNames(
     "additionalProperties"
   );
   const declaredPatternProperties = hasDeclaredPatternProperties(unwrapped);
-  const allOfNames = collectAllOfDeclaredPropertyNames(unwrapped, value, seen);
+  const allOfNames = collectAllOfDeclaredPropertyNames(
+    unwrapped,
+    value,
+    seen,
+    rootSchema
+  );
   const selectedVariantNames = collectSelectedVariantDeclaredPropertyNames(
     unwrapped,
     value,
-    seen
+    seen,
+    rootSchema
   );
   if (allOfNames) {
     addNames(names, allOfNames);
@@ -197,7 +218,12 @@ function collectDeclaredToolInputPropertyNames(
   removeNames(names, collectAllOfDeniedPropertyNames(unwrapped, new Set(seen)));
   removeNames(
     names,
-    collectStrictAllOfDeniedPropertyNames(unwrapped, value, new Set(seen))
+    collectStrictAllOfDeniedPropertyNames(
+      unwrapped,
+      value,
+      new Set(seen),
+      rootSchema
+    )
   );
 
   if (
@@ -215,15 +241,22 @@ function collectDeclaredToolInputPropertyNames(
 
 export function getToolInputPropertyNames(
   schema: unknown,
-  value: unknown
+  value: unknown,
+  rootSchema: unknown = unwrapJsonSchema(schema)
 ): Set<string> | null {
-  return collectDeclaredToolInputPropertyNames(schema, value, new Set());
+  return collectDeclaredToolInputPropertyNames(
+    schema,
+    value,
+    new Set(),
+    rootSchema
+  );
 }
 
 export function getToolInputPropertySchema(
   schema: unknown,
   key: string,
-  value: unknown
+  value: unknown,
+  rootSchema: unknown = unwrapJsonSchema(schema)
 ): unknown {
-  return getDeclaredPropertySchema(schema, key, value, new Set());
+  return getDeclaredPropertySchema(schema, key, value, new Set(), rootSchema);
 }

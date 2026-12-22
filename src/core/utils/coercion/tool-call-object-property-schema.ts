@@ -1,4 +1,4 @@
-import { unwrapJsonSchema } from "../../../schema-coerce";
+import { resolveSchemaRef, unwrapJsonSchema } from "../../../schema-coerce";
 import { getPatternPropertySchema } from "./tool-call-pattern-properties";
 import { selectSchemaVariant } from "./tool-call-schema-variant";
 
@@ -12,7 +12,8 @@ function collectAllOfPropertySchemas(
   schema: Record<string, unknown>,
   key: string,
   value: unknown,
-  seen: Set<object>
+  seen: Set<object>,
+  rootSchema: unknown
 ): unknown[] {
   const propertySchemas: unknown[] = [];
   if (!Array.isArray(schema.allOf)) {
@@ -23,7 +24,8 @@ function collectAllOfPropertySchemas(
       variant,
       key,
       value,
-      new Set(seen)
+      new Set(seen),
+      rootSchema
     );
     if (propertySchema !== undefined) {
       propertySchemas.push(propertySchema);
@@ -36,7 +38,8 @@ function collectSelectedVariantPropertySchemas(
   schema: Record<string, unknown>,
   key: string,
   value: unknown,
-  seen: Set<object>
+  seen: Set<object>,
+  rootSchema: unknown
 ): unknown[] {
   const propertySchemas: unknown[] = [];
   for (const combinator of SELECTIVE_JSON_SCHEMA_COMBINATORS) {
@@ -45,7 +48,8 @@ function collectSelectedVariantPropertySchemas(
       variant,
       key,
       value,
-      new Set(seen)
+      new Set(seen),
+      rootSchema
     );
     if (propertySchema !== undefined) {
       propertySchemas.push(propertySchema);
@@ -58,17 +62,24 @@ export function getDeclaredPropertySchema(
   schema: unknown,
   key: string,
   value: unknown,
-  seen: Set<object>
+  seen: Set<object>,
+  rootSchema: unknown = unwrapJsonSchema(schema)
 ): unknown {
-  const unwrapped = unwrapJsonSchema(schema);
+  const unwrapped = resolveSchemaRef(unwrapJsonSchema(schema), rootSchema);
   if (!isRecord(unwrapped) || seen.has(unwrapped)) {
     return;
   }
   seen.add(unwrapped);
 
   const propertySchemas = [
-    ...collectAllOfPropertySchemas(unwrapped, key, value, seen),
-    ...collectSelectedVariantPropertySchemas(unwrapped, key, value, seen),
+    ...collectAllOfPropertySchemas(unwrapped, key, value, seen, rootSchema),
+    ...collectSelectedVariantPropertySchemas(
+      unwrapped,
+      key,
+      value,
+      seen,
+      rootSchema
+    ),
   ];
   if (
     isRecord(unwrapped.properties) &&

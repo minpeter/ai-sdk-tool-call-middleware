@@ -6,10 +6,16 @@ import type {
 import type { ToolResultPart } from "@ai-sdk/provider-utils";
 import dedent from "dedent";
 import { formatMorphXmlToolCall } from "../../rxml/builders/format-tool-call";
+import { resolveSchemaRef } from "../../schema-coerce";
+import { canonicalJsonStringify } from "../../shared/canonical-json";
 import { escapeXmlMinimalText } from "../../shared/xml-escape";
 import { formatToolResponseWithMedia } from "../utils/history/tool-response-with-media";
 import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-normalizer";
 import type { ToolResponsePromptTemplateResult } from "../utils/history/tool-result-user-content";
+import {
+  sanitizeSchemaMetadataStrings,
+  sanitizeToolMetadataText,
+} from "../utils/security/untrusted-tool-metadata";
 import {
   renderInputExamplesSection,
   safeStringifyInputExample,
@@ -71,15 +77,17 @@ function renderToolsForXmlPrompt(tools: LanguageModelV4FunctionTool[]): string {
 }
 
 function renderToolForXmlPrompt(tool: LanguageModelV4FunctionTool): string {
-  const lines: string[] = [`name: ${tool.name}`];
+  const lines: string[] = [`name: ${sanitizeToolMetadataText(tool.name)}`];
 
   if (tool.description) {
-    lines.push(`description: ${tool.description}`);
+    lines.push(`description: ${sanitizeToolMetadataText(tool.description)}`);
   }
 
   lines.push("parameters:");
-  const normalizedSchema = normalizeSchema(tool.inputSchema);
-  lines.push(...renderParametersSummary(normalizedSchema, 1));
+  const normalizedSchema = sanitizeSchemaMetadataStrings(
+    normalizeSchema(tool.inputSchema)
+  );
+  lines.push(...renderParametersSummary(normalizedSchema, 1, normalizedSchema));
   lines.push(`schema: ${stringifySchema(normalizedSchema)}`);
 
   return lines.join("\n");
@@ -121,7 +129,8 @@ function normalizeSchema(
 
 function renderParametersSummary(
   schema: JSONSchema7 | boolean | undefined,
-  indentLevel: number
+  indentLevel: number,
+  rootSchema?: JSONSchema7 | boolean
 ): string[] {
   const indent = INDENT.repeat(indentLevel);
 
@@ -167,9 +176,10 @@ function renderParametersSummary(
       lines.push(
         renderPropertySummaryLine({
           indent,
-          propName,
+          propName: sanitizeToolMetadataText(propName),
           propSchema,
           required: requiredSet.has(propName),
+          rootSchema,
         })
       );
     }
@@ -177,7 +187,7 @@ function renderParametersSummary(
     return lines.length ? lines : [`${indent}(no parameters)`];
   }
 
-  return [`${indent}- value (${summarizeType(schema)})`];
+  return [`${indent}- value (${summarizeType(schema, rootSchema)})`];
 }
 
 function renderPropertySummaryLine({
@@ -185,15 +195,24 @@ function renderPropertySummaryLine({
   propName,
   propSchema,
   required,
+  rootSchema,
 }: {
   indent: string;
   propName: string;
   propSchema: JSONSchema7 | boolean | undefined;
   required: boolean;
+  rootSchema?: JSONSchema7 | boolean;
 }): string {
-  const typeLabel = summarizeType(propSchema);
+  const resolvedProp =
+    rootSchema && propSchema && typeof propSchema === "object"
+      ? (resolveSchemaRef(propSchema, rootSchema) as
+          | JSONSchema7
+          | boolean
+          | undefined)
+      : propSchema;
+  const typeLabel = summarizeType(resolvedProp, rootSchema);
   const requiredLabel = required ? "required" : "optional";
-  const extras = collectPropertyExtras(propSchema);
+  const extras = collectPropertyExtras(resolvedProp);
   const extraText = extras.length ? ` - ${extras.join("; ")}` : "";
 
   return `${indent}- ${propName} (${typeLabel}, ${requiredLabel})${extraText}`;
@@ -209,70 +228,108 @@ function collectPropertyExtras(
   const extras: string[] = [];
 
   if (propSchema.enum) {
-    extras.push(`enum: ${formatEnumForSummary(propSchema.enum)}`);
+    extras.push(
+      `enum: ${sanitizeToolMetadataText(formatEnumForSummary(propSchema.enum))}`
+    );
   }
 
   if (propSchema.default !== undefined) {
-    extras.push(`default: ${formatValue(propSchema.default)}`);
+    extras.push(
+      `default: ${sanitizeToolMetadataText(formatValue(propSchema.default))}`
+    );
   }
 
   if (propSchema.description) {
-    extras.push(propSchema.description);
+    extras.push(sanitizeToolMetadataText(propSchema.description));
   }
 
   return extras;
 }
 
-function summarizeType(schema: JSONSchema7 | boolean | undefined): string {
+function resolveSummaryTarget(
+  schema: JSONSchema7,
+  rootSchema: JSONSchema7 | boolean | undefined,
+  seen: Set<object>
+): JSONSchema7 | undefined {
+  const resolved =
+    rootSchema && typeof schema.$ref === "string"
+      ? resolveSchemaRef(schema, rootSchema)
+      : schema;
+  if (!resolved || typeof resolved !== "object" || seen.has(resolved)) {
+    return undefined;
+  }
+  seen.add(resolved);
+  return resolved as JSONSchema7;
+}
+
+function summarizeNonObjectSchema(
+  schema: JSONSchema7 | boolean | undefined
+): string | undefined {
   if (schema === undefined || schema === null) {
     return "unknown";
   }
-
   if (schema === true) {
     return "any";
   }
-
   if (schema === false) {
     return "never";
   }
-
   if (typeof schema !== "object") {
     return String(schema);
   }
+  return undefined;
+}
 
-  const schemaType = schema.type;
+function summarizeType(
+  schema: JSONSchema7 | boolean | undefined,
+  rootSchema?: JSONSchema7 | boolean,
+  seen: Set<object> = new Set()
+): string {
+  const primitiveSummary = summarizeNonObjectSchema(schema);
+  if (primitiveSummary !== undefined) {
+    return primitiveSummary;
+  }
+
+  const target = resolveSummaryTarget(schema as JSONSchema7, rootSchema, seen);
+  if (!target) {
+    return "any";
+  }
+
+  const schemaType = target.type;
   let baseType = "";
 
   if (Array.isArray(schemaType) && schemaType.length) {
     baseType = schemaType.join(" | ");
   } else if (typeof schemaType === "string") {
     baseType = schemaType;
-  } else if (schema.enum) {
+  } else if (target.enum) {
     const inferred: string[] = Array.from(
-      new Set(schema.enum.map((value: unknown) => typeof value))
+      new Set(target.enum.map((value: unknown) => typeof value))
     );
     if (inferred.length === 1) {
       baseType = inferred[0] ?? "";
     }
-  } else if (schema.const !== undefined) {
-    baseType = typeof schema.const;
+  } else if (target.const !== undefined) {
+    baseType = typeof target.const;
   }
 
   if (!baseType) {
     baseType = "any";
   }
 
-  if (baseType === "array" && schema.items) {
-    const itemType = Array.isArray(schema.items)
-      ? schema.items
-          .map((item: JSONSchema7 | boolean) => summarizeType(item))
+  if (baseType === "array" && target.items) {
+    const itemType = Array.isArray(target.items)
+      ? target.items
+          .map((item: JSONSchema7 | boolean) =>
+            summarizeType(item, rootSchema, new Set(seen))
+          )
           .join(" | ")
-      : summarizeType(schema.items);
+      : summarizeType(target.items, rootSchema, new Set(seen));
     return `array<${itemType}>`;
   }
 
-  if (baseType === "string" && schema.format) {
-    return `string (${schema.format})`;
+  if (baseType === "string" && target.format) {
+    return `string (${sanitizeToolMetadataText(target.format)})`;
   }
 
   return baseType;
@@ -312,34 +369,17 @@ function formatValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
+const OMIT_SCHEMA_META_KEYS = new Set(["$schema"]);
+
 function stringifySchema(schema: JSONSchema7 | boolean | undefined): string {
   if (schema === undefined) {
     return "null";
   }
 
-  return JSON.stringify(stripSchemaKeys(schema));
-}
-
-function stripSchemaKeys(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((entry) => stripSchemaKeys(entry));
-  }
-
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    const cleaned: Record<string, unknown> = {};
-
-    for (const [key, entry] of Object.entries(record)) {
-      if (key === "$schema") {
-        continue;
-      }
-      cleaned[key] = stripSchemaKeys(entry);
-    }
-
-    return cleaned;
-  }
-
-  return value;
+  return canonicalJsonStringify(schema, {
+    omitKeys: OMIT_SCHEMA_META_KEYS,
+    neutralizeTagBreakout: true,
+  });
 }
 
 interface MorphXmlToolResponseFormatterOptions {

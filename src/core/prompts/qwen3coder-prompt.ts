@@ -1,6 +1,10 @@
 import type { JSONValue, LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import type { ToolResultPart } from "@ai-sdk/provider-utils";
 import {
+  canonicalJsonStringify,
+  compareCodePoints,
+} from "../../shared/canonical-json";
+import {
   escapeXmlMinimalAttr,
   escapeXmlMinimalText,
 } from "../../shared/xml-escape";
@@ -8,6 +12,7 @@ import { renderQwen3CoderToolCall } from "../utils/codecs/qwen3coder-call-markup
 import { formatToolResponseWithMedia } from "../utils/history/tool-response-with-media";
 import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-normalizer";
 import type { ToolResponsePromptTemplateResult } from "../utils/history/tool-result-user-content";
+import { stripControlAndBidiSequences } from "../utils/security/untrusted-tool-metadata";
 import {
   renderInputExamplesSection,
   safeStringifyInputExample,
@@ -55,11 +60,15 @@ function toJinjaTrimmedString(value: unknown): string {
 }
 
 function toEscapedXmlText(value: unknown): string {
-  return escapeXmlMinimalText(toJinjaString(value));
+  return escapeXmlMinimalText(
+    stripControlAndBidiSequences(toJinjaString(value))
+  );
 }
 
 function toEscapedTrimmedXmlText(value: unknown): string {
-  return escapeXmlMinimalText(toJinjaTrimmedString(value));
+  return escapeXmlMinimalText(
+    stripControlAndBidiSequences(toJinjaTrimmedString(value))
+  );
 }
 
 function renderXmlPromptField(key: string, escapedValue: string): string {
@@ -82,17 +91,25 @@ function renderExtraKeys(
   }
 
   const handled = new Set(handledKeys);
+  const extraKeys = Object.keys(jsonDict)
+    .filter((key) => !handled.has(key))
+    .sort((a, b) => {
+      if (a === "required" && b !== "required") {
+        return -1;
+      }
+      if (b === "required" && a !== "required") {
+        return 1;
+      }
+      return compareCodePoints(a, b);
+    });
   let out = "";
 
-  for (const [jsonKey, jsonValue] of Object.entries(jsonDict)) {
-    if (handled.has(jsonKey)) {
-      continue;
-    }
-
+  for (const jsonKey of extraKeys) {
+    const jsonValue = jsonDict[jsonKey];
     const renderedValue =
       isMapping(jsonValue) || isSequence(jsonValue)
-        ? JSON.stringify(jsonValue)
-        : toJinjaString(jsonValue);
+        ? canonicalJsonStringify(jsonValue)
+        : stripControlAndBidiSequences(toJinjaString(jsonValue));
     out += renderXmlPromptField(jsonKey, escapeXmlMinimalText(renderedValue));
   }
 

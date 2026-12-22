@@ -1,6 +1,7 @@
 import {
   compileSafePatternPropertyRegex,
   getSchemaType,
+  resolveSchemaRef,
   schemaIsUnconstrained,
   unwrapJsonSchema,
 } from "../../../schema-coerce";
@@ -211,7 +212,8 @@ function objectMatchesSchemaKeyShape(
   schema: Record<string, unknown>,
   seen: Set<object>,
   enforceValueKinds: boolean,
-  depth: number
+  depth: number,
+  rootSchema: unknown
 ): boolean {
   if (requiredKeys(schema).some((key) => !Object.hasOwn(value, key))) {
     return false;
@@ -251,7 +253,8 @@ function objectMatchesSchemaKeyShape(
             nestedSchema,
             new Set(seen),
             enforceValueKinds,
-            depth + 1
+            depth + 1,
+            rootSchema
           )
         )
       ) {
@@ -271,7 +274,8 @@ function objectMatchesSchemaKeyShape(
         additionalSchema,
         new Set(seen),
         enforceValueKinds,
-        depth + 1
+        depth + 1,
+        rootSchema
       )
     ) {
       return false;
@@ -286,7 +290,8 @@ function arrayMatchesSchemaKeyShape(
   schema: Record<string, unknown>,
   seen: Set<object>,
   enforceValueKinds: boolean,
-  depth: number
+  depth: number,
+  rootSchema: unknown
 ): boolean {
   let tupleItems: unknown[] | undefined;
   if (Array.isArray(schema.prefixItems)) {
@@ -307,7 +312,8 @@ function arrayMatchesSchemaKeyShape(
         itemSchema,
         new Set(seen),
         enforceValueKinds,
-        depth + 1
+        depth + 1,
+        rootSchema
       );
     });
   }
@@ -317,7 +323,8 @@ function arrayMatchesSchemaKeyShape(
       schema.items,
       new Set(seen),
       enforceValueKinds,
-      depth + 1
+      depth + 1,
+      rootSchema
     )
   );
 }
@@ -326,7 +333,8 @@ function schemaCombinatorsMatch(
   value: unknown,
   schema: Record<string, unknown>,
   seen: Set<object>,
-  depth: number
+  depth: number,
+  rootSchema: unknown
 ): boolean {
   const branchSeen = () => {
     const nextSeen = new Set(seen);
@@ -336,7 +344,7 @@ function schemaCombinatorsMatch(
     return nextSeen;
   };
   const branchMatches = (subSchema: unknown) => {
-    const unwrapped = unwrapJsonSchema(subSchema);
+    const unwrapped = resolveSchemaRef(unwrapJsonSchema(subSchema), rootSchema);
     if (isRecord(unwrapped) && !valueMatchesSchemaKind(value, unwrapped)) {
       return false;
     }
@@ -345,7 +353,8 @@ function schemaCombinatorsMatch(
       subSchema,
       branchSeen(),
       true,
-      depth + 1
+      depth + 1,
+      rootSchema
     );
   };
   const allOf = Array.isArray(schema.allOf) ? schema.allOf : undefined;
@@ -371,18 +380,26 @@ function schemaCombinatorsMatch(
   return true;
 }
 
+function isUnresolvedRef(raw: unknown, resolved: unknown): boolean {
+  return (
+    resolved === undefined && isRecord(raw) && typeof raw.$ref === "string"
+  );
+}
+
 export function argumentValueMatchesSchemaKeyShape(
   value: unknown,
   schema: unknown,
   seen = new Set<object>(),
   enforceValueKinds = false,
-  depth = 0
+  depth = 0,
+  rootSchema: unknown = unwrapJsonSchema(schema)
 ): boolean {
   if (depth > MAX_ARGUMENT_SHAPE_DEPTH) {
     return false;
   }
-  const unwrapped = unwrapJsonSchema(schema);
-  if (unwrapped === false) {
+  const rawUnwrapped = unwrapJsonSchema(schema);
+  const unwrapped = resolveSchemaRef(rawUnwrapped, rootSchema);
+  if (unwrapped === false || isUnresolvedRef(rawUnwrapped, unwrapped)) {
     return false;
   }
   if (!isRecord(unwrapped)) {
@@ -397,7 +414,7 @@ export function argumentValueMatchesSchemaKeyShape(
     }
     seen.add(value);
   }
-  if (!schemaCombinatorsMatch(value, unwrapped, seen, depth)) {
+  if (!schemaCombinatorsMatch(value, unwrapped, seen, depth, rootSchema)) {
     return false;
   }
   if (value === null && explicitSchemaTypes(unwrapped).includes("null")) {
@@ -415,7 +432,8 @@ export function argumentValueMatchesSchemaKeyShape(
       unwrapped,
       seen,
       enforceValueKinds,
-      depth
+      depth,
+      rootSchema
     );
   }
   if (isRecord(value) && isObjectSchema(unwrapped)) {
@@ -424,7 +442,8 @@ export function argumentValueMatchesSchemaKeyShape(
       unwrapped,
       seen,
       enforceValueKinds,
-      depth
+      depth,
+      rootSchema
     );
   }
   return true;

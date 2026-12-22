@@ -7,6 +7,7 @@ import type {
 } from "@ai-sdk/provider";
 import type { TCMProtocol } from "./core/protocols/protocol-interface";
 import { coerceToolCallPart } from "./core/utils/coercion/tool-call-coercion";
+import { validateCoercedToolCallPart } from "./core/utils/coercion/tool-call-validator";
 import {
   getDebugLevel,
   logParsedChunk,
@@ -40,6 +41,7 @@ import {
   createDroppedProviderToolWarnings,
   decodeOriginalToolsForMiddleware,
   extractToolCallParserOptions,
+  getToolCallValidationMode,
   getToolChoiceExpectedToolName,
   isToolChoiceActive,
   isToolChoiceNone,
@@ -105,11 +107,18 @@ async function handleToolChoice(
     input,
   };
 
-  recordForcedToolChoiceDebugSummary({
-    debugSummary: params.providerOptions?.toolCallMiddleware?.debugSummary,
-    originText,
-    toolCall,
+  const validatedToolCall = validateCoercedToolCallPart(toolCall, tools, {
+    mode: getToolCallValidationMode(params.providerOptions),
+    onError,
   });
+
+  if (validatedToolCall) {
+    recordForcedToolChoiceDebugSummary({
+      debugSummary: params.providerOptions?.toolCallMiddleware?.debugSummary,
+      originText,
+      toolCall: validatedToolCall,
+    });
+  }
 
   // Text content is consumed by the forced tool call; every other part
   // (reasoning, files, sources) is model output the caller may still need.
@@ -123,12 +132,16 @@ async function handleToolChoice(
 
   return {
     ...resultWithoutText,
-    content: [...nonTextContent, toolCall],
+    content: validatedToolCall
+      ? [...nonTextContent, validatedToolCall]
+      : nonTextContent,
     warnings: appendDroppedProviderToolWarnings(
       result.warnings,
       params.providerOptions
     ),
-    finishReason: normalizeForcedToolChoiceFinishReason(result.finishReason),
+    finishReason: validatedToolCall
+      ? normalizeForcedToolChoiceFinishReason(result.finishReason)
+      : result.finishReason,
   };
 }
 
@@ -139,6 +152,23 @@ function parseContent(
   providerOptions?: ToolCallMiddlewareProviderOptions
 ): LanguageModelV4Content[] {
   const parsed: LanguageModelV4Content[] = [];
+  const validationMode = getToolCallValidationMode(providerOptions);
+  const onError = extractOnErrorOption(providerOptions)?.onError;
+
+  const finalizePart = (part: LanguageModelV4Content): void => {
+    if (part.type === "tool-call" && !part.providerExecuted) {
+      const coerced = coerceToolCallPart(part, tools);
+      const validated = validateCoercedToolCallPart(coerced, tools, {
+        mode: validationMode,
+        onError,
+      });
+      if (validated) {
+        parsed.push(validated);
+      }
+      return;
+    }
+    parsed.push(part);
+  };
 
   for (const contentItem of content) {
     if (contentItem.type === "text") {
@@ -149,20 +179,12 @@ function parseContent(
         tools,
       });
       for (const part of carryTextPartAnnotations(contentItem, textParts)) {
-        parsed.push(
-          part.type === "tool-call" && !part.providerExecuted
-            ? coerceToolCallPart(part, tools)
-            : part
-        );
+        finalizePart(part);
       }
       continue;
     }
 
-    parsed.push(
-      contentItem.type === "tool-call" && !contentItem.providerExecuted
-        ? coerceToolCallPart(contentItem, tools)
-        : contentItem
-    );
+    finalizePart(contentItem);
   }
 
   return parsed;
