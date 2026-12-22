@@ -1,170 +1,121 @@
-const REGEX_BACKREFERENCE_REGEX = /\\(?:[1-9]|k<)/;
 const MAX_PATTERN_PROPERTY_REGEX_LENGTH = 128;
+const MAX_BOUNDED_QUANTIFIER_POLYNOMIAL = 20;
+const HEX_2_PATTERN = /^[0-9a-fA-F]{2}$/;
+const HEX_4_PATTERN = /^[0-9a-fA-F]{4}$/;
+const BRACE_QUANTIFIER_PATTERN = /^\{(\d+)(?:,(\d*))?\}/;
+const OVERLAP_SAMPLE_CHARS = [
+  "a",
+  "Z",
+  "0",
+  "_",
+  " ",
+  "\t",
+  "-",
+  "/",
+  ".",
+  ":",
+  "@",
+  "!",
+  "é",
+  "한",
+] as const;
 
-interface RegexGroupState {
-  hasAlternation: boolean;
-  hasQuantifier: boolean;
+interface ParsedQuantifier {
+  readonly end: number;
+  readonly isRepeating: boolean;
+  readonly isVariable: boolean;
+  readonly max: number;
+  readonly min: number;
 }
 
-interface RegexRiskScanState {
-  escaped: boolean;
-  groups: RegexGroupState[];
-  inCharClass: boolean;
+interface ParsedRegexAtom {
+  readonly atom: string;
+  readonly end: number;
+  readonly literalChar?: string;
 }
 
-interface RegexAtomRead {
-  atom: string | null;
-  end: number;
-  resetPrevious: boolean;
-}
-
-const REGEX_ATOM_CHAR_RE = /^[A-Za-z0-9_$-]$/;
-
-function regexQuantifierEnd(pattern: string, index: number): number | null {
-  const char = pattern.charAt(index);
-  if (char === "*" || char === "+" || char === "?") {
-    return index;
-  }
-  if (char !== "{") {
-    return null;
-  }
-  let cursor = index + 1;
-  while (cursor < pattern.length && pattern.charAt(cursor) !== "}") {
-    const part = pattern.charAt(cursor);
-    if (!(part === "," || (part >= "0" && part <= "9"))) {
+function compileRegexWithUnicodeFallback(pattern: string): RegExp | null {
+  try {
+    return new RegExp(pattern, "u");
+  } catch {
+    try {
+      return new RegExp(pattern);
+    } catch {
       return null;
     }
-    cursor += 1;
   }
-  return cursor < pattern.length ? cursor : null;
 }
 
-function regexGroupPrefixEnd(
+function parseBraceQuantifier(
   pattern: string,
-  groupStart: number
-): number | null {
-  if (pattern.charAt(groupStart + 1) !== "?") {
+  index: number
+): { end: number; max: number; min: number } | null {
+  const match = BRACE_QUANTIFIER_PATTERN.exec(pattern.slice(index));
+  if (!match?.[1]) {
     return null;
+  }
+  const min = Number(match[1]);
+  let max = min;
+  if (match[0].includes(",")) {
+    max =
+      match[2] && match[2].length > 0
+        ? Number(match[2])
+        : Number.POSITIVE_INFINITY;
+  }
+  return { end: index + match[0].length - 1, max, min };
+}
+
+function parseRegexQuantifier(
+  pattern: string,
+  index: number
+): ParsedQuantifier | null {
+  if (index >= pattern.length) {
+    return null;
+  }
+  const ch = pattern.charAt(index);
+  let bounds: { end: number; max: number; min: number } | null = null;
+  if (ch === "*") {
+    bounds = { end: index, max: Number.POSITIVE_INFINITY, min: 0 };
+  } else if (ch === "+") {
+    bounds = { end: index, max: Number.POSITIVE_INFINITY, min: 1 };
+  } else if (ch === "?") {
+    bounds = { end: index, max: 1, min: 0 };
+  } else if (ch === "{") {
+    bounds = parseBraceQuantifier(pattern, index);
+  }
+  if (!bounds) {
+    return null;
+  }
+  const end =
+    pattern.charAt(bounds.end + 1) === "?" ? bounds.end + 1 : bounds.end;
+  return {
+    end,
+    isRepeating: bounds.max > 1,
+    isVariable: bounds.min !== bounds.max,
+    max: bounds.max,
+    min: bounds.min,
+  };
+}
+
+function regexGroupPrefixEnd(pattern: string, groupStart: number): number {
+  if (pattern.charAt(groupStart + 1) !== "?") {
+    return groupStart;
   }
   const prefix = pattern.charAt(groupStart + 2);
   if (prefix === ":" || prefix === "=" || prefix === "!") {
     return groupStart + 2;
   }
-  if (prefix !== "<") {
-    return null;
-  }
-  const lookbehindPrefix = pattern.charAt(groupStart + 3);
-  if (lookbehindPrefix === "=" || lookbehindPrefix === "!") {
-    return groupStart + 3;
-  }
-  const nameEnd = pattern.indexOf(">", groupStart + 3);
-  return nameEnd === -1 ? null : nameEnd;
-}
-
-function consumeRegexEscapeOrClassState(
-  state: RegexRiskScanState,
-  char: string
-): boolean {
-  if (state.escaped) {
-    state.escaped = false;
-    return true;
-  }
-  if (char === "\\") {
-    state.escaped = true;
-    return true;
-  }
-  if (char === "[" && !state.inCharClass) {
-    state.inCharClass = true;
-    return true;
-  }
-  if (char === "]" && state.inCharClass) {
-    state.inCharClass = false;
-    return true;
-  }
-  return state.inCharClass;
-}
-
-function openRegexGroup(
-  pattern: string,
-  index: number,
-  groups: RegexGroupState[]
-): number {
-  groups.push({ hasAlternation: false, hasQuantifier: false });
-  return regexGroupPrefixEnd(pattern, index) ?? index;
-}
-
-function markParentGroupQuantified(groups: RegexGroupState[]) {
-  const parentGroup = groups.at(-1);
-  if (parentGroup) {
-    parentGroup.hasQuantifier = true;
-  }
-}
-
-function closeRegexGroup(
-  pattern: string,
-  index: number,
-  groups: RegexGroupState[]
-): { nextIndex: number; risk: boolean } {
-  const group = groups.pop();
-  const quantifierEnd = regexQuantifierEnd(pattern, index + 1);
-  if (!(group && quantifierEnd != null)) {
-    return { nextIndex: index, risk: false };
-  }
-  if (group.hasAlternation || group.hasQuantifier) {
-    return { nextIndex: index, risk: true };
-  }
-  markParentGroupQuantified(groups);
-  return { nextIndex: quantifierEnd, risk: false };
-}
-
-function markRegexQuantifier(
-  pattern: string,
-  index: number,
-  groups: RegexGroupState[]
-): number | null {
-  const quantifierEnd = regexQuantifierEnd(pattern, index);
-  if (quantifierEnd == null) {
-    return null;
-  }
-  markParentGroupQuantified(groups);
-  return quantifierEnd;
-}
-
-function hasNestedQuantifierRisk(pattern: string): boolean {
-  const state: RegexRiskScanState = {
-    escaped: false,
-    groups: [],
-    inCharClass: false,
-  };
-
-  for (let index = 0; index < pattern.length; index += 1) {
-    const ch = pattern.charAt(index);
-    if (consumeRegexEscapeOrClassState(state, ch)) {
-      continue;
+  if (prefix === "<") {
+    const lookbehindPrefix = pattern.charAt(groupStart + 3);
+    if (lookbehindPrefix === "=" || lookbehindPrefix === "!") {
+      return groupStart + 3;
     }
-    if (ch === "(") {
-      index = openRegexGroup(pattern, index, state.groups);
-      continue;
-    }
-    if (ch === ")" && state.groups.length > 0) {
-      const closed = closeRegexGroup(pattern, index, state.groups);
-      if (closed.risk) {
-        return true;
-      }
-      index = closed.nextIndex;
-      continue;
-    }
-    const currentGroup = state.groups.at(-1);
-    if (ch === "|" && currentGroup) {
-      currentGroup.hasAlternation = true;
-      continue;
-    }
-    const quantifierEnd = markRegexQuantifier(pattern, index, state.groups);
-    if (quantifierEnd != null) {
-      index = quantifierEnd;
+    const nameEnd = pattern.indexOf(">", groupStart + 3);
+    if (nameEnd !== -1) {
+      return nameEnd;
     }
   }
-  return false;
+  return groupStart;
 }
 
 function findCharClassEnd(pattern: string, start: number): number | null {
@@ -186,13 +137,168 @@ function findCharClassEnd(pattern: string, start: number): number | null {
   return null;
 }
 
-function findGroupEnd(pattern: string, start: number): number | null {
+function readEscapedAtom(
+  pattern: string,
+  index: number
+): ParsedRegexAtom | null {
+  if (index + 1 >= pattern.length) {
+    return null;
+  }
+  const next = pattern.charAt(index + 1);
+  if (
+    (next === "p" || next === "P" || next === "u") &&
+    pattern.charAt(index + 2) === "{"
+  ) {
+    const close = pattern.indexOf("}", index + 3);
+    if (close !== -1) {
+      return { atom: pattern.slice(index, close + 1), end: close };
+    }
+  }
+  if (next === "x" && index + 3 < pattern.length) {
+    const hex = pattern.slice(index + 2, index + 4);
+    if (HEX_2_PATTERN.test(hex)) {
+      return {
+        atom: pattern.slice(index, index + 4),
+        end: index + 3,
+        literalChar: String.fromCharCode(Number.parseInt(hex, 16)),
+      };
+    }
+  }
+  if (next === "u" && index + 5 < pattern.length) {
+    const hex = pattern.slice(index + 2, index + 6);
+    if (HEX_4_PATTERN.test(hex)) {
+      return {
+        atom: pattern.slice(index, index + 6),
+        end: index + 5,
+        literalChar: String.fromCharCode(Number.parseInt(hex, 16)),
+      };
+    }
+  }
+  const isShorthandClass = "dDsSwWbB".includes(next);
+  const literalMap: Record<string, string> = {
+    f: "\f",
+    n: "\n",
+    r: "\r",
+    t: "\t",
+    v: "\v",
+  };
+  return {
+    atom: pattern.slice(index, index + 2),
+    end: index + 1,
+    ...(isShorthandClass ? {} : { literalChar: literalMap[next] ?? next }),
+  };
+}
+
+function readAtom(pattern: string, index: number): ParsedRegexAtom | null {
+  const ch = pattern.charAt(index);
+  if (ch === "\\") {
+    return readEscapedAtom(pattern, index);
+  }
+  if (ch === "[") {
+    const classEnd = findCharClassEnd(pattern, index);
+    return classEnd === null
+      ? null
+      : { atom: pattern.slice(index, classEnd + 1), end: classEnd };
+  }
+  if (ch === "(" || ch === ")" || ch === "|" || ch === "^" || ch === "$") {
+    return null;
+  }
+  if (ch === ".") {
+    return { atom: ".", end: index };
+  }
+  return { atom: ch, end: index, literalChar: ch };
+}
+
+function atomCanMatchChar(atom: ParsedRegexAtom, ch: string): boolean {
+  if (atom.atom === ".") {
+    return ch !== "\n" && ch !== "\r";
+  }
+  if (atom.literalChar !== undefined) {
+    return atom.literalChar === ch;
+  }
+  const compiled = compileRegexWithUnicodeFallback(`^(?:${atom.atom})$`);
+  return compiled ? compiled.test(ch) : true;
+}
+
+function atomsCanOverlap(
+  left: ParsedRegexAtom,
+  right: ParsedRegexAtom
+): boolean {
+  if (left.atom === right.atom || left.atom === "." || right.atom === ".") {
+    return true;
+  }
+  if (left.literalChar !== undefined) {
+    return atomCanMatchChar(right, left.literalChar);
+  }
+  if (right.literalChar !== undefined) {
+    return atomCanMatchChar(left, right.literalChar);
+  }
+  const leftRe = compileRegexWithUnicodeFallback(`^(?:${left.atom})$`);
+  const rightRe = compileRegexWithUnicodeFallback(`^(?:${right.atom})$`);
+  if (!(leftRe && rightRe)) {
+    return true;
+  }
+  return OVERLAP_SAMPLE_CHARS.some(
+    (sample) => leftRe.test(sample) && rightRe.test(sample)
+  );
+}
+
+function isSafeDelimitedGroupBody(body: string): boolean {
+  if (body.length === 0) {
+    return false;
+  }
+  const tokens: Array<{
+    readonly atom: ParsedRegexAtom;
+    readonly quantified: boolean;
+  }> = [];
+  for (let index = 0; index < body.length; index += 1) {
+    const atom = readAtom(body, index);
+    if (!atom) {
+      return false;
+    }
+    const quant = parseRegexQuantifier(body, atom.end + 1);
+    tokens.push({ atom, quantified: quant !== null });
+    index = quant ? quant.end : atom.end;
+  }
+  const [first] = tokens;
+  if (
+    !first ||
+    first.quantified ||
+    first.atom.literalChar === undefined ||
+    tokens.length < 2
+  ) {
+    return false;
+  }
+  const delimiter = first.atom.literalChar;
+  let quantifiedCount = 0;
+  for (let index = 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token) {
+      return false;
+    }
+    if (token.quantified) {
+      quantifiedCount += 1;
+    }
+    if (atomCanMatchChar(token.atom, delimiter)) {
+      return false;
+    }
+  }
+  return quantifiedCount === 1;
+}
+
+function hasBackreference(pattern: string): boolean {
   let escaped = false;
   let inCharClass = false;
-  let depth = 0;
-  for (let index = start; index < pattern.length; index += 1) {
+  for (let index = 0; index < pattern.length; index += 1) {
     const ch = pattern.charAt(index);
     if (escaped) {
+      if (
+        !inCharClass &&
+        ((ch >= "1" && ch <= "9") ||
+          (ch === "k" && pattern.charAt(index + 1) === "<"))
+      ) {
+        return true;
+      }
       escaped = false;
       continue;
     }
@@ -202,90 +308,193 @@ function findGroupEnd(pattern: string, start: number): number | null {
     }
     if (ch === "[" && !inCharClass) {
       inCharClass = true;
-      continue;
-    }
-    if (ch === "]" && inCharClass) {
+    } else if (ch === "]" && inCharClass) {
       inCharClass = false;
-      continue;
     }
-    if (inCharClass) {
-      continue;
+  }
+  return false;
+}
+
+interface RegexGroupFrame {
+  readonly bodyStart: number;
+  hasAlternation: boolean;
+  hasNestedGroup: boolean;
+  hasQuantifier: boolean;
+}
+
+function consumeTrailingQuantifierForFrame(
+  pattern: string,
+  endIndex: number,
+  stack: readonly RegexGroupFrame[]
+): number {
+  const quant = parseRegexQuantifier(pattern, endIndex + 1);
+  if (!quant) {
+    return endIndex;
+  }
+  const frame = stack.at(-1);
+  if (frame && (quant.isVariable || quant.isRepeating)) {
+    frame.hasQuantifier = true;
+  }
+  return quant.end;
+}
+
+function closeNestedGroupFrame(
+  pattern: string,
+  index: number,
+  stack: RegexGroupFrame[]
+): { nextIndex: number; risky: boolean } {
+  const closed = stack.pop();
+  if (!closed) {
+    return { nextIndex: index, risky: false };
+  }
+  const parent = stack.at(-1);
+  const quant = parseRegexQuantifier(pattern, index + 1);
+  if (quant?.isRepeating) {
+    const body = pattern.slice(closed.bodyStart, index);
+    const safeDelimited =
+      !(closed.hasAlternation || closed.hasNestedGroup) &&
+      isSafeDelimitedGroupBody(body);
+    if (!safeDelimited && (closed.hasAlternation || closed.hasQuantifier)) {
+      return { nextIndex: quant.end, risky: true };
     }
-    if (ch === "(") {
-      depth += 1;
-      continue;
+    if (parent) {
+      parent.hasNestedGroup = true;
+      parent.hasQuantifier = true;
     }
-    if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) {
-        return index;
-      }
+    return { nextIndex: quant.end, risky: false };
+  }
+  if (parent) {
+    parent.hasNestedGroup = true;
+    parent.hasAlternation = parent.hasAlternation || closed.hasAlternation;
+    parent.hasQuantifier =
+      parent.hasQuantifier ||
+      closed.hasQuantifier ||
+      Boolean(quant?.isVariable);
+  }
+  return { nextIndex: quant ? quant.end : index, risky: false };
+}
+
+function stepNestedQuantifierToken(
+  pattern: string,
+  index: number,
+  stack: RegexGroupFrame[]
+): { nextIndex: number; risky: boolean; stop: boolean } {
+  const ch = pattern.charAt(index);
+  if (ch === "\\") {
+    const escaped = readEscapedAtom(pattern, index);
+    const atomEnd = escaped ? escaped.end : index + 1;
+    return {
+      nextIndex: consumeTrailingQuantifierForFrame(pattern, atomEnd, stack),
+      risky: false,
+      stop: false,
+    };
+  }
+  if (ch === "[") {
+    const classEnd = findCharClassEnd(pattern, index);
+    if (classEnd === null) {
+      return { nextIndex: index, risky: false, stop: true };
     }
+    return {
+      nextIndex: consumeTrailingQuantifierForFrame(pattern, classEnd, stack),
+      risky: false,
+      stop: false,
+    };
+  }
+  if (ch === "(") {
+    const prefixEnd = regexGroupPrefixEnd(pattern, index);
+    stack.push({
+      bodyStart: prefixEnd + 1,
+      hasAlternation: false,
+      hasNestedGroup: false,
+      hasQuantifier: false,
+    });
+    return { nextIndex: prefixEnd, risky: false, stop: false };
+  }
+  if (ch === ")" && stack.length > 0) {
+    const closed = closeNestedGroupFrame(pattern, index, stack);
+    return { ...closed, stop: false };
+  }
+  if (ch === "|") {
+    const frame = stack.at(-1);
+    if (frame) {
+      frame.hasAlternation = true;
+    }
+    return { nextIndex: index, risky: false, stop: false };
+  }
+  return {
+    nextIndex: consumeTrailingQuantifierForFrame(pattern, index, stack),
+    risky: false,
+    stop: false,
+  };
+}
+
+function hasNestedQuantifierRisk(pattern: string): boolean {
+  const stack: RegexGroupFrame[] = [];
+  for (let index = 0; index < pattern.length; index += 1) {
+    const step = stepNestedQuantifierToken(pattern, index, stack);
+    if (step.risky) {
+      return true;
+    }
+    if (step.stop) {
+      return false;
+    }
+    index = step.nextIndex;
+  }
+  return false;
+}
+
+function stepAdjacentGroupBoundary(
+  pattern: string,
+  index: number,
+  prevStack: Array<ParsedRegexAtom | null>
+): number | null {
+  const ch = pattern.charAt(index);
+  if (ch === "(") {
+    prevStack[prevStack.length - 1] = null;
+    prevStack.push(null);
+    return regexGroupPrefixEnd(pattern, index);
+  }
+  if (ch === ")") {
+    if (prevStack.length > 1) {
+      prevStack.pop();
+    }
+    prevStack[prevStack.length - 1] = null;
+    const quant = parseRegexQuantifier(pattern, index + 1);
+    return quant ? quant.end : index;
+  }
+  if (ch === "|" || ch === "^" || ch === "$") {
+    prevStack[prevStack.length - 1] = null;
+    return index;
   }
   return null;
 }
 
-function readRegexAtom(pattern: string, index: number): RegexAtomRead | null {
-  const char = pattern.charAt(index);
-  if (char === "\\") {
-    return {
-      atom: pattern.slice(index, Math.min(index + 2, pattern.length)),
-      end: index + 1,
-      resetPrevious: false,
-    };
-  }
-  if (char === "[") {
-    const classEnd = findCharClassEnd(pattern, index);
-    return classEnd == null
-      ? null
-      : {
-          atom: pattern.slice(index, classEnd + 1),
-          end: classEnd,
-          resetPrevious: false,
-        };
-  }
-  if (char === "(") {
-    const groupEnd = findGroupEnd(pattern, index);
-    if (groupEnd == null) {
-      return null;
-    }
-    return {
-      atom: null,
-      end: regexQuantifierEnd(pattern, groupEnd + 1) ?? groupEnd,
-      resetPrevious: true,
-    };
-  }
-  return char === "." || REGEX_ATOM_CHAR_RE.test(char)
-    ? { atom: char, end: index, resetPrevious: false }
-    : { atom: null, end: index, resetPrevious: true };
-}
-
 function hasAdjacentRepeatedQuantifiedAtoms(pattern: string): boolean {
-  let previousQuantifiedAtom: string | null = null;
+  const prevStack: Array<ParsedRegexAtom | null> = [null];
 
   for (let index = 0; index < pattern.length; index += 1) {
-    const read = readRegexAtom(pattern, index);
-    if (read === null) {
-      return false;
-    }
-    if (read.resetPrevious) {
-      previousQuantifiedAtom = null;
-      index = read.end;
+    const boundaryEnd = stepAdjacentGroupBoundary(pattern, index, prevStack);
+    if (boundaryEnd !== null) {
+      index = boundaryEnd;
       continue;
     }
-
-    const quantifierEnd = regexQuantifierEnd(pattern, read.end + 1);
-    if (read.atom && quantifierEnd != null) {
-      if (previousQuantifiedAtom === read.atom) {
+    const atom = readAtom(pattern, index);
+    if (!atom) {
+      prevStack[prevStack.length - 1] = null;
+      continue;
+    }
+    const quant = parseRegexQuantifier(pattern, atom.end + 1);
+    if (quant?.isVariable && quant.max > MAX_BOUNDED_QUANTIFIER_POLYNOMIAL) {
+      const previous = prevStack.at(-1);
+      if (previous && atomsCanOverlap(previous, atom)) {
         return true;
       }
-      previousQuantifiedAtom = read.atom;
-      index = quantifierEnd;
+      prevStack[prevStack.length - 1] = atom;
+      index = quant.end;
       continue;
     }
-
-    previousQuantifiedAtom = null;
-    index = read.end;
+    prevStack[prevStack.length - 1] = null;
+    index = quant ? quant.end : atom.end;
   }
 
   return false;
@@ -296,17 +505,13 @@ export function compileSafePatternPropertyRegex(
 ): RegExp | null {
   if (
     pattern.length > MAX_PATTERN_PROPERTY_REGEX_LENGTH ||
-    REGEX_BACKREFERENCE_REGEX.test(pattern) ||
+    hasBackreference(pattern) ||
     hasNestedQuantifierRisk(pattern) ||
     hasAdjacentRepeatedQuantifiedAtoms(pattern)
   ) {
     return null;
   }
-  try {
-    return new RegExp(pattern);
-  } catch {
-    return null;
-  }
+  return compileRegexWithUnicodeFallback(pattern);
 }
 
 /**

@@ -6,7 +6,7 @@ import type {
 import {
   compileSafePatternPropertyRegex,
   isExternalSchemaRef,
-  resolveSchemaRef,
+  resolveLocalJsonPointer,
 } from "../../../schema-coerce";
 import { canonicalJsonStringify } from "../../../shared/canonical-json";
 import { isPrototypeSensitiveArgumentKey } from "../security/prototype-sensitive-keys";
@@ -18,7 +18,10 @@ import type {
 } from "./tool-call-validator-primitives";
 import {
   deepJsonEqual,
+  describeValueType,
   formatValidationPath,
+  getAllowedSchemaTypes,
+  getPrefixItems,
   isPlainRecord,
   matchesJsonSchemaType,
   validateNumberKeywords,
@@ -40,18 +43,7 @@ interface ValidationContext {
   issues: ToolCallValidationIssue[];
   maxDepth: number;
   rootSchema: unknown;
-}
-
-function getPrefixItems(
-  schema: Record<string, unknown>
-): unknown[] | undefined {
-  if (Array.isArray(schema.prefixItems)) {
-    return schema.prefixItems;
-  }
-  if (Array.isArray(schema.items)) {
-    return schema.items;
-  }
-  return undefined;
+  visitedRefs: ReadonlySet<string>;
 }
 
 function validateUniqueArrayItems(
@@ -105,11 +97,15 @@ function validateArrayKeywords(
     validateUniqueArrayItems(value, path, ctx.issues);
   }
 
+  const childCtx: ValidationContext = {
+    ...ctx,
+    visitedRefs: new Set(),
+  };
   const prefixItems = getPrefixItems(schema);
   for (let i = 0; i < value.length; i += 1) {
     const itemPath = formatValidationPath(path, i);
     if (prefixItems && i < prefixItems.length) {
-      validateNode(value[i], prefixItems[i], itemPath, depth + 1, ctx);
+      validateNode(value[i], prefixItems[i], itemPath, depth + 1, childCtx);
     } else if (prefixItems && schema.items === false) {
       ctx.issues.push({
         path: itemPath,
@@ -119,7 +115,7 @@ function validateArrayKeywords(
         retryHint: `Provide at most ${prefixItems.length} items.`,
       });
     } else if (schema.items !== undefined && !Array.isArray(schema.items)) {
-      validateNode(value[i], schema.items, itemPath, depth + 1, ctx);
+      validateNode(value[i], schema.items, itemPath, depth + 1, childCtx);
     }
   }
 }
@@ -234,6 +230,11 @@ function validateObjectKeywords(
     ? schema.patternProperties
     : undefined;
 
+  const childCtx: ValidationContext = {
+    ...ctx,
+    visitedRefs: new Set(),
+  };
+
   for (const key of keys) {
     const propPath = formatValidationPath(path, key);
     if (isPrototypeSensitiveArgumentKey(key)) {
@@ -249,7 +250,7 @@ function validateObjectKeywords(
     let matched = false;
     if (Object.hasOwn(properties, key)) {
       matched = true;
-      validateNode(value[key], properties[key], propPath, depth + 1, ctx);
+      validateNode(value[key], properties[key], propPath, depth + 1, childCtx);
     }
     if (
       patternProperties &&
@@ -259,7 +260,7 @@ function validateObjectKeywords(
         patternProperties,
         propPath,
         depth,
-        ctx
+        childCtx
       )
     ) {
       matched = true;
@@ -271,7 +272,7 @@ function validateObjectKeywords(
         schema.additionalProperties,
         propPath,
         depth,
-        ctx
+        childCtx
       );
     }
   }
@@ -288,6 +289,7 @@ function validateBranchMatches(
   validateNode(value, branch, path, depth + 1, {
     ...ctx,
     issues: branchIssues,
+    visitedRefs: new Set(),
   });
   return branchIssues.length === 0;
 }
@@ -299,9 +301,13 @@ function validateCombinators(
   depth: number,
   ctx: ValidationContext
 ): void {
+  const branchCtx: ValidationContext = {
+    ...ctx,
+    visitedRefs: new Set(),
+  };
   if (Array.isArray(schema.allOf)) {
     for (const branch of schema.allOf) {
-      validateNode(value, branch, path, depth + 1, ctx);
+      validateNode(value, branch, path, depth + 1, branchCtx);
     }
   }
 
@@ -347,81 +353,54 @@ function validateCombinators(
   }
 }
 
-function getAllowedSchemaTypes(schemaType: unknown): string[] {
-  if (Array.isArray(schemaType)) {
-    return schemaType.filter((t): t is string => typeof t === "string");
-  }
-  if (typeof schemaType === "string") {
-    return [schemaType];
-  }
-  return [];
-}
-
-function describeValueType(value: unknown): string {
-  if (value === null) {
-    return "null";
-  }
-  if (Array.isArray(value)) {
-    return "array";
-  }
-  return typeof value;
-}
-
-function resolveSchemaForValidation(
-  rawSchema: unknown,
+function validateSchemaRef(
+  value: unknown,
+  schema: Record<string, unknown>,
   path: string,
+  depth: number,
   ctx: ValidationContext
-): Record<string, unknown> | undefined {
-  if (rawSchema === undefined || rawSchema === true) {
-    return undefined;
+): boolean {
+  const ref = schema.$ref;
+  if (typeof ref !== "string") {
+    return true;
   }
-  if (rawSchema === false) {
-    ctx.issues.push({
-      path,
-      code: "SCHEMA_FALSE",
-      message: "Value is disallowed by boolean false schema.",
-      retryable: true,
-    });
-    return undefined;
-  }
-  if (!isPlainRecord(rawSchema)) {
-    return undefined;
-  }
-  if (
-    typeof rawSchema.$ref === "string" &&
-    isExternalSchemaRef(rawSchema.$ref)
-  ) {
+  if (isExternalSchemaRef(ref)) {
     ctx.issues.push({
       path,
       code: "EXTERNAL_REF_FORBIDDEN",
-      message: `External $ref "${rawSchema.$ref}" is blocked (fail-closed).`,
+      message: `External $ref "${ref}" is blocked (fail-closed).`,
       retryable: false,
     });
-    return undefined;
+    return false;
   }
-  const resolved = resolveSchemaRef(rawSchema, ctx.rootSchema);
-  if (resolved === true) {
-    return undefined;
-  }
-  if (resolved === false) {
-    ctx.issues.push({
-      path,
-      code: "SCHEMA_FALSE",
-      message: "Value is disallowed by boolean false schema.",
-      retryable: true,
-    });
-    return undefined;
-  }
-  if (!isPlainRecord(resolved)) {
+  if (ctx.visitedRefs.has(ref)) {
     ctx.issues.push({
       path,
       code: "UNRESOLVED_REF",
-      message: `Schema $ref "${String(rawSchema.$ref)}" could not be resolved locally.`,
+      message: `Cyclic local $ref "${ref}" could not be resolved.`,
       retryable: false,
     });
-    return undefined;
+    return false;
   }
-  return resolved;
+  const target = resolveLocalJsonPointer(ctx.rootSchema, ref);
+  if (target === undefined) {
+    ctx.issues.push({
+      path,
+      code: "UNRESOLVED_REF",
+      message: `Schema $ref "${ref}" could not be resolved locally.`,
+      retryable: false,
+    });
+    return false;
+  }
+  const nextVisited = new Set(ctx.visitedRefs);
+  nextVisited.add(ref);
+  validateNode(value, target, path, depth + 1, {
+    ...ctx,
+    visitedRefs: nextVisited,
+  });
+
+  // Draft 2020-12: evaluate sibling keywords alongside $ref independently.
+  return Object.keys(schema).some((key) => key !== "$ref");
 }
 
 function validateNode(
@@ -441,8 +420,24 @@ function validateNode(
     return;
   }
 
-  const schema = resolveSchemaForValidation(rawSchema, path, ctx);
-  if (!schema) {
+  if (rawSchema === undefined || rawSchema === true) {
+    return;
+  }
+  if (rawSchema === false) {
+    ctx.issues.push({
+      path,
+      code: "SCHEMA_FALSE",
+      message: "Value is disallowed by boolean false schema.",
+      retryable: true,
+    });
+    return;
+  }
+  if (!isPlainRecord(rawSchema)) {
+    return;
+  }
+
+  const schema = rawSchema;
+  if (!validateSchemaRef(value, schema, path, depth, ctx)) {
     return;
   }
 
@@ -511,6 +506,7 @@ export function validateToolCallArguments(
     issues: [],
     maxDepth: options?.maxDepth ?? DEFAULT_MAX_DEPTH,
     rootSchema: schema,
+    visitedRefs: new Set(),
   };
   validateNode(args, schema, "$", 0, ctx);
   return {

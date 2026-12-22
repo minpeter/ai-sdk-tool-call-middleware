@@ -682,13 +682,127 @@ describe("tool-schema-contract & profiles branch coverage", () => {
       )
     ).toBe(true);
 
-    // Non-object schema root falls back cleanly
-    const nonObjRes = compileToolSchema(
-      "not-a-record" as unknown as Record<string, unknown>,
-      "middleware.prompt.default"
+    // Non-object schema root is rejected with INVALID_SOURCE_SCHEMA (fail-closed)
+    for (const invalidRoot of ["not-a-record", null, 42, ["array"]]) {
+      const nonObjRes = compileToolSchema(
+        invalidRoot as unknown as Record<string, unknown>,
+        "middleware.prompt.default"
+      );
+      expect(nonObjRes.ok).toBe(false);
+      expect(nonObjRes.wireSchema).toBeUndefined();
+      expect(
+        nonObjRes.diagnostics.some((d) => d.code === "INVALID_SOURCE_SCHEMA")
+      ).toBe(true);
+    }
+
+    // Optional const must be wrapped in anyOf so null sentinel remains satisfiable
+    const optConstRes = compileToolSchema(
+      {
+        type: "object",
+        properties: {
+          req: { type: "string" },
+          ver: { type: "string", const: "v1" },
+        },
+        required: ["req"],
+      },
+      "openai.responses.function.strict"
     );
-    expect(nonObjRes.ok).toBe(true);
-    expect(nonObjRes.wireSchema).toEqual({});
+    expect(optConstRes.ok).toBe(true);
+    const optConstProps = optConstRes.wireSchema?.properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(optConstProps.ver).toEqual({
+      anyOf: [{ const: "v1", type: "string" }, { type: "null" }],
+    });
+    expect(optConstRes.decoder({ req: "ok", ver: null })).toEqual({
+      req: "ok",
+    });
+
+    // Schema-guided null-sentinel decoding handles $defs/$ref, unions, prefixItems, and dotted keys
+    const guidedSchema = {
+      $defs: {
+        Filter: {
+          type: "object",
+          properties: {
+            "nested.dot": { type: "string" },
+            tag: { type: "string" },
+          },
+          required: [],
+          additionalProperties: false,
+        },
+      },
+      type: "object",
+      properties: {
+        "top.dot": { type: "string" },
+        filter: { $ref: "#/$defs/Filter" },
+        tuple: {
+          type: "array",
+          prefixItems: [
+            {
+              type: "object",
+              properties: { opt: { type: "string" } },
+              required: [],
+              additionalProperties: false,
+            },
+          ],
+        },
+        choice: {
+          oneOf: [
+            {
+              type: "object",
+              properties: {
+                kind: { const: "a" },
+                opt: { type: "string" },
+              },
+              required: ["kind"],
+              additionalProperties: false,
+            },
+            {
+              type: "object",
+              properties: {
+                kind: { const: "b" },
+                opt: { type: ["string", "null"] },
+              },
+              required: ["kind", "opt"],
+              additionalProperties: false,
+            },
+          ],
+        },
+      },
+      required: ["filter", "tuple", "choice"],
+      additionalProperties: false,
+    };
+    const guided = compileToolSchema(
+      guidedSchema,
+      "openai.responses.function.strict"
+    );
+    expect(guided.ok).toBe(true);
+    expect(
+      guided.decoder({
+        "top.dot": null,
+        filter: { "nested.dot": null, tag: "v" },
+        tuple: [{ opt: null }],
+        choice: { kind: "a", opt: null },
+      })
+    ).toEqual({
+      filter: { tag: "v" },
+      tuple: [{}],
+      choice: { kind: "a" },
+    });
+    expect(
+      guided.decoder({
+        "top.dot": "kept",
+        filter: { "nested.dot": "x", tag: null },
+        tuple: [{ opt: "y" }],
+        choice: { kind: "b", opt: null },
+      })
+    ).toEqual({
+      "top.dot": "kept",
+      filter: { "nested.dot": "x" },
+      tuple: [{ opt: "y" }],
+      choice: { kind: "b", opt: null },
+    });
   });
 });
 
@@ -955,6 +1069,206 @@ describe("generate-handler & stream-handler validation branch coverage", () => {
     }
 
     expect(collected.filter((p) => p.type === "tool-call")).toHaveLength(0);
+    // Rejected streamed calls must not leak orphaned tool-input-start/delta/end parts.
+    expect(
+      collected.filter(
+        (p) =>
+          p.type === "tool-input-start" ||
+          p.type === "tool-input-delta" ||
+          p.type === "tool-input-end"
+      )
+    ).toHaveLength(0);
     expect(onError).toHaveBeenCalled();
+  });
+
+  it("validates forced toolChoice calls in wrapStream under reject mode without leaking tool-input-* parts", async () => {
+    const onError = vi.fn();
+    const tools: LanguageModelV4FunctionTool[] = [
+      {
+        type: "function",
+        name: "create_user",
+        inputSchema: {
+          type: "object",
+          properties: { age: { type: "integer", minimum: 18 } },
+          required: ["age"],
+          additionalProperties: false,
+        },
+      },
+    ];
+
+    const rejected = await wrapStream({
+      protocol: hermesProtocol(),
+      doStream: async () => ({
+        stream: new ReadableStream<LanguageModelV4StreamPart>({
+          start(c) {
+            c.close();
+          },
+        }),
+      }),
+      doGenerate: async () =>
+        makeBaseResult(
+          JSON.stringify({ name: "create_user", arguments: { age: 5 } })
+        ),
+      params: {
+        providerOptions: {
+          toolCallMiddleware: {
+            _internal: {
+              originalTools: encodeOriginalTools(tools),
+              toolChoice: { type: "tool", toolName: "create_user" },
+            },
+            validateToolCalls: "reject",
+            onError,
+          },
+        },
+      },
+    });
+
+    const rejectedParts: LanguageModelV4StreamPart[] = [];
+    const r1 = rejected.stream.getReader();
+    while (true) {
+      const next = await r1.read();
+      if (next.done) {
+        break;
+      }
+      rejectedParts.push(next.value);
+    }
+
+    expect(
+      rejectedParts.filter(
+        (p) =>
+          p.type === "tool-call" ||
+          p.type === "tool-input-start" ||
+          p.type === "tool-input-delta" ||
+          p.type === "tool-input-end"
+      )
+    ).toHaveLength(0);
+    expect(onError).toHaveBeenCalled();
+
+    // Valid forced toolChoice still emits tool-input-* and tool-call normally
+    const accepted = await wrapStream({
+      protocol: hermesProtocol(),
+      doStream: async () => ({
+        stream: new ReadableStream<LanguageModelV4StreamPart>({
+          start(c) {
+            c.close();
+          },
+        }),
+      }),
+      doGenerate: async () =>
+        makeBaseResult(
+          JSON.stringify({ name: "create_user", arguments: { age: 25 } })
+        ),
+      params: {
+        providerOptions: {
+          toolCallMiddleware: {
+            _internal: {
+              originalTools: encodeOriginalTools(tools),
+              toolChoice: { type: "tool", toolName: "create_user" },
+            },
+            validateToolCalls: "reject",
+            onError,
+          },
+        },
+      },
+    });
+
+    const acceptedParts: LanguageModelV4StreamPart[] = [];
+    const r2 = accepted.stream.getReader();
+    while (true) {
+      const next = await r2.read();
+      if (next.done) {
+        break;
+      }
+      acceptedParts.push(next.value);
+    }
+    expect(acceptedParts.map((p) => p.type)).toEqual(
+      expect.arrayContaining([
+        "tool-input-start",
+        "tool-input-delta",
+        "tool-input-end",
+        "tool-call",
+      ])
+    );
+  });
+
+  it("validates Draft 2020-12 $ref siblings without overwriting target required/properties, strict IPv6, and $schema property preservation", () => {
+    const refSiblingSchema = {
+      $defs: {
+        Base: {
+          type: "object",
+          properties: { a: { type: "string" } },
+          required: ["a"],
+        },
+      },
+      type: "object",
+      properties: {
+        item: {
+          $ref: "#/$defs/Base",
+          properties: { b: { type: "integer" } },
+          required: ["b"],
+        },
+      },
+      required: ["item"],
+    };
+
+    expect(
+      validateToolCallArguments({ item: { a: "ok", b: 1 } }, refSiblingSchema)
+        .valid
+    ).toBe(true);
+    // Missing target required field `a` must fail!
+    expect(
+      validateToolCallArguments({ item: { b: 1 } }, refSiblingSchema).valid
+    ).toBe(false);
+    // Missing sibling required field `b` must fail!
+    expect(
+      validateToolCallArguments({ item: { a: "ok" } }, refSiblingSchema).valid
+    ).toBe(false);
+
+    // resolveSchemaRef merges required and properties without clobbering target
+    const resolved = resolveSchemaRef(
+      refSiblingSchema.properties.item,
+      refSiblingSchema
+    ) as Record<string, unknown>;
+    expect(resolved.required).toEqual(expect.arrayContaining(["a", "b"]));
+    expect(Object.keys(resolved.properties as Record<string, unknown>)).toEqual(
+      expect.arrayContaining(["a", "b"])
+    );
+
+    // Strict IPv6 validation
+    const ipv6Schema = {
+      type: "object",
+      properties: { ip: { type: "string", format: "ipv6" } },
+      required: ["ip"],
+    };
+    expect(
+      validateToolCallArguments({ ip: "::ffff:1.2.3.4" }, ipv6Schema).valid
+    ).toBe(true);
+    expect(validateToolCallArguments({ ip: "::::" }, ipv6Schema).valid).toBe(
+      false
+    );
+    expect(validateToolCallArguments({ ip: "1:2:3" }, ipv6Schema).valid).toBe(
+      false
+    );
+
+    // omitKeys must strip top-level $schema meta keyword without dropping a property literally named "$schema"
+    const canonical = canonicalizeJsonValue(
+      {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        properties: {
+          $schema: {
+            $schema: "https://json-schema.org/draft/2020-12/schema",
+            type: "string",
+          },
+        },
+      },
+      { omitKeys: new Set(["$schema"]) }
+    );
+    expect(canonical).toEqual({
+      properties: {
+        $schema: { type: "string" },
+      },
+      type: "object",
+    });
   });
 });

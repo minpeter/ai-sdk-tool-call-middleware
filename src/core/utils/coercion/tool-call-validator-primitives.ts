@@ -1,3 +1,4 @@
+import { isIPv6 } from "node:net";
 import { compileSafePatternPropertyRegex } from "../../../schema-coerce";
 import { canonicalJsonStringify } from "../../../shared/canonical-json";
 
@@ -31,7 +32,6 @@ const UUID_RE =
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const IPV4_RE =
   /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
-const IPV6_RE = /^[0-9a-f:]+$/i;
 const HOSTNAME_RE =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
@@ -130,7 +130,7 @@ function matchesStringFormat(value: string, format: string): boolean {
     case "ipv4":
       return IPV4_RE.test(value);
     case "ipv6":
-      return value.includes(":") && IPV6_RE.test(value);
+      return isIPv6(value);
     case "hostname":
       return HOSTNAME_RE.test(value);
     case "uri":
@@ -323,6 +323,38 @@ function stripPathPrefix(rawPath: string): string {
     return rawPath.slice(1);
   }
   return rawPath;
+}
+
+export function getPrefixItems(
+  schema: Record<string, unknown>
+): unknown[] | undefined {
+  if (Array.isArray(schema.prefixItems)) {
+    return schema.prefixItems;
+  }
+  if (Array.isArray(schema.items)) {
+    return schema.items;
+  }
+  return undefined;
+}
+
+export function getAllowedSchemaTypes(schemaType: unknown): string[] {
+  if (Array.isArray(schemaType)) {
+    return schemaType.filter((t): t is string => typeof t === "string");
+  }
+  if (typeof schemaType === "string") {
+    return [schemaType];
+  }
+  return [];
+}
+
+export function describeValueType(value: unknown): string {
+  if (value === null) {
+    return "null";
+  }
+  if (Array.isArray(value)) {
+    return "array";
+  }
+  return typeof value;
 }
 
 /**
