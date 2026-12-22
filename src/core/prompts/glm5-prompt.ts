@@ -1,8 +1,16 @@
 import type { JSONValue, LanguageModelV4FunctionTool } from "@ai-sdk/provider";
 import type { ToolResultPart } from "@ai-sdk/provider-utils";
+import {
+  canonicalJsonStringify,
+  neutralizeJsonProtocolTagBreakout,
+} from "../../shared/canonical-json";
 import { formatToolResponseWithMedia } from "../utils/history/tool-response-with-media";
 import type { ToolResponseMediaStrategy } from "../utils/history/tool-result-normalizer";
 import type { ToolResponsePromptTemplateResult } from "../utils/history/tool-result-user-content";
+import {
+  sanitizeSchemaMetadataStrings,
+  stripControlAndBidiSequences,
+} from "../utils/security/untrusted-tool-metadata";
 
 /**
  * Source of truth for the GLM-5.2 tool grammar.
@@ -48,14 +56,28 @@ function normalizeInputSchema(inputSchema: unknown): unknown {
 export function renderGlm5ToolDefinition(
   tool: LanguageModelV4FunctionTool
 ): string {
-  const definition: Record<string, unknown> = {
-    name: tool.name,
-  };
+  const parts: string[] = [
+    `"name":${canonicalJsonStringify(stripControlAndBidiSequences(tool.name), {
+      neutralizeTagBreakout: true,
+    })}`,
+  ];
   if (tool.description !== undefined) {
-    definition.description = tool.description;
+    parts.push(
+      `"description":${canonicalJsonStringify(
+        stripControlAndBidiSequences(tool.description),
+        { neutralizeTagBreakout: true }
+      )}`
+    );
   }
-  definition.parameters = normalizeInputSchema(tool.inputSchema);
-  return JSON.stringify(definition);
+  const normalizedSchema = sanitizeSchemaMetadataStrings(
+    normalizeInputSchema(tool.inputSchema)
+  );
+  parts.push(
+    `"parameters":${canonicalJsonStringify(normalizedSchema, {
+      neutralizeTagBreakout: true,
+    })}`
+  );
+  return neutralizeJsonProtocolTagBreakout(`{${parts.join(",")}}`);
 }
 
 /**

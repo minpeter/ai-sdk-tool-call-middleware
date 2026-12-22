@@ -3,6 +3,7 @@ import type {
   SharedV4ProviderOptions,
   SharedV4Warning,
 } from "@ai-sdk/provider";
+import type { ToolCallValidationMode } from "../coercion/tool-call-validator";
 import type { ToolCallMiddlewareDebugSummary } from "../diagnostics/debug-summary";
 import type { OnErrorFn } from "../diagnostics/on-error";
 import { extractOnErrorOption } from "../diagnostics/on-error";
@@ -36,6 +37,15 @@ export interface ToolCallMiddlewareUserOptions {
    */
   mode?: ToolCallMiddlewareMode;
   onError?: OnErrorFn;
+  /**
+   * Optional runtime source-contract validation for parsed tool calls:
+   * - `"off"` (default): preserve existing coercion-only behavior.
+   * - `"warn"`: validate parsed tool calls against their source `inputSchema`,
+   *   reporting issues via `onError` while still emitting the tool call.
+   * - `"reject"`: validate parsed tool calls against their source `inputSchema`,
+   *   reporting issues via `onError` and dropping invalid tool calls before execution.
+   */
+  validateToolCalls?: ToolCallValidationMode;
 }
 
 /**
@@ -84,6 +94,17 @@ export function getToolCallMiddlewareMode(
     return mode;
   }
   return undefined;
+}
+
+/** @internal */
+export function getToolCallValidationMode(
+  providerOptions?: unknown
+): ToolCallValidationMode {
+  const { validateToolCalls } = getToolCallMiddlewareOptions(providerOptions);
+  if (validateToolCalls === "warn" || validateToolCalls === "reject") {
+    return validateToolCalls;
+  }
+  return "off";
 }
 
 /** @internal */

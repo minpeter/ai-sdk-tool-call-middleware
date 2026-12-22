@@ -9,6 +9,7 @@ import type {
 } from "@ai-sdk/provider";
 import type { TCMProtocol } from "./core/protocols/protocol-interface";
 import { coerceToolCallPart } from "./core/utils/coercion/tool-call-coercion";
+import { validateCoercedToolCallPart } from "./core/utils/coercion/tool-call-validator";
 import {
   getDebugLevel,
   logParsedChunk,
@@ -45,6 +46,7 @@ import {
   createDroppedProviderToolWarnings,
   decodeOriginalToolsForMiddleware,
   extractToolCallParserOptions,
+  getToolCallValidationMode,
   getToolChoiceExpectedToolName,
   isToolChoiceActive,
   isToolChoiceNone,
@@ -264,15 +266,24 @@ export async function wrapStream({
     };
   };
 
+  const validationMode = getToolCallValidationMode(params.providerOptions);
+
   const normalizePart = (
     part: LanguageModelV4StreamPart
-  ): LanguageModelV4StreamPart => {
+  ): LanguageModelV4StreamPart | undefined => {
     // Provider-executed tool calls pass through byte-identical and do not
     // trigger the tool-calls finish rewrite: the provider already ran them.
     if (part.type === "tool-call") {
-      const normalized = part.providerExecuted
+      const coerced = part.providerExecuted
         ? part
         : coerceToolCallPart(part, tools);
+      const normalized = validateCoercedToolCallPart(coerced, tools, {
+        mode: validationMode,
+        onError: onErrorOptions?.onError,
+      });
+      if (!normalized) {
+        return undefined;
+      }
       if (collectSummary) {
         collectedToolCalls.push(normalized);
       }
@@ -330,6 +341,9 @@ export async function wrapStream({
         }
 
         const normalizedPart = normalizePart(part);
+        if (!normalizedPart) {
+          return;
+        }
         if (debugLevel === "stream") {
           logParsedChunk(normalizedPart);
         }

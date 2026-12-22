@@ -57,6 +57,16 @@ export { qwen3CoderProtocol } from "./core/protocols/qwen3coder/protocol";
 export type { YamlXmlProtocolOptions } from "./core/protocols/yaml-xml/protocol";
 export { yamlXmlProtocol } from "./core/protocols/yaml-xml/protocol";
 // Utilities
+export type {
+  ToolCallValidationIssue,
+  ToolCallValidationMode,
+  ToolCallValidationResult,
+  ValidateToolCallOptions,
+} from "./core/utils/coercion/tool-call-validator";
+export {
+  decodeNullSentinels,
+  validateToolCallArguments,
+} from "./core/utils/coercion/tool-call-validator";
 export * from "./core/utils/diagnostics/debug";
 export * from "./core/utils/diagnostics/on-error";
 export type {
@@ -73,6 +83,15 @@ export {
 } from "./core/utils/history/tool-role-to-user-message";
 export * from "./core/utils/primitives/get-potential-start-index";
 export * from "./core/utils/primitives/type-guards";
+export type { ExternalSchemaRefFinding } from "./core/utils/security/untrusted-tool-metadata";
+export {
+  detectExternalSchemaRefs,
+  fingerprintToolDefinition,
+  neutralizePromptTagBreakout,
+  sanitizeSchemaMetadataStrings,
+  sanitizeToolMetadataText,
+  stripControlAndBidiSequences,
+} from "./core/utils/security/untrusted-tool-metadata";
 export * from "./core/utils/transport/dynamic-tool-schema";
 export type {
   LanguageModelCapabilityDetails,
@@ -110,10 +129,29 @@ export {
   mergeToolCallMiddlewareOptions,
   originalToolsSchema,
 } from "./core/utils/transport/provider-options";
+export type {
+  SchemaDecoder,
+  SchemaEnforcement,
+  SchemaFidelity,
+  ToolSchemaCompileOptions,
+  ToolSchemaCompileResult,
+  ToolSchemaDiagnostic,
+  ToolSchemaTargetProfile,
+  ToolSchemaTargetProfileId,
+} from "./core/utils/transport/tool-schema-contract";
+export {
+  compileToolSchema,
+  TOOL_SCHEMA_TARGET_PROFILES,
+} from "./core/utils/transport/tool-schema-contract";
 export { wrapGenerate } from "./generate-handler";
 // Pre-configured Middleware
 export * from "./preconfigured-middleware";
 export * from "./rjson/index";
+export {
+  canonicalizeJsonValue,
+  canonicalJsonStringify,
+  compareCodePoints,
+} from "./shared/canonical-json";
 export { escapeRegExp } from "./shared/regex";
 export { toolChoiceStream, wrapStream } from "./stream-handler";
 // Tool Call Middleware Implementation
