@@ -1,4 +1,4 @@
-<img width="3168" height="1344" alt="AI SDK Tool monorepo banner" src="https://github.com/user-attachments/assets/9a002988-e535-42ac-8baf-56ec8754410f" />
+<img width="1600" height="480" alt="@ai-sdk-tool/parser — Five raw tool-call formats resolved into typed AI SDK streaming tool calls" src="./assets/banner.png" />
 
 ----
 [![npm - parser](https://img.shields.io/npm/v/@ai-sdk-tool/parser)](https://www.npmjs.com/package/@ai-sdk-tool/parser)
