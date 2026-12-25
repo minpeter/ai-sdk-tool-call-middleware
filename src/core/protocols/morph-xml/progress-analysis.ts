@@ -31,7 +31,7 @@ function getPropertyOpenOrSelfClosingTagPattern(name: string): RegExp {
   return getCachedPattern(
     propertyOpenOrSelfClosingTagCache,
     name,
-    (escaped) => new RegExp(`<${escaped}(?:\\s[^>]*)?\\s*/?>`, "i")
+    (escaped) => new RegExp(`<${escaped}(?:\\s[^>]*)?/?>`, "i")
   );
 }
 
@@ -249,9 +249,38 @@ const createProtectedXmlTextMarker = (
   return marker;
 };
 
+const sliceThroughLastDelimiter = (
+  text: string,
+  delimiter: string
+): [head: string, tail: string] | null => {
+  const lastIndex = text.lastIndexOf(delimiter);
+  if (lastIndex === -1) {
+    return null;
+  }
+  const splitAt = lastIndex + delimiter.length;
+  return [text.slice(0, splitAt), text.slice(splitAt)];
+};
+
+const replaceBoundedByDelimiter = (
+  text: string,
+  delimiter: string,
+  pattern: RegExp,
+  replacement: string
+): string => {
+  const split = sliceThroughLastDelimiter(text, delimiter);
+  if (!split) {
+    return text;
+  }
+  return `${split[0].replace(pattern, replacement)}${split[1]}`;
+};
+
 const protectCdataText = (text: string): [string, ProtectedXmlText[]] => {
+  const split = sliceThroughLastDelimiter(text, "]]>");
+  if (!split) {
+    return [text, []];
+  }
   const protectedTexts: ProtectedXmlText[] = [];
-  const protectedSource = text.replace(
+  const protectedHead = split[0].replace(
     /<!\[CDATA\[([\s\S]*?)\]\]>/g,
     (_match, value: string) => {
       const marker = createProtectedXmlTextMarker(text, protectedTexts.length);
@@ -259,7 +288,7 @@ const protectCdataText = (text: string): [string, ProtectedXmlText[]] => {
       return marker;
     }
   );
-  return [protectedSource, protectedTexts];
+  return [`${protectedHead}${split[1]}`, protectedTexts];
 };
 
 const restoreProtectedXmlText = (
@@ -274,17 +303,21 @@ const restoreProtectedXmlText = (
 };
 
 const XML_TAG_RE_G = new RegExp(
-  String.raw`</?${XML_NAME_SOURCE}(?:\s[^>]*)?\s*/?>`,
+  String.raw`</?${XML_NAME_SOURCE}(?:\s[^>]*)?/?>`,
   "gu"
 );
 
 function stripXmlTagsFromTextBody(text: string): string {
   const [protectedSource, protectedTexts] = protectCdataText(text);
-  const stripped = protectedSource
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<\?[\s\S]*?\?>/g, "")
-    .replace(/<![^>]*>/g, "")
-    .replace(XML_TAG_RE_G, "");
+  let stripped = replaceBoundedByDelimiter(
+    protectedSource,
+    "-->",
+    /<!--[\s\S]*?-->/g,
+    ""
+  );
+  stripped = replaceBoundedByDelimiter(stripped, "?>", /<\?[\s\S]*?\?>/g, "");
+  stripped = replaceBoundedByDelimiter(stripped, ">", /<![^>]*>/g, "");
+  stripped = replaceBoundedByDelimiter(stripped, ">", XML_TAG_RE_G, "");
   return restoreProtectedXmlText(stripped, protectedTexts);
 }
 
@@ -307,10 +340,13 @@ export function plainTextBodyFallback(
   const allowsPlainTextWithSchemaTags =
     getRequiredMessageStringProperty(normalizedSchema) === propertyName;
   if (schemaProperties && !allowsPlainTextWithSchemaTags) {
-    for (const name of schemaProperties) {
-      const propertyTagPattern = getPropertyOpenOrSelfClosingTagPattern(name);
-      if (propertyTagPattern.test(normalized)) {
-        return null;
+    const tagSearchPrefix = sliceThroughLastDelimiter(normalized, ">")?.[0];
+    if (tagSearchPrefix) {
+      for (const name of schemaProperties) {
+        const propertyTagPattern = getPropertyOpenOrSelfClosingTagPattern(name);
+        if (propertyTagPattern.test(tagSearchPrefix)) {
+          return null;
+        }
       }
     }
   }
@@ -343,6 +379,14 @@ export function findTrailingUnclosedStringTag(options: {
   toolContent: string;
   stringPropertyNames: Set<string>;
 }): string | null {
+  const tagSearchPrefix = sliceThroughLastDelimiter(
+    options.toolContent,
+    ">"
+  )?.[0];
+  if (!tagSearchPrefix) {
+    return null;
+  }
+
   let bestName: string | null = null;
   let bestOpenIndex = -1;
 
@@ -351,7 +395,7 @@ export function findTrailingUnclosedStringTag(options: {
     const closePattern = getPropertyCloseTagPattern(name);
 
     let lastOpen = -1;
-    for (const match of options.toolContent.matchAll(openPattern)) {
+    for (const match of tagSearchPrefix.matchAll(openPattern)) {
       const { index } = match;
       if (index !== undefined) {
         lastOpen = index;
@@ -363,7 +407,7 @@ export function findTrailingUnclosedStringTag(options: {
     }
 
     let lastClose = -1;
-    for (const match of options.toolContent.matchAll(closePattern)) {
+    for (const match of tagSearchPrefix.matchAll(closePattern)) {
       const { index } = match;
       if (index !== undefined) {
         lastClose = index;
@@ -383,10 +427,18 @@ export function buildEmptyTrailingStringTagProgressContent(options: {
   tagName: string;
   toolContent: string;
 }): { content: string; bodyStart: number } | null {
+  const tagSearchPrefix = sliceThroughLastDelimiter(
+    options.toolContent,
+    ">"
+  )?.[0];
+  if (!tagSearchPrefix) {
+    return null;
+  }
+
   const openPattern = getPropertyOpenTagPattern(options.tagName);
   let lastOpenEnd = -1;
 
-  for (const match of options.toolContent.matchAll(openPattern)) {
+  for (const match of tagSearchPrefix.matchAll(openPattern)) {
     const { index } = match;
     if (index !== undefined) {
       lastOpenEnd = index + match[0].length;
